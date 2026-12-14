@@ -1,0 +1,198 @@
+# 통합 센서 플랫폼 API 상세 명세서
+
+> **기준:** [통합-아키텍처-설계안.md](통합-아키텍처-설계안.md) · [통합-DB-DDL-설계서.md](통합-DB-DDL-설계서.md)  
+> - **Part 1 (외부 REST API):** `React + Vite SPA` ↔ `spring-api` (유일한 외부 진입점, HttpOnly JDBC 세션 + CSRF)  
+> - **Part 2 (내부 HTTP API):** `spring-api` ↔ `sensor-compute-ai` / `sensor-ingestor` (Docker 내부망 전용, `X-Internal-Token` 필수)
+
+---
+
+## 0. 공통 규약
+
+### 0.1 오류 응답 형식 (RFC 7807 · Spring 6 `ProblemDetail` + 확장 필드 `code`)
+```json
+{
+  "type": "about:blank",
+  "title": "Forbidden",
+  "status": 403,
+  "detail": "해당 센서에 대한 접근 권한이 없습니다.",
+  "instance": "/api/models/12",
+  "code": "FORBIDDEN_MAC"
+}
+```
+
+| HTTP 상태 | 의미 |
+| :---: | --- |
+| `400` | 입력값 검증 실패 (임계치 `<= 0`, 잘못된 포트/기간/파라미터 등) |
+| `401` | 미로그인 또는 세션 만료 → React가 `/login`으로 이동 |
+| `403` | 역할 부족 또는 할당되지 않은 MAC 접근 (IDOR 및 다중 MAC 중 1대라도 비허용 시 전체 거절) |
+| `404` | 리소스 없음 |
+| `409` | 이름 중복, 동시 학습 충돌, 학습 중(`training`) 모델 삭제 시도 |
+| `502` / `503` | 내부 `sensor-compute-ai` 또는 `sensor-ingestor` 장애·타임아웃 |
+
+### 0.2 HTTP 메서드 및 보안 규약
+- **메서드 규칙:** 부분 수정 `PATCH`, 전체 교체 `PUT`, 생성/액션 `POST`, 삭제 `DELETE`.
+- **세션·CSRF:** `JSESSIONID` (`HttpOnly; SameSite=Lax`, HTTPS 시 `Secure`) + `XSRF-TOKEN` 쿠키 / `X-XSRF-TOKEN` 헤더. (`spring.session.jdbc.initialize-schema=never`)
+- **헬스체크 분리(K8s Probe 호환):** 모든 서비스는 `/health/live`(생존)와 `/health/ready`(DB·워커 준비)를 제공한다.
+
+---
+
+## Part 1. 외부 REST API (`React SPA ↔ spring-api`)
+
+### 1.1 헬스 · 인증 · 시스템 설정 (`/api/health`, `/api/auth`, `/api/settings`)
+
+| 메서드 · 경로 | 권한 | 설명 |
+| --- | :---: | --- |
+| `GET /api/health/live` | 공개 | Spring 프로세스 생존 확인 (`200 {ok: true}`, DB 미조회) |
+| `GET /api/health/ready` | 공개 | MariaDB 연결 포함 준비 상태 확인 (`200` / `503`) |
+| `POST /api/auth/login` | 공개 | `{username, password}` 로그인. 5회 연속 실패 시 15분 잠금 + `audit_log` |
+| `POST /api/auth/logout` | 로그인 | 세션 무효화 + `audit_log` |
+| `GET /api/auth/me` | 로그인 | `{id, username, displayName, role, groups[], allMacs}` |
+| `POST /api/auth/password` | 로그인 | `{currentPassword, newPassword}` 본인 비밀번호 변경 |
+| `GET /api/settings/retention` | `ADMIN` | 원본 `packet` 보관 기간(`days`, 기본 180, 0=영구) 조회 |
+| `PUT /api/settings/retention` | `ADMIN` | `{days}` 보관 기간 저장 + `audit_log` |
+
+### 1.2 사용자 · 그룹 · 권한 · 감사 로그 (`/api/admin`) — `ADMIN` 전용
+
+| 메서드 · 경로 | 설명 |
+| --- | --- |
+| `GET /api/admin/users` | 사용자 목록 (소속 그룹·잠금 여부·마지막 로그인 포함) |
+| `POST /api/admin/users` | 사용자 생성 `{username, password, displayName, role, groupIds[]}` |
+| `PATCH /api/admin/users/{id}` | 이름·역할·활성·잠금 해제·소속 그룹 변경 + `audit_log` |
+| `POST /api/admin/users/{id}/reset-password` | 비밀번호 초기화 + `audit_log` |
+| `GET /api/admin/groups` | 계층형 센서 그룹 목록 (`parentId`, `deviceCount`, `userCount`) |
+| `POST /api/admin/groups` | 그룹 생성 `{parentId?, name, description}` |
+| `PATCH /api/admin/groups/{id}` | 그룹 이름·설명·상위 그룹 수정 |
+| `DELETE /api/admin/groups/{id}` | 그룹 삭제(장치·패킷은 유지, 매핑만 해제) |
+| `GET /api/admin/groups/{id}/devices` | `{assignedMacs[], unassignedMacs[]}` (미배정 신규 MAC 배정 동선) |
+| `PUT /api/admin/groups/{id}/devices` | 그룹 소속 MAC 일괄 교체 `{macs[]}` + `audit_log` |
+| `GET /api/admin/audit-logs` | 감사 로그 페이지 조회 (`?userId=&mac=&action=&start=&end=&page=&size=`) |
+
+### 1.3 센서 현황 · 평면도 · 알림 (`/api/site`)
+
+| 메서드 · 경로 | 권한 | 설명 |
+| --- | :---: | --- |
+| `GET /api/site/plans` | 전체 | `ADMIN`: 전체. 그 외: **할당 MAC이 1개 이상 배치된 평면도** + 할당 MAC 배치만 반환 |
+| `GET /api/site/status` | 전체 | 진동(ISO 20816-3) + 초음파(AI 추론) 통합 상태, 요약 카운트, 수신 연결 배지(`receiver`) 포함 |
+| `GET /api/site/events` | 전체 | 최근 상태 변화 알림 목록 (할당 MAC만, `?includeAcked=false&limit=100`) |
+| `POST /api/site/events/ack` | `ADMIN`, `OPERATOR` | `{ids[], note?}` 또는 `{all: true, note?}` — `OPERATOR`는 할당 MAC 알림만 확인, 선택적 조치 메모(`ack_note`) 저장 |
+| `POST /api/site/plans` | `ADMIN` | 평면도 추가 (multipart 15MB 청크 제한) |
+| `GET /api/site/plans/{id}/image` | 전체 | **ID 기반 평면도 이미지 서빙.** 비관리자는 허용 평면도인지 검증(미허용 시 `403`). SVG는 `nosniff` + `CSP: default-src 'none'; sandbox` |
+| `PUT /api/site/plans/{id}/image` | `ADMIN` | 평면도 이미지 교체 (15MB 제한) |
+| `PATCH /api/site/plans/{id}` | `ADMIN` | 평면도 이름·순서 변경 |
+| `DELETE /api/site/plans/{id}` | `ADMIN` | 평면도 삭제 |
+| `PUT /api/site/placements` | `ADMIN` | 평면도 센서 배치 일괄 저장(단일 트랜잭션) |
+
+### 1.4 장치 · 표시 · 사진 · 진동 평가 구간 (`/api/devices`)
+
+| 메서드 · 경로 | 권한 | 설명 |
+| --- | :---: | --- |
+| `GET /api/devices` | 전체 | 장치 목록 (`?named=true&sensorType=&unassigned=false`). `unassigned=true`는 `ADMIN` 전용 |
+| `GET /api/devices/{mac}` | 전체 | 장치 상세 프로필(MAC 권한 검증) |
+| `PATCH /api/devices/{mac}` | `ADMIN` | 표시 이름·설치 위치·메타(`meta`) 수정 |
+| `DELETE /api/devices/{mac}/name` | `ADMIN` | 표시 이름 삭제 (0-패킷 MAC은 배치·상태 포함 정리) |
+| `PATCH /api/devices/{mac}/visible` | `ADMIN` | 화면 표시 ON/OFF |
+| `PATCH /api/devices/{mac}/kind-view` | `ADMIN` | 진동/초음파 종류별 표시 설정(`kind_view`) 저장 |
+| `PUT /api/devices/{mac}/srss-limit` | `ADMIN` | MAC별 진동 평가 구간(양호·주의·위험 mm/s RMS) 저장 |
+| `PUT /api/devices/{mac}/active-model` | `ADMIN`, `OPERATOR`(할당 MAC) | `{autoInferEnabled, activeModelId}` 저장 |
+| `GET /api/devices/{mac}/photo` | 전체 | **MAC 권한 검증 후** 센서 사진 서빙 (미허용 시 `403`) |
+| `PUT /api/devices/{mac}/photo` | `ADMIN` | 센서 사진 업로드 (15MB 제한) |
+| `DELETE /api/devices/{mac}/photo` | `ADMIN` | 센서 사진 삭제 |
+
+### 1.5 실시간 수신 모니터 · 다중 MAC 명령 (`/api/monitor`)
+
+| 메서드 · 경로 | 권한 | 설명 |
+| --- | :---: | --- |
+| `GET /api/monitor/state` | `ADMIN`, `OPERATOR` | `sensor-ingestor` 상태 조회 후 비관리자는 허용 MAC의 칩·retain·구조화 로그(`mac==""` 공용 로그 포함)·최신 그래프만 필터링. 진동 최신 그래프는 `compute-ai` 프레임 API 결과를 동일 `received_at` 기준으로 캐싱 |
+| `POST /api/monitor/connect` | `ADMIN` | `sensor-ingestor` MQTT 연결 위임 + `audit_log` |
+| `POST /api/monitor/disconnect` | `ADMIN` | `sensor-ingestor` MQTT 해제 위임 + `audit_log` |
+| `POST /api/monitor/logs/clear` | `ADMIN` | 수신 로그 초기화 |
+| `POST /api/monitor/command` | `ADMIN`, `OPERATOR` | `{action, macs[], sensorType, ...}` — **진동·초음파 모두 최대 100대 다중 MAC 지원.** `macs` 중 권한 없는 MAC이 1대라도 있으면 전체 `403`. 응답 `[{mac, ok, error}]` + `audit_log`(다중 MAC은 `target_mac=""`, `detail.macs[]` 기록) |
+| `POST /api/monitor/command/preview` | `ADMIN`, `OPERATOR` | 진동/초음파 전송 JSON 미리보기 및 1024바이트 검증 |
+| `POST /api/monitor/fft-check` | `ADMIN`, `OPERATOR` | 수신 모니터 최신 진동 프레임 IFFT 검증 (`compute-ai` 프레임 API 위임) |
+
+> **수신 모니터 보기 설정(`web_db` `POST /api/monitor/view`):** 브라우저 `localStorage` 기반 클라이언트 상태로 대체한다(서버 저장 불필요).
+
+### 1.6 데이터 분석 (`/api/analysis`)
+
+| 메서드 · 경로 | 권한 | 설명 |
+| --- | :---: | --- |
+| `GET /api/analysis/defaults` | 전체 | 분석 기본값(필터·Window·Welch·MEMS 보정/스케일·dB 보정 기본값 포함) |
+| `GET /api/analysis/sets` | 전체 | 진동/초음파 수신 세트·패킷 목록 조회 (할당 MAC 필터) |
+| `POST /api/analysis/vibration` | 전체 | `{packetIds[], options}` — MAC 권한 검증 후 `compute-ai`에 `packetIds` 전달해 RAW·필터·FFT·Welch PSD·IFFT 계산 |
+| `POST /api/analysis/ultrasonic` | 전체 | `{packetIds[]}` — MAC 권한 검증 후 `compute-ai`에 `packetIds` 전달해 M·추정 dB SPL 계산 |
+| `GET /api/analysis/ultrasonic-db` | 전체 | 초음파 dB SPL 환산 보정 설정 조회 |
+| `PUT /api/analysis/ultrasonic-db` | `ADMIN` | 초음파 dB 보정 저장 → `ingestor` 설정 리로드 + `compute-ai` 초음파 통계 재집계 트리거 |
+| `GET /api/analysis/mems-correction` | 전체 | MEMS 보정 JSON 및 스케일 설정 조회 |
+| `PUT /api/analysis/mems-correction` | `ADMIN` | MEMS 보정 JSON·스케일 저장 |
+
+### 1.7 진단모델 · 학습 · 추론 테스트 (`/api/models`)
+
+| 메서드 · 경로 | 권한 | 설명 |
+| --- | :---: | --- |
+| `GET /api/models/status` | 전체 | AI 서버 상태, 전역 자동 추론 ON/OFF, 기본 모델 정보, **현재 진행 중인 학습 작업(`job`)** 포함 |
+| `PUT /api/models/auto-infer` | `ADMIN` | 전역 실시간 자동 추론 ON/OFF |
+| `GET /api/models/packets` | 전체 | 초음파 패킷 목록 (`?ids=1`이면 조건 일치 전체 ID 최대 5,000건 반환, 할당 MAC 필터) |
+| `GET /api/models/packets/{packetId}` | 전체 | 단건 패킷 스펙트럼·추론 이력 (MAC 권한 검증 후 `compute-ai` 위임) |
+| `GET /api/models` | 전체 | 모델 목록 (공용 `default` + 할당 MAC 전용 모델) |
+| `GET /api/models/{id}` | 전체 | 모델 상세(학습값·파일 상태·검증 점수 분포·적용 센서 수, MAC 권한 검증) |
+| `GET /api/models/{id}/packets` | 전체 | 모델 학습에 사용한 패킷 ID·시각 목록 (MAC 권한 검증) |
+| `POST /api/models/train` | `ADMIN`, `OPERATOR` | 학습 시작(`202 Accepted`, 5~500건, 1건 동시 제한) → `ai_model` INSERT(`file_key=m_<uuid32>`) 후 `compute-ai` 비동기 위임 + `audit_log` |
+| `GET /api/models/train/{id}` | `ADMIN`, `OPERATOR` | 학습 진행 상태(`ai_model` DB + `compute-ai` 경과 시간) |
+| `POST /api/models/train/{id}/cancel` | `ADMIN`, `OPERATOR` | 학습 중지 → `compute-ai` 취소 호출 + `audit_log` |
+| `PATCH /api/models/{id}/name` | `ADMIN`, `OPERATOR` | 전용 모델 이름 변경 (기본 모델 불가) |
+| `PATCH /api/models/{id}/threshold` | `ADMIN` / `OPERATOR` | 임계치(`> 0`) 변경 (기본 모델 임계치는 `ADMIN` 전용) + `audit_log` |
+| `DELETE /api/models/{id}` | `ADMIN`, `OPERATOR` | `status='training'`이면 **`409 Conflict`**. DB 행 먼저 삭제(연관 `ai_infer.model_id`는 `SET NULL`로 이력 보존) → `compute-ai` 파일 삭제 위임(실패 시 경고 로그, 기동 시 고아 정리) + `audit_log` |
+| `POST /api/models/infer` | `ADMIN`, `OPERATOR` | `{modelId, packetId}` 수동 테스트 추론(`source='manual'`) → MAC 권한 검증 후 `compute-ai` 위임(`compute-ai`가 `ai_infer` 직접 INSERT) |
+| `GET /api/models/history` | 전체 | 추론 이력 페이지 조회 (할당 MAC 필터, 삭제 모델은 `model_name` 사본 표시) |
+| `POST /api/models/history/delete` | `ADMIN`, `OPERATOR` | 수동(`source='manual'`) 테스트 이력 삭제 (할당 MAC만) |
+
+### 1.8 통합 통계 · CSV 가져오기 (`/api/stats`, `/api/import`)
+
+| 메서드 · 경로 | 권한 | 설명 |
+| --- | :---: | --- |
+| `GET /api/stats/status` | 전체 | 진동·초음파 통계 마지막 집계 시각, 재계산 진행 여부 |
+| `GET /api/stats/vibration` | 전체 | 진동 SRSS(ISO 20816-3) 기간별 대시보드 (할당 MAC 필터) |
+| `GET /api/stats/ultrasonic` | 전체 | 초음파 피크/바닥/돌출/ΔdB 기간별 대시보드 (할당 MAC 필터) |
+| `GET /api/stats/ultrasonic/baseline` | 전체 | 초음파 ΔdB 기준 기간 설정 조회 |
+| `PUT /api/stats/ultrasonic/baseline` | `ADMIN`, `OPERATOR` | 초음파 ΔdB 기준 기간 일수(`ADMIN`) 또는 센서별 초기화(`OPERATOR` 할당 MAC) |
+| `GET /api/stats/vibration/profiles` | 전체 | 진동 통계 계산 기준(`stat_profile`) 이력·활성 버전 조회 |
+| `POST /api/stats/vibration/profiles` | `ADMIN` | 새 진동 통계 계산 기준 저장 및 활성화 |
+| `POST /api/stats/rebuild` | `ADMIN` | `{target: "vibration" \| "ultrasonic" \| "all"}` → `compute-ai` 재집계 트리거 |
+| `GET /api/import/csv/status` | `ADMIN` | CSV 일괄 가져오기 진행 상태 |
+| `POST /api/import/csv` | `ADMIN` | 누적 CSV(`source='csv'`) DB 가져오기 시작 (`ingestor` 단일 쓰기 큐 경유) |
+
+> **제외 범위:** 기존 `web_db`의 신호 발생기(`/generator`, `/studio`, `/api/generator/*`)는 통합 운영 플랫폼에서 제외하고 개발·시험용 별도 Python 도구로 유지한다.
+
+---
+
+## Part 2. 내부 HTTP API (Docker 내부망 전용 · `X-Internal-Token` 필수)
+
+Spring은 **모델 디렉터리 경로(`/data/models`)를 알지 못하며**, DB 저장 패킷 계산·추론·학습에는 `packetIds` / `modelId`만 전달한다.
+
+### 2.1 `spring-api` → `sensor-compute-ai` (`http://compute-ai:8000`)
+
+| 메서드 · 경로 | 타임아웃 | 요청 / 응답 계약 |
+| --- | :---: | --- |
+| `GET /health/live` | 3초 | `200 {ok: true}` |
+| `GET /health/ready` | 4초 | `200` / `503` `{ok, role, db_ok, infer_workers: {alive, total}, train_workers: {alive, total}}` |
+| `POST /internal/compute/vibration` | 15초 | 요청 `{packetIds[], options}` → DB에서 HEX 조회·디코드 후 RAW/FFT/PSD/IFFT JSON 반환 |
+| `POST /internal/compute/vibration-frame` | 10초 | **수신 모니터·`fft-check` 전용(DB 순단 대비).** 요청 `{sensorType, frames: [{axis, sampleRateCode, sampleCount, sensorDataHex}], options}` → RAW/FFT/IFFT JSON 반환 |
+| `POST /internal/compute/ultrasonic` | 10초 | 요청 `{packetIds[]}` → DB에서 HEX·`ultrasonic_db` 조회 후 `{items: [{packetId, freqKhz, magnitude, dbSpl, info}]}` 반환 |
+| `POST /internal/ai/infer` | 60초 | 요청 `{modelId, packetId, createdBy}` → DB에서 `file_key`·HEX 조회, `/data/models` 모델로 추론 후 **`compute-ai`가 `ai_infer(source='manual')` 직접 INSERT** → `{ok, inferId, score, threshold, anomaly}` 반환 |
+| `POST /internal/ai/train` | 5초 | 요청 `{modelId, packetIds[], params}` → 큐 등록 후 즉시 **`202 {ok: true, accepted: true}`** 반환. 완료·실패·취소 결과는 **`compute-ai`가 `ai_model`에 직접 기록** |
+| `POST /internal/ai/train/{modelId}/cancel` | 10초 | 진행 중 학습 워커 강제 종료 + 임시/모델 파일 정리 + `ai_model.status='canceled'` 갱신 |
+| `DELETE /internal/ai/models/{fileKey}` | 10초 | `/data/models`의 `{fileKey}.ckpt`, `{fileKey}_prototype.npy`, `.tmp` 삭제(실패 시 로그만, 기동 시 DB에 없는 고아 파일 일괄 정리) |
+| `POST /internal/stats/rebuild` | 5초 | 요청 `{target: "vibration" \| "ultrasonic" \| "all"}` → 비동기 재집계 시작 (`202`) |
+
+### 2.2 `spring-api` → `sensor-ingestor` (`http://ingestor:8100`)
+
+| 메서드 · 경로 | 타임아웃 | 요청 / 응답 계약 |
+| --- | :---: | --- |
+| `GET /health/live` | 3초 | `200 {ok: true}` |
+| `GET /health/ready` | 4초 | `{ok, mqtt_connected, mqtt_active, db_ok, spool_pending_files, csv_saved, csv_errors}` |
+| `GET /internal/ingestor/state?device=MAC` | 5초 | 연결 상태, `devices`, `arrivals`, `configs`, `retain_state`, `collect_pending`, 구조화 로그 `logs: [{at, mac, level, text}]`, 최신 프레임(초음파는 `numpy` 계산 완료 M·dB 포함, 진동은 `latest_frame` HEX 포함) |
+| `POST /internal/ingestor/connect` | 12초 | `{host, port, topic, qos, csv_enabled}` → MQTT 연결 + `app_setting.mqtt` 저장 |
+| `POST /internal/ingestor/disconnect` | 5초 | MQTT 연결 해제 + CSV 세션 닫기 |
+| `POST /internal/ingestor/logs/clear` | 5초 | 메모리 로그 버퍼 초기화 |
+| `POST /internal/ingestor/command` | **18초 (고정)** | `{action, macs[], payload, retain}` — **최대 100대 전체 MAC에 `publish()`를 먼저 병렬 송신 후 단일 15초 마감 내 모든 PUBACK 동시 대기** → `[{mac, ok, error}]` 반환 |
+| `POST /internal/ingestor/reload-config` | 5초 | `app_setting.ultrasonic_db` 변경 시 `ingestor`의 dB 보정 캐시 즉시 갱신 |
