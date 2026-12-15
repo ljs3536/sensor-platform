@@ -77,6 +77,16 @@ def _packet_fields_text(obj: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def _topic_mac(topic: str) -> str:
+    """토픽 마지막 단계(D/<MAC>, S/<MAC> 등)를 로그 MAC으로 쓴다.
+
+    MAC이 들어 있는 토픽 문자열을 공용 로그(mac="")로 남기면 Spring이 비관리자 화면에서 걸러내지 못해
+    할당되지 않은 센서 MAC이 노출된다. MAC으로 태그하면 허용 MAC 사용자에게만 보인다.
+    """
+    parts = [p for p in str(topic or "").split("/") if p]
+    return normalize_mac(parts[-1]) if len(parts) >= 2 else ""
+
+
 class IngestorService:
     """진동·초음파 통합 MQTT 수신·제어 서비스."""
 
@@ -385,14 +395,18 @@ class IngestorService:
         try:
             obj = json.loads(msg.payload.decode("utf-8"))
         except Exception:
-            self.log(f"{topic} JSON 아님 ({len(msg.payload)} bytes)", level="WARN")
+            self.log(f"{topic} JSON 아님 ({len(msg.payload)} bytes)", mac=_topic_mac(topic), level="WARN")
             return
 
         if isinstance(obj, dict):
             try:
                 self._handle_json_message(topic, obj)
             except Exception as exc:
-                self.log(f"수신 프레임 처리 오류 {topic}: {exc} (프레임 제외, 수신 계속)", level="ERROR")
+                self.log(
+                    f"수신 프레임 처리 오류 {topic}: {exc} (프레임 제외, 수신 계속)",
+                    mac=_topic_mac(topic),
+                    level="ERROR",
+                )
 
     def _handle_json_message(self, topic: str, obj: dict[str, Any]) -> None:
         now = now_kst()

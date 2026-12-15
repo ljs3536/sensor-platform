@@ -1,11 +1,16 @@
-# 통합 센서 플랫폼 Phase 1 스택:
-#   mariadb (MariaDB 11) + flyway (V1__init.sql) + mosquitto (테스트 브로커) + ingestor (sensor-ingestor)
+# 통합 센서 플랫폼 스택 (Phase 1~3):
+#   mariadb (MariaDB 11) + spring-api (Spring Boot 3, Flyway 스키마 단일 관리)
+#   + mosquitto (테스트 브로커) + ingestor (sensor-ingestor) + compute-ai (sensor-compute-ai)
 #
 # 실행:
 #   cd deploy
 #   docker compose up -d --build
 #
-# 운영 시 외부 브로커를 쓴다면 mosquitto를 제외하고 실행하거나 spring-api / monitor connect에서 외부 브로커 주소를 지정합니다.
+# 스키마 마이그레이션은 spring-api 기동 시 Spring Flyway가 수행한다(보완사항 5.2.5: 독립 flyway 컨테이너 제거).
+# ingestor·compute-ai는 첫 기동 때만 spring-api 준비(=마이그레이션 완료)를 기다린다. 이후에는 spring-api가
+# 내려가거나 재배포돼도 수집·계산은 계속된다(depends_on은 기동 순서에만 쓰이고 실행 중 연동은 없음).
+#
+# 운영 시 외부 브로커를 쓴다면 mosquitto를 제외하고 실행하거나 /api/monitor/connect에서 외부 브로커 주소를 지정합니다.
 
 services:
   mariadb:
@@ -32,23 +37,45 @@ services:
     networks:
       - sensor-net
 
-  flyway:
-    image: flyway/flyway:10
-    container_name: sensor-flyway
+  spring-api:
+    build:
+      context: ../backend-spring
+      dockerfile: Dockerfile
+    image: sensor-spring-api:latest
+    container_name: sensor-spring-api
+    restart: unless-stopped
     depends_on:
       mariadb:
         condition: service_healthy
     environment:
       TZ: ${TZ:-Asia/Seoul}
-      FLYWAY_URL: jdbc:mariadb://mariadb:3306/${MARIADB_DATABASE:-sensor_platform}?useUnicode=true&characterEncoding=utf8mb4&timezone=+09:00
-      FLYWAY_USER: ${MARIADB_USER:-sensor_app}
-      FLYWAY_PASSWORD: ${MARIADB_PASSWORD:-sensor_app_pw_change_me}
-      FLYWAY_LOCATIONS: filesystem:/flyway/sql
-      FLYWAY_CONNECT_RETRIES: 10
+      SPRING_DATASOURCE_URL: jdbc:mariadb://mariadb:3306/${MARIADB_DATABASE:-sensor_platform}?useUnicode=true&characterEncoding=utf8mb4&timezone=+09:00&connectionTimeZone=Asia/Seoul&forceConnectionTimeZoneToSession=true
+      SPRING_DATASOURCE_USERNAME: ${MARIADB_USER:-sensor_app}
+      SPRING_DATASOURCE_PASSWORD: ${MARIADB_PASSWORD:-sensor_app_pw_change_me}
+      SPRING_FLYWAY_ENABLED: "true"
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+      INGESTOR_URL: http://ingestor:8100
+      COMPUTE_AI_URL: http://compute-ai:8000
+      SITE_FILES_DIR: /data/site_files
+      INIT_ADMIN_USERNAME: ${INIT_ADMIN_USERNAME:-admin}
+      INIT_ADMIN_PASSWORD: ${INIT_ADMIN_PASSWORD:-admin1234!}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SESSION_TIMEOUT: ${SESSION_TIMEOUT:-8h}
+      JAVA_OPTS: ${SPRING_JAVA_OPTS:--XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0}
+    ports:
+      # 유일한 외부 진입점 (React SPA ↔ spring-api)
+      - "${SPRING_HOST_BIND:-127.0.0.1}:${SPRING_HOST_PORT:-18083}:8083"
     volumes:
-      - ../backend-spring/src/main/resources/db/migration:/flyway/sql:ro
-    command: ["migrate"]
-    restart: "no"
+      # /data/site_files 는 spring-api 단독 소유 (평면도·센서 사진)
+      - spring_site_files:/data/site_files
+    stop_grace_period: 20s
+    healthcheck:
+      # ready = DB 연결 확인(Flyway는 웹 서버 기동 전에 끝나므로 ready면 스키마 준비 완료)
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8083/api/health/ready"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 40s
     networks:
       - sensor-net
 
@@ -74,8 +101,8 @@ services:
     depends_on:
       mariadb:
         condition: service_healthy
-      flyway:
-        condition: service_completed_successfully
+      spring-api:
+        condition: service_healthy
     environment:
       TZ: ${TZ:-Asia/Seoul}
       DB_HOST: mariadb
@@ -120,8 +147,8 @@ services:
     depends_on:
       mariadb:
         condition: service_healthy
-      flyway:
-        condition: service_completed_successfully
+      spring-api:
+        condition: service_healthy
     environment:
       TZ: ${TZ:-Asia/Seoul}
       COMPUTE_ROLE: ${COMPUTE_ROLE:-all}
@@ -158,6 +185,7 @@ services:
 
 volumes:
   mariadb_data:
+  spring_site_files:
   mosquitto_data:
   ingestor_csv:
   ingestor_spool:

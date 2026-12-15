@@ -1,0 +1,183 @@
+package com.sensorplatform.support;
+
+import com.sensorplatform.error.ApiException;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/** 요청 본문(Map) 값 변환·검증 공통 함수. 잘못된 값은 400 ProblemDetail로 바꾼다. */
+public final class Values {
+
+    /** MAC 표기: 대문자 HEX·구분자(:-_) 1~32자. DB CHECK(mac = UPPER(mac))와 VARCHAR(32)를 앞에서 막는다. */
+    private static final Pattern MAC_PATTERN = Pattern.compile("^[0-9A-Z:_-]{1,32}$");
+    private static final DateTimeFormatter DT_MS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
+
+    private Values() {}
+
+    public static String str(Object v) {
+        return v == null ? "" : String.valueOf(v).trim();
+    }
+
+    public static boolean bool(Object v, boolean def) {
+        if (v == null) return def;
+        if (v instanceof Boolean b) return b;
+        if (v instanceof Number n) return n.intValue() != 0;
+        String s = String.valueOf(v).trim().toLowerCase();
+        if (s.isEmpty()) return def;
+        return !(s.equals("0") || s.equals("false") || s.equals("off") || s.equals("no"));
+    }
+
+    public static Long optLong(Object v, String name) {
+        if (v == null || str(v).isEmpty()) return null;
+        if (v instanceof Number n) return n.longValue();
+        try {
+            return Long.parseLong(str(v));
+        } catch (NumberFormatException ex) {
+            throw ApiException.badRequest(name + "는 정수여야 합니다.");
+        }
+    }
+
+    public static long reqLong(Object v, String name) {
+        Long out = optLong(v, name);
+        if (out == null) throw ApiException.badRequest(name + " 값이 필요합니다.");
+        return out;
+    }
+
+    public static Double optDouble(Object v, String name) {
+        if (v == null || str(v).isEmpty()) return null;
+        double d;
+        if (v instanceof Number n) {
+            d = n.doubleValue();
+        } else {
+            try {
+                d = Double.parseDouble(str(v));
+            } catch (NumberFormatException ex) {
+                throw ApiException.badRequest(name + "는 숫자여야 합니다.");
+            }
+        }
+        if (!Double.isFinite(d)) throw ApiException.badRequest(name + "는 유한한 숫자여야 합니다.");
+        return d;
+    }
+
+    public static int intInRange(Object v, String name, int def, int min, int max) {
+        Long l = optLong(v, name);
+        if (l == null) return def;
+        if (l < min || l > max) throw ApiException.badRequest(name + "는 " + min + "~" + max + " 범위여야 합니다.");
+        return l.intValue();
+    }
+
+    /** 숫자 목록(중복 제거·순서 유지). */
+    public static List<Long> longList(Object v, String name) {
+        LinkedHashSet<Long> out = new LinkedHashSet<>();
+        if (v instanceof Collection<?> list) {
+            for (Object item : list) {
+                Long l = optLong(item, name);
+                if (l != null) out.add(l);
+            }
+        } else if (v != null && !str(v).isEmpty()) {
+            throw ApiException.badRequest(name + "는 배열이어야 합니다.");
+        }
+        return new ArrayList<>(out);
+    }
+
+    /** 비밀번호 규칙: 8자 이상, UTF-8 72바이트 이하(BCrypt는 72바이트 뒤를 무시하므로 그 이상은 거절). */
+    public static void checkPassword(String pw, String label) {
+        if (pw == null || pw.length() < 8) {
+            throw ApiException.badRequest(label + "는 8자 이상이어야 합니다.");
+        }
+        if (pw.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
+            throw ApiException.badRequest(label + "는 72바이트(영문 72자, 한글 24자) 이하여야 합니다.");
+        }
+    }
+
+    public static String normalizeMac(String raw) {
+        return raw == null ? "" : raw.trim().toUpperCase();
+    }
+
+    /** MAC 정규화 + 형식 검증. 빈 값이면 400. */
+    public static String requireMac(Object raw) {
+        String mac = normalizeMac(raw == null ? null : String.valueOf(raw));
+        if (mac.isEmpty()) throw ApiException.badRequest("MAC 주소가 필요합니다.");
+        if (!MAC_PATTERN.matcher(mac).matches()) {
+            throw ApiException.badRequest("MAC 형식이 올바르지 않습니다: " + (mac.length() > 40 ? mac.substring(0, 40) : mac));
+        }
+        return mac;
+    }
+
+    public static List<String> macList(Object raw) {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        if (raw instanceof Collection<?> list) {
+            for (Object item : list) {
+                if (item == null || str(item).isEmpty()) continue;
+                out.add(requireMac(item));
+            }
+        }
+        return new ArrayList<>(out);
+    }
+
+    /** SQL IN 절 자리표시자 "?,?,?". */
+    public static String marks(int n) {
+        return String.join(",", Collections.nCopies(Math.max(1, n), "?"));
+    }
+
+    /** 'YYYY-MM-DD', 'YYYY-MM-DDTHH:mm', 'YYYY-MM-DD HH:mm:ss' 등 → DB 비교용 문자열. end=true면 범위 끝을 포함하도록 채운다. */
+    public static String dateParam(String raw, boolean end, String name) {
+        String s = str(raw).replace('T', ' ');
+        if (s.isEmpty()) return null;
+        if (!s.matches("^\\d{4}-\\d{2}-\\d{2}( \\d{2}(:\\d{2}(:\\d{2}(\\.\\d{1,3})?)?)?)?$")) {
+            throw ApiException.badRequest(name + " 형식은 YYYY-MM-DD[THH:mm[:ss]]여야 합니다.");
+        }
+        if (s.length() == 10) return s + (end ? " 23:59:59.999" : " 00:00:00.000");
+        if (s.length() == 13) return s + (end ? ":59:59.999" : ":00:00.000");
+        if (s.length() == 16) return s + (end ? ":59.999" : ":00.000");
+        return s;
+    }
+
+    public static String fmt(LocalDateTime dt) {
+        return dt == null ? null : dt.format(DT_MS);
+    }
+
+    public static LocalDateTime toLdt(Object v) {
+        if (v == null) return null;
+        if (v instanceof LocalDateTime ldt) return ldt;
+        if (v instanceof Timestamp ts) return ts.toLocalDateTime();
+        String s = str(v).replace(' ', 'T');
+        if (s.isEmpty()) return null;
+        try {
+            return LocalDateTime.parse(s);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    public static Double toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number n) return n.doubleValue();
+        try {
+            return Double.parseDouble(String.valueOf(v));
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    public static long toLongOr(Object v, long def) {
+        if (v instanceof Number n) return n.longValue();
+        try {
+            return v == null ? def : Long.parseLong(String.valueOf(v));
+        } catch (NumberFormatException ex) {
+            return def;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> asMap(Object v) {
+        return v instanceof Map<?, ?> m ? (Map<String, Object>) m : null;
+    }
+}

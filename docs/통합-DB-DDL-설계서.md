@@ -474,7 +474,12 @@ LIMIT 1000;
 
 ---
 
-## 5. Spring Boot 핵심 조회 SQL 패턴
+## 5. Spring Boot 핵심 조회 SQL 패턴 (MyBatis XML 매퍼)
+
+> **구현 구조:** `spring-api`는 **MyBatis 3 (`mybatis-spring-boot-starter`) + XML 매퍼**로 모든 SQL을 분리 관리한다(`backend-spring/src/main/resources/mapper/*.xml`, 7개 도메인 파일: `SystemMapper`, `UserGroupMapper`, `SiteMapper`, `DeviceMapper`, `PacketMapper`, `ModelMapper`, `StatsMapper`).  
+> - `mybatis.configuration.map-underscore-to-camel-case=false`: SQL에서 명시한 별칭(`displayName`, `srss_mms` 등)을 그대로 유지.  
+> - `mybatis.configuration.call-setters-on-nulls=true`: `NULL` 컬럼도 응답 JSON 키로 누락 없이 포함.  
+> - 아래 5.1은 `UserGroupMapper.xml`, 5.2·5.3은 `SiteMapper.xml`에 구현되어 있다.
 
 ### 5.1 사용자 허용 MAC 집합 조회 (계층형 그룹 지원)
 ```sql

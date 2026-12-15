@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.sensorplatform.mapper.SystemMapper">
+
+    <select id="ping" resultType="java.lang.Integer">
+        SELECT 1
+    </select>
+
+    <select id="findSettingValue" resultType="java.lang.String">
+        SELECT value
+        FROM app_setting
+        WHERE `key` = #{key}
+        LIMIT 1
+    </select>
+
+    <insert id="upsertSetting">
+        INSERT INTO app_setting (`key`, value)
+        VALUES (#{key}, #{value})
+        ON DUPLICATE KEY UPDATE value = VALUES(value)
+    </insert>
+
+    <insert id="insertAuditLog">
+        INSERT INTO audit_log (user_id, username, action, target_mac, detail, ip_addr)
+        VALUES (#{userId}, #{username}, #{action}, #{targetMac}, #{detail}, #{ipAddr})
+    </insert>
+
+    <sql id="auditLogWhere">
+        <where>
+            <if test="userId != null">
+                AND user_id = #{userId}
+            </if>
+            <if test="mac != null and mac != ''">
+                AND target_mac = #{mac}
+            </if>
+            <if test="action != null and action != ''">
+                AND action = #{action}
+            </if>
+            <if test="start != null and start != ''">
+                AND created_at &gt;= #{start}
+            </if>
+            <if test="end != null and end != ''">
+                AND created_at &lt;= #{end}
+            </if>
+        </where>
+    </sql>
+
+    <select id="countAuditLogs" resultType="long">
+        SELECT COUNT(*)
+        FROM audit_log
+        <include refid="auditLogWhere"/>
+    </select>
+
+    <select id="selectAuditLogs" resultType="java.util.LinkedHashMap">
+        SELECT id,
+               user_id AS userId,
+               username,
+               action,
+               target_mac AS targetMac,
+               detail,
+               ip_addr AS ipAddr,
+               created_at AS createdAt
+        FROM audit_log
+        <include refid="auditLogWhere"/>
+        ORDER BY created_at DESC, id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <delete id="deleteSessionsByUsername">
+        DELETE FROM SPRING_SESSION
+        WHERE PRINCIPAL_NAME = #{username}
+    </delete>
+
+    <delete id="deleteOtherSessionsByUsername">
+        DELETE FROM SPRING_SESSION
+        WHERE PRINCIPAL_NAME = #{username}
+          AND SESSION_ID &lt;&gt; #{keepSessionId}
+    </delete>
+
+</mapper>

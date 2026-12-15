@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.sensorplatform.mapper.UserGroupMapper">
+
+    <select id="countUsers" resultType="int">
+        SELECT COUNT(*) FROM app_user
+    </select>
+
+    <insert id="insertUser" parameterType="map" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO app_user (username, password_hash, display_name, role, enabled)
+        VALUES (#{username}, #{passwordHash}, #{displayName}, #{role}, TRUE)
+    </insert>
+
+    <select id="findUserByUsername" resultType="java.util.LinkedHashMap">
+        SELECT id, username, password_hash, display_name, role, enabled, failed_login_count, locked_until
+        FROM app_user
+        WHERE username = #{username}
+        LIMIT 1
+    </select>
+
+    <update id="updateLoginLock">
+        UPDATE app_user
+        SET failed_login_count = #{failedCount},
+            locked_until = #{lockedUntil}
+        WHERE id = #{id}
+    </update>
+
+    <update id="updateLoginFailed">
+        UPDATE app_user
+        SET failed_login_count = #{failedCount},
+            locked_until = NULL
+        WHERE id = #{id}
+    </update>
+
+    <update id="updateLoginSuccess">
+        UPDATE app_user
+        SET failed_login_count = 0,
+            locked_until = NULL,
+            last_login_at = CURRENT_TIMESTAMP(3)
+        WHERE id = #{id}
+    </update>
+
+    <select id="findPasswordHashById" resultType="java.lang.String">
+        SELECT password_hash FROM app_user WHERE id = #{id}
+    </select>
+
+    <update id="updatePasswordHash">
+        UPDATE app_user SET password_hash = #{passwordHash} WHERE id = #{id}
+    </update>
+
+    <select id="selectUserGroups" resultType="java.util.LinkedHashMap">
+        SELECT sg.id, sg.name, sg.parent_id AS parentId
+        FROM sensor_group sg
+        JOIN user_group ug ON ug.group_id = sg.id
+        WHERE ug.user_id = #{userId}
+        ORDER BY sg.name ASC
+    </select>
+
+    <select id="selectAllUsers" resultType="java.util.LinkedHashMap">
+        SELECT id,
+               username,
+               display_name AS displayName,
+               role,
+               enabled,
+               failed_login_count AS failedLoginCount,
+               locked_until AS lockedUntil,
+               last_login_at AS lastLoginAt,
+               created_at AS createdAt
+        FROM app_user
+        ORDER BY id ASC
+    </select>
+
+    <select id="selectAllUserGroupLinks" resultType="java.util.LinkedHashMap">
+        SELECT ug.user_id AS userId, sg.id AS groupId, sg.name AS groupName
+        FROM user_group ug
+        JOIN sensor_group sg ON sg.id = ug.group_id
+        ORDER BY sg.name ASC
+    </select>
+
+    <select id="findUserForUpdate" resultType="java.util.LinkedHashMap">
+        SELECT username, role, enabled
+        FROM app_user
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
+    <select id="countOtherActiveAdmins" resultType="int">
+        SELECT COUNT(*)
+        FROM app_user
+        WHERE role = 'ADMIN'
+          AND enabled = TRUE
+          AND id &lt;&gt; #{id}
+    </select>
+
+    <update id="updateUserDisplayName">
+        UPDATE app_user SET display_name = #{displayName} WHERE id = #{id}
+    </update>
+
+    <update id="updateUserRole">
+        UPDATE app_user SET role = #{role} WHERE id = #{id}
+    </update>
+
+    <update id="updateUserEnabled">
+        UPDATE app_user SET enabled = #{enabled} WHERE id = #{id}
+    </update>
+
+    <update id="unlockUser">
+        UPDATE app_user
+        SET failed_login_count = 0, locked_until = NULL
+        WHERE id = #{id}
+    </update>
+
+    <update id="resetUserPassword">
+        UPDATE app_user
+        SET password_hash = #{passwordHash},
+            failed_login_count = 0,
+            locked_until = NULL
+        WHERE id = #{id}
+    </update>
+
+    <select id="findUsernameById" resultType="java.lang.String">
+        SELECT username FROM app_user WHERE id = #{id}
+    </select>
+
+    <delete id="deleteUserGroups">
+        DELETE FROM user_group WHERE user_id = #{userId}
+    </delete>
+
+    <insert id="insertUserGroup">
+        INSERT INTO user_group (user_id, group_id) VALUES (#{userId}, #{groupId})
+    </insert>
+
+    <select id="selectAllGroups" resultType="java.util.LinkedHashMap">
+        SELECT sg.id,
+               sg.parent_id AS parentId,
+               sg.name,
+               sg.description,
+               sg.created_at AS createdAt,
+               (SELECT COUNT(*) FROM group_device gd WHERE gd.group_id = sg.id) AS deviceCount,
+               (SELECT COUNT(*) FROM user_group ug WHERE ug.group_id = sg.id) AS userCount
+        FROM sensor_group sg
+        ORDER BY sg.parent_id ASC, sg.name ASC
+    </select>
+
+    <select id="countGroupById" resultType="int">
+        SELECT COUNT(*) FROM sensor_group WHERE id = #{id}
+    </select>
+
+    <insert id="insertGroup" parameterType="map" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO sensor_group (parent_id, name, description)
+        VALUES (#{parentId}, #{name}, #{description})
+    </insert>
+
+    <update id="updateGroupName">
+        UPDATE sensor_group SET name = #{name} WHERE id = #{id}
+    </update>
+
+    <update id="updateGroupDescription">
+        UPDATE sensor_group SET description = #{description} WHERE id = #{id}
+    </update>
+
+    <update id="updateGroupParent">
+        UPDATE sensor_group SET parent_id = #{parentId} WHERE id = #{id}
+    </update>
+
+    <delete id="deleteGroup">
+        DELETE FROM sensor_group WHERE id = #{id}
+    </delete>
+
+    <select id="findGroupParentId" resultType="java.lang.Long">
+        SELECT parent_id FROM sensor_group WHERE id = #{id}
+    </select>
+
+    <select id="selectGroupAssignedMacs" resultType="java.lang.String">
+        SELECT mac FROM group_device WHERE group_id = #{groupId} ORDER BY mac ASC
+    </select>
+
+    <select id="selectUnassignedMacs" resultType="java.lang.String">
+        SELECT d.mac
+        FROM device d
+        LEFT JOIN group_device gd ON gd.mac = d.mac
+        WHERE gd.mac IS NULL
+        ORDER BY d.mac ASC
+    </select>
+
+    <delete id="deleteGroupDevices">
+        DELETE FROM group_device WHERE group_id = #{groupId}
+    </delete>
+
+    <insert id="insertGroupDevice">
+        INSERT INTO group_device (group_id, mac) VALUES (#{groupId}, #{mac})
+    </insert>
+
+    <select id="selectAllowedMacsByUserId" resultType="java.lang.String">
+        WITH RECURSIVE my_groups AS (
+            SELECT group_id FROM user_group WHERE user_id = #{userId}
+            UNION ALL
+            SELECT sg.id FROM sensor_group sg JOIN my_groups mg ON sg.parent_id = mg.group_id
+        )
+        SELECT DISTINCT gd.mac
+        FROM group_device gd
+        JOIN my_groups mg ON mg.group_id = gd.group_id
+        ORDER BY gd.mac ASC
+    </select>
+
+</mapper>

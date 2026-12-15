@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 
+from app import settings_schema, ultrasonic_db
 from app.ai.ai_service import AiService
 from app.config import Settings
 from app.db import Database
@@ -165,6 +166,25 @@ def create_app(
         except Exception as exc:
             logger.exception("compute ultrasonic failed")
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    # ---------------- 계산 설정 기본값 · 검증 (Spring 설정 저장 전 단일 출처) ----------------
+    @app.get("/internal/compute/defaults", dependencies=[Depends(verify_internal_token)])
+    def internal_compute_defaults() -> dict[str, Any]:
+        return settings_schema.defaults(database)
+
+    @app.post("/internal/compute/validate", dependencies=[Depends(verify_internal_token)])
+    def internal_compute_validate(body: dict[str, Any]) -> dict[str, Any]:
+        kind = str((body or {}).get("kind") or "").strip()
+        try:
+            value = settings_schema.validate(kind, (body or {}).get("value"), database)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        out: dict[str, Any] = {"ok": True, "kind": kind, "value": value}
+        if kind == "stat_profile":
+            out["summary"] = settings_schema.stat_profile_summary(value)
+        elif kind == "ultrasonic_db":
+            out["formula"] = ultrasonic_db.describe(value)
+        return out
 
     # ---------------- AI 추론 · 비동기 학습 · 모델 파일 관리 ----------------
     @app.post("/internal/ai/infer", dependencies=[Depends(verify_internal_token)])

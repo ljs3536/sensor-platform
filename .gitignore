@@ -6,3 +6,6 @@ deploy/.env
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+# 빌드 산출물
+backend-spring/target/

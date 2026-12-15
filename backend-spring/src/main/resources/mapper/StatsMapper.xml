@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.sensorplatform.mapper.StatsMapper">
+
+    <select id="selectVisibleStatsDevices" resultType="java.util.LinkedHashMap">
+        SELECT mac,
+               display_name AS displayName,
+               location,
+               last_sensor AS lastSensor,
+               kind_view AS kindView,
+               last_at AS lastAt
+        FROM device
+        WHERE TRIM(display_name) &lt;&gt; ''
+          AND visible = TRUE
+        <if test="ultrasonicOnly">
+            AND last_sensor IN ('', 'ULTRASONIC')
+        </if>
+        <if test="mac != null and mac != ''">
+            AND mac = #{mac}
+        </if>
+        <if test="!isAdmin">
+            AND mac IN
+            <foreach collection="allowedMacs" item="am" open="(" separator="," close=")">
+                #{am}
+            </foreach>
+        </if>
+        ORDER BY display_name ASC, mac ASC
+    </select>
+
+    <select id="countStatProfileById" resultType="int">
+        SELECT COUNT(*) FROM stat_profile WHERE id = #{id}
+    </select>
+
+    <select id="findLatestStatProfileId" resultType="java.lang.Long">
+        SELECT id FROM stat_profile ORDER BY id DESC LIMIT 1
+    </select>
+
+    <select id="findStatProfileById" resultType="java.util.LinkedHashMap">
+        SELECT settings, note, created_at FROM stat_profile WHERE id = #{id}
+    </select>
+
+    <select id="selectStatProfiles" resultType="java.util.LinkedHashMap">
+        SELECT id, settings, note, created_at AS createdAt
+        FROM stat_profile
+        ORDER BY id DESC
+        LIMIT 50
+    </select>
+
+    <insert id="insertStatProfile" parameterType="map" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO stat_profile (settings, note)
+        VALUES (#{settings}, #{note})
+    </insert>
+
+    <select id="selectMeasurementKinds" resultType="java.util.LinkedHashMap">
+        SELECT mac, sensor_type AS sensorType
+        FROM measurement
+        WHERE profile_id = #{profileId}
+          AND mac IN
+        <foreach collection="macs" item="m" open="(" separator="," close=")">
+            #{m}
+        </foreach>
+        GROUP BY mac, sensor_type
+        ORDER BY mac, CASE sensor_type WHEN 'ADXL' THEN 0 ELSE 1 END
+    </select>
+
+    <select id="findSrssLimitByMac" resultType="java.util.LinkedHashMap">
+        SELECT limit_mm_s, good_mm_s, caution_mm_s
+        FROM srss_limit
+        WHERE mac = #{mac}
+    </select>
+
+    <select id="selectVibrationSummary" resultType="java.util.LinkedHashMap">
+        SELECT COALESCE(SUM(set_count), 0) AS set_count,
+               SUM(rms * set_count) / NULLIF(SUM(set_count), 0) AS rms,
+               MAX(peak) AS peak,
+               SUM(srss * set_count) / NULLIF(SUM(set_count), 0) AS srss,
+               SUM(srss_mms * set_count) / NULLIF(SUM(set_count), 0) AS srss_mms,
+               MIN(first_at) AS first_at,
+               MAX(last_at) AS last_at,
+               COUNT(*) AS `rows`
+        FROM measurement
+        WHERE mac = #{mac}
+          AND sensor_type = #{sensorType}
+          AND profile_id = #{profileId}
+        <if test="start != null">
+            AND hour &gt;= #{start}
+        </if>
+    </select>
+
+    <select id="findLatestVibrationMeasurement" resultType="java.util.LinkedHashMap">
+        SELECT srss_mms, last_at
+        FROM measurement
+        WHERE mac = #{mac}
+          AND sensor_type = #{sensorType}
+          AND profile_id = #{profileId}
+        ORDER BY last_at DESC, id DESC
+        LIMIT 1
+    </select>
+
+    <select id="selectVibrationSeriesHourly" resultType="java.util.LinkedHashMap">
+        SELECT DATE_FORMAT(hour, '%Y-%m-%dT%H:00:00') AS t,
+               srss_mms, srss_mms_max, x_mms, y_mms, z_mms, rms, peak, set_count
+        FROM measurement
+        WHERE mac = #{mac}
+          AND sensor_type = #{sensorType}
+          AND profile_id = #{profileId}
+        <if test="start != null">
+            AND hour &gt;= #{start}
+        </if>
+        ORDER BY hour, id
+    </select>
+
+    <select id="selectVibrationSeriesDaily" resultType="java.util.LinkedHashMap">
+        SELECT DATE_FORMAT(hour, '%Y-%m-%d') AS t,
+               SUM(srss_mms * set_count) / NULLIF(SUM(set_count), 0) AS srss_mms,
+               MAX(srss_mms_max) AS srss_mms_max,
+               SUM(x_mms * set_count) / NULLIF(SUM(set_count), 0) AS x_mms,
+               SUM(y_mms * set_count) / NULLIF(SUM(set_count), 0) AS y_mms,
+               SUM(z_mms * set_count) / NULLIF(SUM(set_count), 0) AS z_mms,
+               SUM(rms * set_count) / NULLIF(SUM(set_count), 0) AS rms,
+               MAX(peak) AS peak,
+               SUM(set_count) AS set_count
+        FROM measurement
+        WHERE mac = #{mac}
+          AND sensor_type = #{sensorType}
+          AND profile_id = #{profileId}
+        <if test="start != null">
+            AND hour &gt;= #{start}
+        </if>
+        GROUP BY DATE_FORMAT(hour, '%Y-%m-%d')
+        ORDER BY t
+    </select>
+
+    <select id="selectUltraStatsBetween" resultType="java.util.LinkedHashMap">
+        SELECT *
+        FROM ultra_stat
+        WHERE mac = #{mac}
+          AND hour &gt;= #{start}
+          AND hour &lt; #{end}
+        ORDER BY hour ASC
+    </select>
+
+    <select id="selectUltraStatsSince" resultType="java.util.LinkedHashMap">
+        SELECT *
+        FROM ultra_stat
+        WHERE mac = #{mac}
+        <if test="start != null">
+            AND hour &gt;= #{start}
+        </if>
+        ORDER BY hour ASC
+    </select>
+
+    <select id="findFirstUltraStatHour" resultType="java.time.LocalDateTime">
+        SELECT MIN(hour) FROM ultra_stat WHERE mac = #{mac}
+    </select>
+
+    <select id="findLatestUltraStat" resultType="java.util.LinkedHashMap">
+        SELECT *
+        FROM ultra_stat
+        WHERE mac = #{mac}
+        ORDER BY hour DESC
+        LIMIT 1
+    </select>
+
+    <select id="findStatMetaUpdatedAt" resultType="java.lang.String">
+        SELECT value FROM stat_meta WHERE `key` = 'updated_at' LIMIT 1
+    </select>
+
+    <select id="findUltraStatMetaUpdatedAt" resultType="java.lang.String">
+        SELECT value FROM ultra_stat_meta WHERE `key` = 'updated_at' LIMIT 1
+    </select>
+
+</mapper>

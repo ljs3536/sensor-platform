@@ -1,0 +1,343 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.sensorplatform.mapper.ModelMapper">
+
+    <sql id="modelColumns">
+        m.id, m.name, m.mac, m.sensor_type AS sensorType, m.model_type AS modelType, m.file_key AS fileKey,
+        m.params, m.sample_count AS sampleCount, m.score_min AS scoreMin, m.score_max AS scoreMax,
+        m.score_mean AS scoreMean, m.threshold, m.train_estimate AS trainEstimate, m.train_seconds AS trainSeconds,
+        m.status, m.error, m.created_by AS createdBy, m.created_at AS createdAt, m.trained_at AS trainedAt,
+        (m.file_key = 'default') AS isDefault
+    </sql>
+
+    <select id="findModelById" resultType="java.util.LinkedHashMap">
+        SELECT <include refid="modelColumns"/>
+        FROM ai_model m
+        WHERE m.id = #{id}
+    </select>
+
+    <select id="findDefaultModel" resultType="java.util.LinkedHashMap">
+        SELECT <include refid="modelColumns"/>
+        FROM ai_model m
+        WHERE m.file_key = 'default'
+        LIMIT 1
+    </select>
+
+    <select id="findLatestTrainingModel" resultType="java.util.LinkedHashMap">
+        SELECT m.id, m.name, m.mac, m.sample_count AS sampleCount, m.created_at AS createdAt
+        FROM ai_model m
+        WHERE m.status = 'training'
+        ORDER BY m.id DESC
+        LIMIT 1
+    </select>
+
+    <select id="lockDefaultModelForUpdate" resultType="java.lang.Long">
+        SELECT id FROM ai_model WHERE file_key = #{fileKey} FOR UPDATE
+    </select>
+
+    <select id="findBusyTrainingModel" resultType="java.util.LinkedHashMap">
+        SELECT id, name FROM ai_model WHERE status = 'training' LIMIT 1
+    </select>
+
+    <select id="countModelByName" resultType="int">
+        SELECT COUNT(*) FROM ai_model WHERE name = #{name}
+    </select>
+
+    <insert id="insertModel" parameterType="map" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO ai_model (name, mac, sensor_type, model_type, file_key, params, sample_count, status, created_by)
+        VALUES (#{name}, #{mac}, 'ULTRASONIC', 'CNN', #{fileKey}, #{params}, #{sampleCount}, 'training', #{createdBy})
+    </insert>
+
+    <insert id="insertModelPackets">
+        INSERT INTO ai_model_packet (model_id, packet_id) VALUES
+        <foreach collection="packetIds" item="pid" separator=",">
+            (#{modelId}, #{pid})
+        </foreach>
+    </insert>
+
+    <update id="markTrainingFailed">
+        UPDATE ai_model
+        SET status = 'failed', error = #{error}
+        WHERE id = #{id} AND status = 'training'
+    </update>
+
+    <update id="markTrainingCanceled">
+        UPDATE ai_model
+        SET status = 'canceled'
+        WHERE id = #{id} AND status = 'training'
+    </update>
+
+    <select id="findModelStatusById" resultType="java.lang.String">
+        SELECT status FROM ai_model WHERE id = #{id}
+    </select>
+
+    <delete id="deleteNonTrainingModel">
+        DELETE FROM ai_model
+        WHERE id = #{id}
+          AND status &lt;&gt; 'training'
+          AND file_key &lt;&gt; 'default'
+    </delete>
+
+    <update id="updateModelName">
+        UPDATE ai_model SET name = #{name} WHERE id = #{id}
+    </update>
+
+    <update id="updateModelThreshold">
+        UPDATE ai_model SET threshold = #{threshold} WHERE id = #{id}
+    </update>
+
+    <select id="selectModels" resultType="java.util.LinkedHashMap">
+        SELECT <include refid="modelColumns"/>,
+               (SELECT COUNT(*) FROM device d WHERE d.active_model_id = m.id) AS appliedCount
+        FROM ai_model m
+        <where>
+            <choose>
+                <when test="mac != null and mac != ''">
+                    AND m.mac IN ('*', #{mac})
+                </when>
+                <when test="!isAdmin">
+                    <choose>
+                        <when test="allowedMacs == null or allowedMacs.isEmpty()">
+                            AND m.mac = '*'
+                        </when>
+                        <otherwise>
+                            AND (m.mac = '*' OR m.mac IN
+                            <foreach collection="allowedMacs" item="am" open="(" separator="," close=")">
+                                #{am}
+                            </foreach>)
+                        </otherwise>
+                    </choose>
+                </when>
+            </choose>
+        </where>
+        ORDER BY (m.file_key = 'default') DESC, m.id DESC
+    </select>
+
+    <select id="findModelTrainScores" resultType="java.lang.String">
+        SELECT train_scores FROM ai_model WHERE id = #{id}
+    </select>
+
+    <select id="countModelPackets" resultType="long">
+        SELECT COUNT(*) FROM ai_model_packet WHERE model_id = #{id}
+    </select>
+
+    <select id="selectAppliedDevices" resultType="java.util.LinkedHashMap">
+        SELECT d.mac, d.display_name AS displayName, d.auto_infer_enabled AS autoInferEnabled
+        FROM device d
+        WHERE
+        <choose>
+            <when test="isDefault">
+                d.active_model_id IS NULL AND d.last_sensor = 'ULTRASONIC'
+            </when>
+            <otherwise>
+                d.active_model_id = #{modelId}
+            </otherwise>
+        </choose>
+        <if test="!isAdmin">
+            <choose>
+                <when test="allowedMacs == null or allowedMacs.isEmpty()">
+                    AND 1 = 0
+                </when>
+                <otherwise>
+                    AND d.mac IN
+                    <foreach collection="allowedMacs" item="am" open="(" separator="," close=")">
+                        #{am}
+                    </foreach>
+                </otherwise>
+            </choose>
+        </if>
+        ORDER BY d.display_name, d.mac
+        LIMIT 500
+    </select>
+
+    <select id="selectModelInferStats" resultType="java.util.LinkedHashMap">
+        SELECT COUNT(*) AS total,
+               COALESCE(SUM(anomaly), 0) AS anomalies,
+               MIN(score) AS scoreMin,
+               MAX(score) AS scoreMax,
+               AVG(score) AS scoreMean,
+               MAX(created_at) AS lastAt
+        FROM ai_infer
+        WHERE model_id = #{modelId}
+          AND source = 'auto'
+        <if test="!isAdmin">
+            <choose>
+                <when test="allowedMacs == null or allowedMacs.isEmpty()">
+                    AND 1 = 0
+                </when>
+                <otherwise>
+                    AND mac IN
+                    <foreach collection="allowedMacs" item="am" open="(" separator="," close=")">
+                        #{am}
+                    </foreach>
+                </otherwise>
+            </choose>
+        </if>
+    </select>
+
+    <select id="selectModelPackets" resultType="java.util.LinkedHashMap">
+        SELECT amp.packet_id AS packetId, p.received_at AS receivedAt, p.mac
+        FROM ai_model_packet amp
+        JOIN packet p ON p.id = amp.packet_id
+        WHERE amp.model_id = #{modelId}
+        ORDER BY p.received_at ASC, p.id ASC
+    </select>
+
+    <sql id="ultraPacketFrom">
+        FROM packet p
+        LEFT JOIN ai_infer i
+          ON i.id = (SELECT MAX(x.id) FROM ai_infer x WHERE x.packet_id = p.id AND x.source = 'auto')
+        LEFT JOIN ai_model m ON m.id = i.model_id
+    </sql>
+
+    <sql id="ultraPacketWhere">
+        WHERE p.mac = #{mac}
+          AND p.sensor_type = 'ULTRASONIC'
+        <if test="startAt != null and startAt != ''">
+            AND p.received_at &gt;= #{startAt}
+        </if>
+        <if test="endAt != null and endAt != ''">
+            AND p.received_at &lt;= #{endAt}
+        </if>
+        <if test="analyzed == 'Y'">
+            AND i.id IS NOT NULL
+        </if>
+        <if test="analyzed == 'N'">
+            AND i.id IS NULL
+        </if>
+        <if test="anomaly != null">
+            AND i.anomaly = #{anomaly}
+        </if>
+        <if test="scoreMin != null">
+            AND i.score &gt;= #{scoreMin}
+        </if>
+        <if test="scoreMax != null">
+            AND i.score &lt;= #{scoreMax}
+        </if>
+    </sql>
+
+    <select id="countUltraPackets" resultType="long">
+        SELECT COUNT(*)
+        <include refid="ultraPacketFrom"/>
+        <include refid="ultraPacketWhere"/>
+    </select>
+
+    <select id="selectUltraPacketIds" resultType="java.util.LinkedHashMap">
+        SELECT p.id, p.received_at AS receivedAt
+        <include refid="ultraPacketFrom"/>
+        <include refid="ultraPacketWhere"/>
+        ORDER BY p.received_at DESC, p.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectUltraPackets" resultType="java.util.LinkedHashMap">
+        SELECT p.id, p.received_at AS receivedAt, i.score, i.threshold, i.anomaly,
+               i.created_at AS inferAt, COALESCE(m.name, i.model_name) AS modelName,
+        <choose>
+            <when test="manualModel &gt; 0">
+                t.score AS tScore, t.threshold AS tThreshold, t.anomaly AS tAnomaly, t.created_at AS tAt
+            </when>
+            <otherwise>
+                NULL AS tScore, NULL AS tThreshold, NULL AS tAnomaly, NULL AS tAt
+            </otherwise>
+        </choose>
+        <include refid="ultraPacketFrom"/>
+        <if test="manualModel &gt; 0">
+            LEFT JOIN ai_infer t
+              ON t.id = (SELECT MAX(y.id) FROM ai_infer y WHERE y.packet_id = p.id AND y.source = 'manual' AND y.model_id = #{manualModel})
+        </if>
+        <include refid="ultraPacketWhere"/>
+        ORDER BY p.received_at DESC, p.id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="selectPacketInferHistory" resultType="java.util.LinkedHashMap">
+        SELECT i.id, i.source, i.score, i.threshold, i.anomaly,
+               i.created_at AS createdAt, i.model_id AS modelId,
+               COALESCE(m.name, i.model_name) AS modelName
+        FROM ai_infer i
+        LEFT JOIN ai_model m ON m.id = i.model_id
+        WHERE i.packet_id = #{packetId}
+        ORDER BY i.id DESC
+        LIMIT 20
+    </select>
+
+    <sql id="inferHistoryWhere">
+        <where>
+            <choose>
+                <when test="mac != null and mac != ''">
+                    AND i.mac = #{mac}
+                </when>
+                <when test="!isAdmin">
+                    AND i.mac IN
+                    <foreach collection="allowedMacs" item="am" open="(" separator="," close=")">
+                        #{am}
+                    </foreach>
+                </when>
+            </choose>
+            <if test="modelId &gt; 0">
+                AND i.model_id = #{modelId}
+            </if>
+            <if test="source != null and source != ''">
+                AND i.source = #{source}
+            </if>
+            <if test="startAt != null and startAt != ''">
+                AND i.created_at &gt;= #{startAt}
+            </if>
+            <if test="endAt != null and endAt != ''">
+                AND i.created_at &lt;= #{endAt}
+            </if>
+            <if test="anomaly != null">
+                AND i.anomaly = #{anomaly}
+            </if>
+        </where>
+    </sql>
+
+    <select id="countInferHistory" resultType="long">
+        SELECT COUNT(*) FROM ai_infer i
+        <include refid="inferHistoryWhere"/>
+    </select>
+
+    <select id="selectInferHistory" resultType="java.util.LinkedHashMap">
+        SELECT i.id, i.packet_id AS packetId, i.model_id AS modelId,
+               COALESCE(m.name, i.model_name) AS modelName,
+               (i.model_id IS NULL) AS modelDeleted,
+               i.mac, COALESCE(d.display_name, '') AS displayName,
+               i.source, i.score, i.threshold, i.anomaly,
+               i.created_by AS createdBy, u.username AS createdByName,
+               i.created_at AS createdAt, p.received_at AS packetReceivedAt
+        FROM ai_infer i
+        LEFT JOIN ai_model m ON m.id = i.model_id
+        LEFT JOIN packet p ON p.id = i.packet_id
+        LEFT JOIN device d ON d.mac = i.mac
+        LEFT JOIN app_user u ON u.id = i.created_by
+        <include refid="inferHistoryWhere"/>
+        ORDER BY i.id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <delete id="deleteManualInferHistory">
+        DELETE FROM ai_infer
+        WHERE source = 'manual'
+        <if test="ids != null and !ids.isEmpty()">
+            AND id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">
+                #{id}
+            </foreach>
+        </if>
+        <if test="mac != null and mac != ''">
+            AND mac = #{mac}
+        </if>
+        <if test="modelId != null">
+            AND model_id = #{modelId}
+        </if>
+        <if test="!isAdmin">
+            AND mac IN
+            <foreach collection="allowedMacs" item="am" open="(" separator="," close=")">
+                #{am}
+            </foreach>
+        </if>
+    </delete>
+
+</mapper>

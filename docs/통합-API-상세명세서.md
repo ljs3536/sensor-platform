@@ -44,10 +44,11 @@
 | --- | :---: | --- |
 | `GET /api/health/live` | 공개 | Spring 프로세스 생존 확인 (`200 {ok: true}`, DB 미조회) |
 | `GET /api/health/ready` | 공개 | MariaDB 연결 포함 준비 상태 확인 (`200` / `503`) |
+| `GET /api/auth/csrf` | 공개 | CSRF 토큰 발급 및 `XSRF-TOKEN` 쿠키 초기화 (`{token, headerName}`) |
 | `POST /api/auth/login` | 공개 | `{username, password}` 로그인. 5회 연속 실패 시 15분 잠금 + `audit_log` |
 | `POST /api/auth/logout` | 로그인 | 세션 무효화 + `audit_log` |
 | `GET /api/auth/me` | 로그인 | `{id, username, displayName, role, groups[], allMacs}` |
-| `POST /api/auth/password` | 로그인 | `{currentPassword, newPassword}` 본인 비밀번호 변경 |
+| `POST /api/auth/password` | 로그인 | `{currentPassword, newPassword}` 본인 비밀번호 변경(현재 세션 외 타 세션 즉시 만료) |
 | `GET /api/settings/retention` | `ADMIN` | 원본 `packet` 보관 기간(`days`, 기본 180, 0=영구) 조회 |
 | `PUT /api/settings/retention` | `ADMIN` | `{days}` 보관 기간 저장 + `audit_log` |
 
@@ -57,8 +58,8 @@
 | --- | --- |
 | `GET /api/admin/users` | 사용자 목록 (소속 그룹·잠금 여부·마지막 로그인 포함) |
 | `POST /api/admin/users` | 사용자 생성 `{username, password, displayName, role, groupIds[]}` |
-| `PATCH /api/admin/users/{id}` | 이름·역할·활성·잠금 해제·소속 그룹 변경 + `audit_log` |
-| `POST /api/admin/users/{id}/reset-password` | 비밀번호 초기화 + `audit_log` |
+| `PATCH /api/admin/users/{id}` | 이름·역할·활성·잠금 해제·소속 그룹 변경 + `audit_log` (마지막 활성 `ADMIN` 강등·비활성 시 `409 LAST_ADMIN`, 역할·활성 변경 시 기존 세션 즉시 종료) |
+| `POST /api/admin/users/{id}/reset-password` | 비밀번호 초기화 + 기존 세션 즉시 종료 + `audit_log` |
 | `GET /api/admin/groups` | 계층형 센서 그룹 목록 (`parentId`, `deviceCount`, `userCount`) |
 | `POST /api/admin/groups` | 그룹 생성 `{parentId?, name, description}` |
 | `PATCH /api/admin/groups/{id}` | 그룹 이름·설명·상위 그룹 수정 |
@@ -117,13 +118,13 @@
 | 메서드 · 경로 | 권한 | 설명 |
 | --- | :---: | --- |
 | `GET /api/analysis/defaults` | 전체 | 분석 기본값(필터·Window·Welch·MEMS 보정/스케일·dB 보정 기본값 포함) |
-| `GET /api/analysis/sets` | 전체 | 진동/초음파 수신 세트·패킷 목록 조회 (할당 MAC 필터) |
+| `GET /api/analysis/sets` | 전체 | `?mac&sensorType&start&end&source&limit` — 진동/초음파 수신 세트·패킷 목록 조회 (요청 MAC 권한 검증). `ADXL`은 `set_key`로 묶은 `{sets: [{setKey, firstAt, receivedAt, xId, yId, zId, packetIds[], complete}]}`, 그 외 종류는 `{packets: [...]}` |
 | `POST /api/analysis/vibration` | 전체 | `{packetIds[], options}` — MAC 권한 검증 후 `compute-ai`에 `packetIds` 전달해 RAW·필터·FFT·Welch PSD·IFFT 계산 |
 | `POST /api/analysis/ultrasonic` | 전체 | `{packetIds[]}` — MAC 권한 검증 후 `compute-ai`에 `packetIds` 전달해 M·추정 dB SPL 계산 |
 | `GET /api/analysis/ultrasonic-db` | 전체 | 초음파 dB SPL 환산 보정 설정 조회 |
-| `PUT /api/analysis/ultrasonic-db` | `ADMIN` | 초음파 dB 보정 저장 → `ingestor` 설정 리로드 + `compute-ai` 초음파 통계 재집계 트리거 |
+| `PUT /api/analysis/ultrasonic-db` | `ADMIN` | `compute-ai` `validate`로 검증·정규화한 값을 저장 → `ingestor` 설정 리로드 + `compute-ai` 초음파 통계 재집계 트리거 (잘못된 값 `400`) |
 | `GET /api/analysis/mems-correction` | 전체 | MEMS 보정 JSON 및 스케일 설정 조회 |
-| `PUT /api/analysis/mems-correction` | `ADMIN` | MEMS 보정 JSON·스케일 저장 |
+| `PUT /api/analysis/mems-correction` | `ADMIN` | `{correction?, gPerLsb?}` — 둘 다 `compute-ai` `validate`로 검증한 뒤에만 저장(하나라도 잘못되면 아무것도 저장 안 함, `400`) |
 
 ### 1.7 진단모델 · 학습 · 추론 테스트 (`/api/models`)
 
@@ -156,7 +157,7 @@
 | `GET /api/stats/ultrasonic/baseline` | 전체 | 초음파 ΔdB 기준 기간 설정 조회 |
 | `PUT /api/stats/ultrasonic/baseline` | `ADMIN`, `OPERATOR` | 초음파 ΔdB 기준 기간 일수(`ADMIN`) 또는 센서별 초기화(`OPERATOR` 할당 MAC) |
 | `GET /api/stats/vibration/profiles` | 전체 | 진동 통계 계산 기준(`stat_profile`) 이력·활성 버전 조회 |
-| `POST /api/stats/vibration/profiles` | `ADMIN` | 새 진동 통계 계산 기준 저장 및 활성화 |
+| `POST /api/stats/vibration/profiles` | `ADMIN` | `{settings, note}` — `compute-ai` `validate` 통과 시 새 버전 INSERT + 즉시 활성화(단일 트랜잭션) 후 진동 재집계 트리거 → `201`. 재집계 진행 중이면 `409 STATS_REBUILDING`. 재집계가 끝나기 전 대시보드는 새 버전 행이 없는 기간을 비워 보여 준다 |
 | `POST /api/stats/rebuild` | `ADMIN` | `{target: "vibration" \| "ultrasonic" \| "all"}` → `compute-ai` 재집계 트리거 |
 | `GET /api/import/csv/status` | `ADMIN` | CSV 일괄 가져오기 진행 상태 |
 | `POST /api/import/csv` | `ADMIN` | 누적 CSV(`source='csv'`) DB 가져오기 시작 (`ingestor` 단일 쓰기 큐 경유) |
@@ -174,15 +175,18 @@ Spring은 **모델 디렉터리 경로(`/data/models`)를 알지 못하며**, DB
 | 메서드 · 경로 | 타임아웃 | 요청 / 응답 계약 |
 | --- | :---: | --- |
 | `GET /health/live` | 3초 | `200 {ok: true}` |
-| `GET /health/ready` | 4초 | `200` / `503` `{ok, role, db_ok, infer_workers: {alive, total}, train_workers: {alive, total}}` |
+| `GET /health/ready` | 4초 | `200` / `503` `{ok, role, db_ok, infer_workers: {alive, total}, train_workers: {alive, total}, active_train}` |
 | `POST /internal/compute/vibration` | 15초 | 요청 `{packetIds[], options}` → DB에서 HEX 조회·디코드 후 RAW/FFT/PSD/IFFT JSON 반환 |
 | `POST /internal/compute/vibration-frame` | 10초 | **수신 모니터·`fft-check` 전용(DB 순단 대비).** 요청 `{sensorType, frames: [{axis, sampleRateCode, sampleCount, sensorDataHex}], options}` → RAW/FFT/IFFT JSON 반환 |
 | `POST /internal/compute/ultrasonic` | 10초 | 요청 `{packetIds[]}` → DB에서 HEX·`ultrasonic_db` 조회 후 `{items: [{packetId, freqKhz, magnitude, dbSpl, info}]}` 반환 |
+| `GET /internal/compute/defaults` | 5초 | **계산 기본값의 단일 출처.** `{analysis, mems{correction, g_per_lsb, factoryCorrection, factoryGPerLsb}, ultrasonicDb{config, factory, formula, unit}, statProfile{defaults, summary, windows, segments}, options}` — Spring `/api/analysis/defaults`가 그대로 전달 |
+| `POST /internal/compute/validate` | 5초 | 요청 `{kind: "mems_correction" \| "mems_lsb_scale" \| "ultrasonic_db" \| "stat_profile", value}` → `200 {ok, kind, value(정규화), summary\|formula}` / `400 {detail}`. Spring은 정규화된 `value`만 `app_setting`·`stat_profile`에 저장(검증 규칙을 Java에 중복 구현하지 않음) |
 | `POST /internal/ai/infer` | 60초 | 요청 `{modelId, packetId, createdBy}` → DB에서 `file_key`·HEX 조회, `/data/models` 모델로 추론 후 **`compute-ai`가 `ai_infer(source='manual')` 직접 INSERT** → `{ok, inferId, score, threshold, anomaly}` 반환 |
 | `POST /internal/ai/train` | 5초 | 요청 `{modelId, packetIds[], params}` → 큐 등록 후 즉시 **`202 {ok: true, accepted: true}`** 반환. 완료·실패·취소 결과는 **`compute-ai`가 `ai_model`에 직접 기록** |
 | `POST /internal/ai/train/{modelId}/cancel` | 10초 | 진행 중 학습 워커 강제 종료 + 임시/모델 파일 정리 + `ai_model.status='canceled'` 갱신 |
 | `DELETE /internal/ai/models/{fileKey}` | 10초 | `/data/models`의 `{fileKey}.ckpt`, `{fileKey}_prototype.npy`, `.tmp` 삭제(실패 시 로그만, 기동 시 DB에 없는 고아 파일 일괄 정리) |
-| `POST /internal/stats/rebuild` | 5초 | 요청 `{target: "vibration" \| "ultrasonic" \| "all"}` → 비동기 재집계 시작 (`202`) |
+| `GET /internal/stats/status` | 4초 | 통계 재집계 진행 여부 `{rebuilding, rebuild_target, ...}` (Spring `/api/stats/status` 및 `/api/stats/vibration/profiles` 저장 전 충돌 확인용) |
+| `POST /internal/stats/rebuild` | 5초 | 요청 `{target: "vibration" \| "ultrasonic" \| "all"}` → 비동기 재집계 시작 (`202`, 진행 중이면 `409`) |
 
 ### 2.2 `spring-api` → `sensor-ingestor` (`http://ingestor:8100`)
 
