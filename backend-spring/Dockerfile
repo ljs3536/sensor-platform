@@ -1,11 +1,27 @@
+# 빌드 컨텍스트: 저장소 루트(deploy/docker-compose.yml의 spring-api.build.context: ..)
+# 1) React 화면(frontend-react) 빌드 → 2) dist/를 classpath:/static/에 넣어 Spring jar 빌드 → 3) 실행 이미지
+
+FROM node:22-alpine AS web
+
+WORKDIR /web
+
+COPY frontend-react/package.json frontend-react/package-lock.json /web/
+RUN npm ci --no-audit --no-fund
+
+COPY frontend-react/index.html frontend-react/tsconfig.json frontend-react/vite.config.ts /web/
+COPY frontend-react/public /web/public
+COPY frontend-react/src /web/src
+RUN npm run build
+
 FROM maven:3.9-eclipse-temurin-17 AS builder
 
 WORKDIR /build
 
-COPY pom.xml /build/pom.xml
+COPY backend-spring/pom.xml /build/pom.xml
 RUN mvn -B -q dependency:go-offline
 
-COPY src /build/src
+COPY backend-spring/src /build/src
+COPY --from=web /web/dist /build/src/main/resources/static
 RUN mvn -B package -DskipTests
 
 FROM eclipse-temurin:17-jre-alpine

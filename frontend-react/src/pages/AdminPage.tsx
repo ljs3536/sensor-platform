@@ -1,0 +1,709 @@
+/**
+ * 사용자·그룹·감사 로그(ADMIN 전용).
+ * - 사용자: 생성·이름/역할/활성/잠금 해제/소속 그룹 변경·비밀번호 초기화(역할·활성 변경 시 기존 세션 즉시 종료)
+ * - 그룹: 계층형(상위 그룹 소속 사용자는 하위 그룹 센서도 본다)·센서 MAC 일괄 배정(미배정 신규 MAC 동선)
+ * - 감사 로그: 사용자·MAC·작업·기간 필터
+ */
+import { useEffect, useMemo, useState } from "react";
+import { api, qs } from "../api/client";
+import type { AdminUser, AuditLog, Device, Group, Page, Role } from "../api/types";
+import { useAuth } from "../auth/AuthContext";
+import { Empty, ErrorBox, Modal, Pager, Tabs, useAction, useLoad } from "../components/ui";
+import { fmtTime, ROLE_LABEL } from "../lib/format";
+
+type Tab = "users" | "groups" | "audit";
+
+export default function AdminPage() {
+  const [tab, setTab] = useState<Tab>("users");
+  const groups = useLoad((signal) => api.get<{ items: Group[] }>("/api/admin/groups", { signal }), []);
+  return (
+    <div className="page">
+      <div className="page-head">
+        <h1>사용자 · 그룹</h1>
+        <Tabs<Tab>
+          value={tab}
+          onChange={setTab}
+          tabs={[
+            { id: "users", label: "사용자" },
+            { id: "groups", label: "센서 그룹" },
+            { id: "audit", label: "감사 로그" },
+          ]}
+        />
+      </div>
+      {tab === "users" && <UsersTab groups={groups.data?.items || []} />}
+      {tab === "groups" && <GroupsTab groups={groups.data?.items || []} onChanged={groups.reload} error={groups.error} />}
+      {tab === "audit" && <AuditTab />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 그룹 트리 도우미
+function groupPath(groups: Group[], id: number): string {
+  const byId = new Map(groups.map((g) => [g.id, g]));
+  const names: string[] = [];
+  let cur = byId.get(id);
+  let guard = 0;
+  while (cur && guard < 20) {
+    names.unshift(cur.name);
+    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    guard += 1;
+  }
+  return names.join(" › ");
+}
+
+function orderedTree(groups: Group[]): { group: Group; depth: number }[] {
+  const children = new Map<number | null, Group[]>();
+  groups.forEach((g) => {
+    const key = g.parentId && groups.some((p) => p.id === g.parentId) ? g.parentId : null;
+    children.set(key, [...(children.get(key) || []), g]);
+  });
+  const out: { group: Group; depth: number }[] = [];
+  const walk = (parent: number | null, depth: number) => {
+    (children.get(parent) || []).sort((a, b) => a.name.localeCompare(b.name)).forEach((g) => {
+      out.push({ group: g, depth });
+      walk(g.id, depth + 1);
+    });
+  };
+  walk(null, 0);
+  return out;
+}
+
+function GroupChecks({ groups, value, onChange }: { groups: Group[]; value: number[]; onChange: (ids: number[]) => void }) {
+  return (
+    <div className="group-tree" style={{ maxHeight: 200, overflow: "auto", border: "1px solid var(--card-border)", borderRadius: 6, padding: 4 }}>
+      {orderedTree(groups).map(({ group, depth }) => (
+        <label key={group.id} className="check" style={{ paddingLeft: depth * 16 + 4 }}>
+          <input
+            type="checkbox"
+            checked={value.includes(group.id)}
+            onChange={(e) => onChange(e.target.checked ? [...value, group.id] : value.filter((v) => v !== group.id))}
+          />
+          {group.name} <span className="muted small">센서 {group.deviceCount}</span>
+        </label>
+      ))}
+      {!groups.length && <span className="muted small">그룹이 없습니다. 센서 그룹 탭에서 만드세요.</span>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 사용자
+function UsersTab({ groups }: { groups: Group[] }) {
+  const { me } = useAuth();
+  const users = useLoad((signal) => api.get<{ items: AdminUser[] }>("/api/admin/users", { signal }), []);
+  const [edit, setEdit] = useState<AdminUser | "new" | null>(null);
+  return (
+    <section className="card">
+      <header className="card-head">
+        <h2>사용자</h2>
+        <span className="muted small">ADMIN은 전체 센서, OPERATOR·VIEWER는 소속 그룹(하위 그룹 포함)의 센서만 봅니다.</span>
+        <span className="card-actions">
+          <button type="button" onClick={() => setEdit("new")}>
+            사용자 추가
+          </button>
+        </span>
+      </header>
+      <ErrorBox error={users.error} onRetry={users.reload} />
+      <div className="table-wrap">
+        <table className="data">
+          <thead>
+            <tr>
+              <th>아이디</th>
+              <th>이름</th>
+              <th>역할</th>
+              <th>소속 그룹</th>
+              <th>상태</th>
+              <th>마지막 로그인</th>
+              <th>생성</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(users.data?.items || []).map((u) => (
+              <tr key={u.id} className="click" onClick={() => setEdit(u)}>
+                <td>
+                  <b>{u.username}</b>
+                  {u.id === me?.id && <span className="muted small"> (나)</span>}
+                </td>
+                <td>{u.displayName}</td>
+                <td>
+                  <span className={`role role-${u.role}`}>{ROLE_LABEL[u.role]}</span>
+                </td>
+                <td>{u.role === "ADMIN" ? <span className="muted">전체</span> : u.groups.map((g) => g.name).join(", ") || <span className="error-text">없음</span>}</td>
+                <td>
+                  {!u.enabled ? (
+                    <span className="chip off">비활성</span>
+                  ) : u.locked ? (
+                    <span className="chip off">잠김 ~{fmtTime(u.lockedUntil).slice(11)}</span>
+                  ) : (
+                    <span className="chip on">사용</span>
+                  )}
+                  {u.failedLoginCount > 0 && <span className="muted small"> 실패 {u.failedLoginCount}</span>}
+                </td>
+                <td>{fmtTime(u.lastLoginAt)}</td>
+                <td>{fmtTime(u.createdAt, false)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {edit && <UserModal user={edit === "new" ? null : edit} groups={groups} onClose={() => setEdit(null)} onSaved={users.reload} />}
+    </section>
+  );
+}
+
+function UserModal({ user, groups, onClose, onSaved }: { user: AdminUser | null; groups: Group[]; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState({
+    username: user?.username || "",
+    password: "",
+    displayName: user?.displayName || "",
+    role: (user?.role || "VIEWER") as Role,
+    enabled: user?.enabled ?? true,
+    groupIds: user?.groups.map((g) => g.id) || [],
+  });
+  const [newPassword, setNewPassword] = useState("");
+  const { busy, run } = useAction();
+
+  const save = () =>
+    run(
+      async () => {
+        if (!user) {
+          await api.post("/api/admin/users", {
+            username: form.username.trim(),
+            password: form.password,
+            displayName: form.displayName.trim(),
+            role: form.role,
+            groupIds: form.groupIds,
+          });
+        } else {
+          const res = await api.patch<{ sessionsInvalidated: number }>(`/api/admin/users/${user.id}`, {
+            displayName: form.displayName.trim(),
+            role: form.role,
+            enabled: form.enabled,
+            groupIds: form.groupIds,
+          });
+          if (res.sessionsInvalidated) window.setTimeout(() => window.alert(`기존 로그인 세션 ${res.sessionsInvalidated}개를 종료했습니다.`), 0);
+        }
+        onSaved();
+        onClose();
+      },
+      user ? "사용자를 저장했습니다." : "사용자를 추가했습니다.",
+    );
+
+  return (
+    <Modal
+      title={user ? `사용자 · ${user.username}` : "사용자 추가"}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="ghost" onClick={onClose}>
+            닫기
+          </button>
+          <button type="button" disabled={busy || (!user && (!form.username.trim() || form.password.length < 8))} onClick={() => void save()}>
+            저장
+          </button>
+        </>
+      }
+    >
+      {!user && (
+        <div className="form-grid">
+          <label className="field">
+            <span>아이디 (영문·숫자·._-)</span>
+            <input autoFocus value={form.username} maxLength={50} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+          </label>
+          <label className="field">
+            <span>비밀번호 (8자 이상)</span>
+            <input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+          </label>
+        </div>
+      )}
+      <div className="form-grid">
+        <label className="field">
+          <span>표시 이름</span>
+          <input maxLength={100} value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} />
+        </label>
+        <label className="field">
+          <span>역할</span>
+          <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
+            <option value="ADMIN">관리자 (ADMIN)</option>
+            <option value="OPERATOR">운영자 (OPERATOR)</option>
+            <option value="VIEWER">조회자 (VIEWER)</option>
+          </select>
+        </label>
+        {user && (
+          <label className="check">
+            <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
+            사용(로그인 허용)
+          </label>
+        )}
+      </div>
+      <div className="field">
+        <span>소속 그룹 {form.role === "ADMIN" && "(ADMIN은 그룹과 상관없이 전체)"}</span>
+        <GroupChecks groups={groups} value={form.groupIds} onChange={(ids) => setForm({ ...form, groupIds: ids })} />
+      </div>
+      {user && (
+        <section className="card">
+          <header className="card-head">
+            <h2>계정 조치</h2>
+          </header>
+          <div className="row">
+            {user.locked && (
+              <button
+                type="button"
+                className="ghost"
+                disabled={busy}
+                onClick={() => void run(() => api.patch(`/api/admin/users/${user.id}`, { unlock: true }), "잠금을 풀었습니다.").then(() => (onSaved(), onClose()))}
+              >
+                잠금 해제
+              </button>
+            )}
+            <label className="field grow">
+              <span>새 비밀번호(초기화, 8자 이상)</span>
+              <input type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+            </label>
+            <button
+              type="button"
+              className="danger"
+              disabled={busy || newPassword.length < 8}
+              onClick={() =>
+                void run(
+                  () => api.post(`/api/admin/users/${user.id}/reset-password`, { newPassword }),
+                  "비밀번호를 초기화했습니다. 기존 세션은 종료됩니다.",
+                ).then(() => setNewPassword(""))
+              }
+            >
+              비밀번호 초기화
+            </button>
+          </div>
+          <p className="hint">역할을 바꾸거나 사용을 끄면 그 사용자의 기존 로그인은 즉시 끊깁니다. 마지막 활성 ADMIN은 강등·비활성화할 수 없습니다.</p>
+        </section>
+      )}
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- 그룹
+function GroupsTab({ groups, onChanged, error }: { groups: Group[]; onChanged: () => void; error: unknown }) {
+  const [sel, setSel] = useState<number | null>(null);
+  const [edit, setEdit] = useState<Group | "new" | null>(null);
+  const group = groups.find((g) => g.id === sel) || null;
+  useEffect(() => {
+    if (sel && !groups.some((g) => g.id === sel)) setSel(null);
+  }, [groups, sel]);
+
+  return (
+    <div className="split">
+      <section className="card">
+        <header className="card-head">
+          <h2>그룹 계층</h2>
+          <span className="card-actions">
+            <button type="button" className="small" onClick={() => setEdit("new")}>
+              그룹 추가
+            </button>
+          </span>
+        </header>
+        <ErrorBox error={error} onRetry={onChanged} />
+        <div className="group-tree">
+          {orderedTree(groups).map(({ group: g, depth }) => (
+            <div key={g.id} className={`group-node${sel === g.id ? " sel" : ""}`} style={{ paddingLeft: depth * 16 + 6 }} onClick={() => setSel(g.id)}>
+              <span className="grow">{g.name}</span>
+              <span className="muted small">
+                센서 {g.deviceCount} · 사용자 {g.userCount}
+              </span>
+            </div>
+          ))}
+          {!groups.length && <Empty>그룹이 없습니다.</Empty>}
+        </div>
+      </section>
+      {group ? (
+        <GroupDevices key={group.id} group={group} groups={groups} onEdit={() => setEdit(group)} onChanged={onChanged} />
+      ) : (
+        <section className="card">
+          <Empty>왼쪽에서 그룹을 고르면 소속 센서를 배정할 수 있습니다.</Empty>
+        </section>
+      )}
+      {edit && (
+        <GroupModal
+          group={edit === "new" ? null : edit}
+          groups={groups}
+          defaultParent={edit === "new" ? sel : null}
+          onClose={() => setEdit(null)}
+          onSaved={(id) => {
+            onChanged();
+            if (id) setSel(id);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function GroupModal({
+  group,
+  groups,
+  defaultParent,
+  onClose,
+  onSaved,
+}: {
+  group: Group | null;
+  groups: Group[];
+  defaultParent: number | null;
+  onClose: () => void;
+  onSaved: (id?: number) => void;
+}) {
+  const [name, setName] = useState(group?.name || "");
+  const [description, setDescription] = useState(group?.description || "");
+  const [parentId, setParentId] = useState<number | "">(group ? group.parentId ?? "" : defaultParent ?? "");
+  const { busy, run } = useAction();
+
+  // 자기 자신·하위 그룹은 상위로 고를 수 없다(순환 방지, 서버도 400).
+  const blocked = useMemo(() => {
+    if (!group) return new Set<number>();
+    const out = new Set<number>([group.id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      groups.forEach((g) => {
+        if (g.parentId && out.has(g.parentId) && !out.has(g.id)) {
+          out.add(g.id);
+          grew = true;
+        }
+      });
+    }
+    return out;
+  }, [group, groups]);
+
+  const save = () =>
+    run(async () => {
+      const body = { name: name.trim(), description: description.trim(), parentId: parentId === "" ? null : parentId };
+      if (group) {
+        await api.patch(`/api/admin/groups/${group.id}`, body);
+        onSaved(group.id);
+      } else {
+        const res = await api.post<{ id: number }>("/api/admin/groups", body);
+        onSaved(res.id);
+      }
+      onClose();
+    }, "그룹을 저장했습니다.");
+
+  return (
+    <Modal
+      title={group ? `그룹 · ${group.name}` : "그룹 추가"}
+      onClose={onClose}
+      footer={
+        <>
+          {group && (
+            <button
+              type="button"
+              className="danger"
+              style={{ marginRight: "auto" }}
+              disabled={busy}
+              onClick={() => {
+                if (!window.confirm(`그룹 '${group.name}'을(를) 삭제할까요? 센서·패킷은 그대로 두고 배정만 풉니다.`)) return;
+                void run(() => api.del(`/api/admin/groups/${group.id}`), "그룹을 삭제했습니다.").then((r) => r !== undefined && (onSaved(), onClose()));
+              }}
+            >
+              삭제
+            </button>
+          )}
+          <button type="button" className="ghost" onClick={onClose}>
+            닫기
+          </button>
+          <button type="button" disabled={busy || !name.trim()} onClick={() => void save()}>
+            저장
+          </button>
+        </>
+      }
+    >
+      <label className="field">
+        <span>이름 (1~100자)</span>
+        <input autoFocus maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label className="field">
+        <span>상위 그룹</span>
+        <select value={parentId} onChange={(e) => setParentId(e.target.value ? Number(e.target.value) : "")}>
+          <option value="">(최상위)</option>
+          {groups
+            .filter((g) => !blocked.has(g.id))
+            .map((g) => (
+              <option key={g.id} value={g.id}>
+                {groupPath(groups, g.id)}
+              </option>
+            ))}
+        </select>
+      </label>
+      <label className="field">
+        <span>설명 (300자)</span>
+        <textarea rows={2} maxLength={300} value={description} onChange={(e) => setDescription(e.target.value)} />
+      </label>
+    </Modal>
+  );
+}
+
+function GroupDevices({ group, groups, onEdit, onChanged }: { group: Group; groups: Group[]; onEdit: () => void; onChanged: () => void }) {
+  const data = useLoad((signal) => api.get<{ assignedMacs: string[]; unassignedMacs: string[] }>(`/api/admin/groups/${group.id}/devices`, { signal }), [group.id]);
+  const devices = useLoad((signal) => api.get<{ items: Device[] }>("/api/devices", { signal }), []);
+  const [assigned, setAssigned] = useState<string[]>([]);
+  const [pickL, setPickL] = useState<Set<string>>(new Set());
+  const [pickR, setPickR] = useState<Set<string>>(new Set());
+  const [filter, setFilter] = useState("");
+  const [onlyUnassigned, setOnlyUnassigned] = useState(true);
+  const [manual, setManual] = useState("");
+  const { busy, run } = useAction();
+
+  useEffect(() => {
+    if (data.data) setAssigned(data.data.assignedMacs);
+  }, [data.data]);
+
+  const names = new Map((devices.data?.items || []).map((d) => [d.mac, d.displayName]));
+  const unassignedSet = new Set(data.data?.unassignedMacs || []);
+  const pool = (onlyUnassigned ? [...unassignedSet] : [...new Set([...(devices.data?.items || []).map((d) => d.mac), ...unassignedSet])])
+    .filter((m) => !assigned.includes(m))
+    .filter((m) => !filter || m.includes(filter.toUpperCase()) || (names.get(m) || "").includes(filter))
+    .sort();
+  const dirty = data.data && JSON.stringify([...assigned].sort()) !== JSON.stringify([...data.data.assignedMacs].sort());
+
+  const label = (m: string) => (names.get(m) ? `${names.get(m)} · ${m}` : m);
+
+  return (
+    <section className="card">
+      <header className="card-head">
+        <h2>{groupPath(groups, group.id)}</h2>
+        <span className="muted small">{group.description}</span>
+        <span className="card-actions">
+          <button type="button" className="small ghost" onClick={onEdit}>
+            그룹 수정
+          </button>
+        </span>
+      </header>
+      <ErrorBox error={data.error} onRetry={data.reload} />
+      <div className="dual-list">
+        <div>
+          <div className="row center" style={{ marginBottom: 4 }}>
+            <b>소속 센서 {assigned.length}</b>
+          </div>
+          <div className="list">
+            {assigned.map((m) => (
+              <label key={m}>
+                <input
+                  type="checkbox"
+                  checked={pickL.has(m)}
+                  onChange={(e) => {
+                    const next = new Set(pickL);
+                    if (e.target.checked) next.add(m);
+                    else next.delete(m);
+                    setPickL(next);
+                  }}
+                />
+                <span className="mono small">{label(m)}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <div className="mid">
+          <button type="button" className="ghost" disabled={!pickR.size} onClick={() => (setAssigned([...assigned, ...pickR]), setPickR(new Set()))}>
+            ← 추가
+          </button>
+          <button type="button" className="ghost" disabled={!pickL.size} onClick={() => (setAssigned(assigned.filter((m) => !pickL.has(m))), setPickL(new Set()))}>
+            빼기 →
+          </button>
+        </div>
+        <div>
+          <div className="row center" style={{ marginBottom: 4 }}>
+            <input className="grow" placeholder="검색" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <label className="check small">
+              <input type="checkbox" checked={onlyUnassigned} onChange={(e) => setOnlyUnassigned(e.target.checked)} />
+              미배정만
+            </label>
+          </div>
+          <div className="list">
+            {pool.map((m) => (
+              <label key={m}>
+                <input
+                  type="checkbox"
+                  checked={pickR.has(m)}
+                  onChange={(e) => {
+                    const next = new Set(pickR);
+                    if (e.target.checked) next.add(m);
+                    else next.delete(m);
+                    setPickR(next);
+                  }}
+                />
+                <span className="mono small">
+                  {label(m)}
+                  {unassignedSet.has(m) && <span className="muted"> · 미배정</span>}
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="row" style={{ marginTop: 8 }}>
+        <input placeholder="MAC 직접 추가(아직 수신 전인 센서)" value={manual} onChange={(e) => setManual(e.target.value)} />
+        <button
+          type="button"
+          className="ghost"
+          disabled={!manual.trim()}
+          onClick={() => {
+            const m = manual.trim().toUpperCase();
+            if (!assigned.includes(m)) setAssigned([...assigned, m]);
+            setManual("");
+          }}
+        >
+          추가
+        </button>
+        <span className="spacer grow" />
+        {dirty && <span className="muted small">저장하지 않은 변경이 있습니다.</span>}
+        <button
+          type="button"
+          disabled={busy || !dirty}
+          onClick={() =>
+            void run(() => api.put(`/api/admin/groups/${group.id}/devices`, { macs: assigned }), "소속 센서를 저장했습니다.").then((r) => {
+              if (r !== undefined) {
+                data.reload();
+                onChanged();
+              }
+            })
+          }
+        >
+          저장
+        </button>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- 감사 로그
+const ACTIONS = [
+  "LOGIN",
+  "LOGIN_FAILED",
+  "LOGIN_LOCKED",
+  "LOGOUT",
+  "PASSWORD_CHANGE",
+  "USER_CREATE",
+  "USER_UPDATE",
+  "USER_RESET_PASSWORD",
+  "GROUP_CREATE",
+  "GROUP_UPDATE",
+  "GROUP_DELETE",
+  "GROUP_DEVICES_REPLACE",
+  "SENSOR_COMMAND",
+  "MONITOR_CONNECT",
+  "MONITOR_DISCONNECT",
+  "DEVICE_UPDATE",
+  "DEVICE_NAME_DELETE",
+  "DEVICE_VISIBLE",
+  "DEVICE_KIND_VIEW",
+  "SRSS_LIMIT_UPDATE",
+  "DEVICE_ACTIVE_MODEL",
+  "DEVICE_PHOTO_UPLOAD",
+  "DEVICE_PHOTO_DELETE",
+  "FLOOR_PLAN_CREATE",
+  "FLOOR_PLAN_UPDATE",
+  "FLOOR_PLAN_IMAGE_UPDATE",
+  "FLOOR_PLAN_DELETE",
+  "PLACEMENTS_SAVE",
+  "SITE_EVENT_ACK",
+  "MODEL_TRAIN",
+  "MODEL_TRAIN_CANCEL",
+  "MODEL_RENAME",
+  "MODEL_THRESHOLD",
+  "MODEL_DELETE",
+  "AUTO_INFER_TOGGLE",
+  "INFER_HISTORY_DELETE",
+  "ULTRASONIC_DB_UPDATE",
+  "MEMS_CORRECTION_UPDATE",
+  "STAT_PROFILE_CREATE",
+  "STATS_REBUILD",
+  "ULTRA_BASELINE_UPDATE",
+  "RETENTION_UPDATE",
+  "CSV_IMPORT_START",
+];
+
+function AuditTab() {
+  const [f, setF] = useState({ action: "", mac: "", start: "", end: "", page: 0 });
+  const [applied, setApplied] = useState(f);
+  const logs = useLoad(
+    (signal) => api.get<Page<AuditLog>>(`/api/admin/audit-logs${qs({ ...applied, size: 50 })}`, { signal }),
+    [applied.action, applied.mac, applied.start, applied.end, applied.page],
+  );
+  const [open, setOpen] = useState<AuditLog | null>(null);
+  const pages = logs.data ? Math.max(1, Math.ceil(logs.data.total / logs.data.size)) : 1;
+  return (
+    <section className="card">
+      <div className="row" style={{ marginBottom: 8 }}>
+        <label className="field">
+          <span>작업</span>
+          <select value={f.action} onChange={(e) => setF({ ...f, action: e.target.value })}>
+            <option value="">전체</option>
+            {ACTIONS.map((a) => (
+              <option key={a}>{a}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>MAC</span>
+          <input value={f.mac} onChange={(e) => setF({ ...f, mac: e.target.value })} />
+        </label>
+        <label className="field">
+          <span>시작</span>
+          <input type="date" value={f.start} onChange={(e) => setF({ ...f, start: e.target.value })} />
+        </label>
+        <label className="field">
+          <span>종료</span>
+          <input type="date" value={f.end} onChange={(e) => setF({ ...f, end: e.target.value })} />
+        </label>
+        <button type="button" onClick={() => setApplied({ ...f, end: f.end ? `${f.end} 23:59:59` : "", page: 0 })}>
+          조회
+        </button>
+        <span className="spacer grow" />
+        <span className="muted small">{logs.data?.total ?? 0}건</span>
+      </div>
+      <ErrorBox error={logs.error} onRetry={logs.reload} />
+      <div className="table-wrap" style={{ maxHeight: 620 }}>
+        <table className="data">
+          <thead>
+            <tr>
+              <th>시각</th>
+              <th>사용자</th>
+              <th>작업</th>
+              <th>대상 MAC</th>
+              <th>내용</th>
+              <th>IP</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(logs.data?.items || []).map((l) => {
+              const macs = Array.isArray(l.detail?.macs) ? (l.detail?.macs as string[]) : null;
+              return (
+                <tr key={l.id} className="click" onClick={() => setOpen(l)}>
+                  <td>{fmtTime(l.createdAt)}</td>
+                  <td>{l.username || "-"}</td>
+                  <td className="mono">{l.action}</td>
+                  <td className="mono">{l.targetMac || (macs ? `${macs.length}대` : "-")}</td>
+                  <td className="small" style={{ maxWidth: 420, overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {l.detail ? JSON.stringify(l.detail) : ""}
+                  </td>
+                  <td className="muted">{l.ipAddr}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {!logs.data?.items.length && <Empty>{logs.loading ? "불러오는 중…" : "기록이 없습니다."}</Empty>}
+      </div>
+      <Pager page={(applied.page || 0) + 1} pages={pages} onPage={(p) => setApplied({ ...applied, page: p - 1 })} />
+      {open && (
+        <Modal title={`${open.action} · ${fmtTime(open.createdAt)}`} onClose={() => setOpen(null)}>
+          <dl className="kv">
+            <dt>사용자</dt>
+            <dd>{open.username || "-"}</dd>
+            <dt>대상 MAC</dt>
+            <dd>{open.targetMac || "-"}</dd>
+            <dt>IP</dt>
+            <dd>{open.ipAddr}</dd>
+          </dl>
+          <pre className="payload">{JSON.stringify(open.detail, null, 2)}</pre>
+        </Modal>
+      )}
+    </section>
+  );
+}

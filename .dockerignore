@@ -1,0 +1,13 @@
+# 저장소 루트를 빌드 컨텍스트로 쓰는 이미지(spring-api: 백엔드 + React 화면)용.
+# 필요한 것만 남기고 모두 제외한다.
+*
+!backend-spring/pom.xml
+!backend-spring/src
+!frontend-react/package.json
+!frontend-react/package-lock.json
+!frontend-react/index.html
+!frontend-react/tsconfig.json
+!frontend-react/vite.config.ts
+!frontend-react/public
+!frontend-react/src
+backend-spring/src/main/resources/static

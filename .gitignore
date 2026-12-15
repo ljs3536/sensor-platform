@@ -9,3 +9,7 @@ deploy/.env
 
 # 빌드 산출물
 backend-spring/target/
+backend-spring/src/main/resources/static/
+frontend-react/node_modules/
+frontend-react/dist/
+frontend-react/*.tsbuildinfo

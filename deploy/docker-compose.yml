@@ -39,8 +39,8 @@ services:
 
   spring-api:
     build:
-      context: ../backend-spring
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: backend-spring/Dockerfile
     image: sensor-spring-api:latest
     container_name: sensor-spring-api
     restart: unless-stopped
