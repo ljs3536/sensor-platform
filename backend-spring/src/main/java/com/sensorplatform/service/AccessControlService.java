@@ -17,10 +17,12 @@ public class AccessControlService {
 
     private final UserGroupMapper userGroupMapper;
     private final SiteMapper siteMapper;
+    private final RoleService roleService;
 
-    public AccessControlService(UserGroupMapper userGroupMapper, SiteMapper siteMapper) {
+    public AccessControlService(UserGroupMapper userGroupMapper, SiteMapper siteMapper, RoleService roleService) {
         this.userGroupMapper = userGroupMapper;
         this.siteMapper = siteMapper;
+        this.roleService = roleService;
     }
 
     public static String normalizeMac(String raw) {
@@ -28,14 +30,14 @@ public class AccessControlService {
     }
 
     public void requireAdmin(AppUserPrincipal user) {
-        if (user == null || !user.isAdmin()) {
+        if (user == null || !roleService.isAdmin(user)) {
             throw ApiException.forbidden("FORBIDDEN_ROLE", "관리자(ADMIN) 권한이 필요합니다.");
         }
     }
 
     public void requireOperatorOrAdmin(AppUserPrincipal user) {
-        if (user == null || !user.isOperatorOrAdmin()) {
-            throw ApiException.forbidden("FORBIDDEN_ROLE", "운영자(OPERATOR) 이상 권한이 필요합니다.");
+        if (user == null || !roleService.canOperate(user)) {
+            throw ApiException.forbidden("FORBIDDEN_ROLE", "조작(운영자 이상) 권한이 필요합니다.");
         }
     }
 

@@ -8,6 +8,7 @@ import com.sensorplatform.mapper.UserGroupMapper;
 import com.sensorplatform.security.AppUserPrincipal;
 import com.sensorplatform.service.AccessControlService;
 import com.sensorplatform.service.AuditService;
+import com.sensorplatform.service.RoleService;
 import com.sensorplatform.service.SessionService;
 import com.sensorplatform.support.Values;
 import jakarta.servlet.http.HttpServletRequest;
@@ -38,8 +39,6 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/admin")
 public class AdminController {
 
-    private static final Set<String> VALID_ROLES = Set.of("ADMIN", "OPERATOR", "VIEWER");
-
     private final UserGroupMapper userGroupMapper;
     private final DeviceMapper deviceMapper;
     private final SystemMapper systemMapper;
@@ -47,6 +46,7 @@ public class AdminController {
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final SessionService sessionService;
+    private final RoleService roleService;
 
     public AdminController(
             UserGroupMapper userGroupMapper,
@@ -55,7 +55,8 @@ public class AdminController {
             PasswordEncoder passwordEncoder,
             AuditService auditService,
             ObjectMapper objectMapper,
-            SessionService sessionService) {
+            SessionService sessionService,
+            RoleService roleService) {
         this.userGroupMapper = userGroupMapper;
         this.deviceMapper = deviceMapper;
         this.systemMapper = systemMapper;
@@ -63,6 +64,7 @@ public class AdminController {
         this.auditService = auditService;
         this.objectMapper = objectMapper;
         this.sessionService = sessionService;
+        this.roleService = roleService;
     }
 
     // ---------------- 사용자 관리 ----------------
@@ -109,8 +111,8 @@ public class AdminController {
         if (displayName.length() > 100) {
             throw ApiException.badRequest("표시 이름은 100자 이하여야 합니다.");
         }
-        if (!VALID_ROLES.contains(role)) {
-            throw ApiException.badRequest("role은 ADMIN, OPERATOR, VIEWER 중 하나여야 합니다.");
+        if (!roleService.roleExists(role)) {
+            throw ApiException.badRequest("존재하지 않는 역할입니다: " + role);
         }
 
         Map<String, Object> param = new HashMap<>();
@@ -144,8 +146,8 @@ public class AdminController {
         boolean oldEnabled = Values.bool(found.get("enabled"), true);
         String newRole = body.containsKey("role") ? str(body.get("role")).toUpperCase() : oldRole;
         boolean newEnabled = body.containsKey("enabled") ? Values.bool(body.get("enabled"), oldEnabled) : oldEnabled;
-        if (!VALID_ROLES.contains(newRole)) {
-            throw ApiException.badRequest("role은 ADMIN, OPERATOR, VIEWER 중 하나여야 합니다.");
+        if (!roleService.roleExists(newRole)) {
+            throw ApiException.badRequest("존재하지 않는 역할입니다: " + newRole);
         }
         boolean losesAdmin = "ADMIN".equals(oldRole) && oldEnabled && (!"ADMIN".equals(newRole) || !newEnabled);
         if (losesAdmin && userGroupMapper.countOtherActiveAdmins(id) == 0) {

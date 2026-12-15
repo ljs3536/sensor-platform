@@ -5,6 +5,7 @@ import com.sensorplatform.error.ApiException;
 import com.sensorplatform.mapper.UserGroupMapper;
 import com.sensorplatform.security.AppUserPrincipal;
 import com.sensorplatform.service.AuditService;
+import com.sensorplatform.service.RoleService;
 import com.sensorplatform.service.SessionService;
 import com.sensorplatform.support.Values;
 import jakarta.servlet.http.HttpServletRequest;
@@ -39,6 +40,7 @@ public class AuthController {
     private final AuditService auditService;
     private final AppProperties props;
     private final SessionService sessionService;
+    private final RoleService roleService;
 
     /** 존재하지 않는 계정 로그인 시 비교용 BCrypt 해시(기동 시 무작위 값으로 생성, 같은 비용 계수). */
     private final String dummyHash;
@@ -49,13 +51,15 @@ public class AuthController {
             SecurityContextRepository securityContextRepository,
             AuditService auditService,
             AppProperties props,
-            SessionService sessionService) {
+            SessionService sessionService,
+            RoleService roleService) {
         this.userGroupMapper = userGroupMapper;
         this.passwordEncoder = passwordEncoder;
         this.securityContextRepository = securityContextRepository;
         this.auditService = auditService;
         this.props = props;
         this.sessionService = sessionService;
+        this.roleService = roleService;
         this.dummyHash = passwordEncoder.encode(java.util.UUID.randomUUID().toString());
     }
 
@@ -193,13 +197,23 @@ public class AuthController {
 
     private Map<String, Object> buildMePayload(AppUserPrincipal user) {
         List<Map<String, Object>> groups = userGroupMapper.selectUserGroups(user.getId());
+        RoleService.RoleInfo roleInfo = roleService.getRole(user.getRole());
+        boolean isAdmin = roleInfo != null ? roleInfo.isAdmin() : user.isAdmin();
+        boolean canOperate = roleInfo != null ? (roleInfo.isAdmin() || roleInfo.canOperate()) : user.isOperatorOrAdmin();
+        List<String> allowedPages = roleInfo != null
+            ? new java.util.ArrayList<>(roleInfo.allowedPages())
+            : new java.util.ArrayList<>(RoleService.ALL_PAGE_KEYS);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", user.getId());
         out.put("username", user.getUsername());
         out.put("displayName", user.getDisplayName());
         out.put("role", user.getRole());
+        out.put("roleName", roleInfo != null ? roleInfo.name() : user.getRole());
+        out.put("isAdmin", isAdmin);
+        out.put("canOperate", canOperate);
+        out.put("allowedPages", allowedPages);
         out.put("groups", groups);
-        out.put("allMacs", user.isAdmin());
+        out.put("allMacs", isAdmin);
         return out;
     }
 

@@ -1,10 +1,9 @@
 /**
- * 실시간 수신 모니터(ADMIN·OPERATOR). 서버가 할당 MAC만 남긴 state를 1.5초마다 읽는다.
- * - 수신 센서 목록(도착 수·마지막 수신·설정·retain) / 그래프 대상 선택
- * - 최신 그래프: 초음파 M·추정 dB SPL, 진동 RAW·FFT(spring이 compute-ai 프레임 API 결과를 캐시)
- * - 다중 MAC 명령(최대 100대, 1대라도 권한 없으면 서버가 전체 403) + 전송 전 미리보기(1024바이트 검증)
- * - 구조화 로그(MAC 필터), 진동 IFFT 검증(fft-check)
- * - ADMIN: 브로커 연결·해제, 로그 비우기
+ * 센서 수신 모니터 (기존 web_db / web_ultrasonic index.html + monitor.js 이식).
+ * - 최상단: 브로커 연결 바(Broker · Port · 구독 Topic · QoS · 연결/연결 해제 + CSV 저장 + CONNECTED/DISCONNECTED 배지)
+ * - 중단(2열): 좌 수신 MAC 칩 그리드(체크=명령 대상, 클릭=그래프 대상) / 우 센서 명령(ADXL·PIEZO·초음파, 미리보기·retain 탭)
+ * - 하단(2열): 최신 그래프(진동 RAW/FFT + IFFT 검증, 초음파 M/추정 dB SPL) + 축 조절 바
+ * - 최하단: 구조화 수신 로그(MAC 필터 · 화면 멈춤 · 비우기)
  */
 import { useEffect, useMemo, useState } from "react";
 import { api, errorText } from "../api/client";
@@ -24,13 +23,27 @@ export default function MonitorPage() {
   const [paused, setPaused] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [logMac, setLogMac] = useState("");
-  const [connectOpen, setConnectOpen] = useState(false);
+
+  // 상단 연결 바 폼(연결 중에는 서버 실제 값으로 동기화·잠금)
+  const [conn, setConn] = useState({ host: "mosquitto", port: "1883", topic: "V/#,D/#", qos: "1", csv_enabled: true });
+  const [connInit, setConnInit] = useState(false);
+  const connAct = useAction();
 
   const load = async () => {
     try {
       const res = await api.get<MonitorState>(`/api/monitor/state${device ? `?device=${encodeURIComponent(device)}` : ""}`);
       setState(res);
       setError(null);
+      if (!connInit || res.connected || res.active) {
+        setConn({
+          host: res.host || "mosquitto",
+          port: String(res.port || 1883),
+          topic: res.topic || "V/#,D/#",
+          qos: String(res.qos ?? 1),
+          csv_enabled: !!res.csv_enabled,
+        });
+        setConnInit(true);
+      }
     } catch (err) {
       setError(err);
     }
@@ -47,126 +60,220 @@ export default function MonitorPage() {
     return [...all].sort();
   }, [state]);
 
+  const activeTarget = device || state?.target || "";
   const logs = (state?.logs || []).filter((l) => !logMac || !l.mac || l.mac === logMac);
+  const connLocked = !isAdmin || !!(state?.connected || state?.active);
+  const linkClass = state?.connected ? "on" : state?.active ? "wait" : "off";
+  const linkText = state?.connected ? "CONNECTED" : state?.active ? "CONNECTING" : "DISCONNECTED";
 
   return (
     <div className="page">
-      <div className="page-head">
-        <h1>수신 모니터</h1>
-        {state && (
-          <span className={`chip ${state.connected ? "on" : "off"}`}>
-            <span className={`dot ${state.connected ? "on" : "off"}`} />
-            {state.connected ? "연결됨" : state.active ? "재연결 중" : "연결 안 됨"} · {state.host}:{state.port} · {state.topic} · QoS {state.qos}
-          </span>
-        )}
-        {state && (
-          <span className="muted small">
-            수신 {state.messages}건 · DB {state.db_ok ? "정상" : "장애(스풀 저장 중)"}
-            {state.spool_pending_files ? ` · 스풀 ${state.spool_pending_files}개` : ""}
-          </span>
-        )}
-        <span className="spacer" />
-        <label className="check">
-          <input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} />
-          화면 멈춤
-        </label>
-        {isAdmin && (
-          <button type="button" className="ghost" onClick={() => setConnectOpen(true)}>
-            브로커 연결
-          </button>
-        )}
-      </div>
+      {/* 1. 브로커 연결 바 (기존 mon-conn) */}
+      <section className="card mon-conn">
+        <div className="conn-bar">
+          <div className="conn-fields">
+            <label className="field">
+              <span>Broker</span>
+              <input value={conn.host} disabled={connLocked} onChange={(e) => setConn({ ...conn, host: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Port</span>
+              <input className="w-port" type="number" value={conn.port} disabled={connLocked} onChange={(e) => setConn({ ...conn, port: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>구독 Topic(s)</span>
+              <input className="w-topic" value={conn.topic} disabled={connLocked} onChange={(e) => setConn({ ...conn, topic: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>QoS</span>
+              <select value={conn.qos} disabled={connLocked} onChange={(e) => setConn({ ...conn, qos: e.target.value })}>
+                <option value="0">0</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+              </select>
+            </label>
+            {isAdmin && (
+              <>
+                <button
+                  type="button"
+                  disabled={connAct.busy || !!state?.connected}
+                  onClick={() =>
+                    void connAct
+                      .run(
+                        () => api.post("/api/monitor/connect", { ...conn, port: Number(conn.port), qos: Number(conn.qos) }),
+                        "브로커에 연결했습니다.",
+                      )
+                      .then(() => void load())
+                  }
+                >
+                  연결
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={connAct.busy || (!state?.connected && !state?.active)}
+                  onClick={() =>
+                    void connAct.run(() => api.post("/api/monitor/disconnect"), "연결을 해제했습니다.").then(() => void load())
+                  }
+                >
+                  연결 해제
+                </button>
+              </>
+            )}
+          </div>
+          <div className="conn-state">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={conn.csv_enabled}
+                disabled={connLocked}
+                onChange={(e) => setConn({ ...conn, csv_enabled: e.target.checked })}
+              />
+              <span>CSV 저장</span>
+            </label>
+            <span className={`pill ${linkClass}`}>{linkText}</span>
+          </div>
+        </div>
+        <div className="conn-notes">
+          <span className="hint">구독 Topic은 콤마로 여러 개 지정 · 설정 Topic S/# 자동 구독</span>
+          {state && (
+            <span className="hint">
+              수신 <b>{state.messages}</b>건 · DB <b>{state.db_ok ? "정상" : "장애(스풀 저장 중)"}</b>
+              {state.spool_pending_files ? ` · 스풀 ${state.spool_pending_files}개` : ""}
+              {state.csv_enabled ? ` · CSV ${state.csv_saved}건` : ""}
+            </span>
+          )}
+        </div>
+      </section>
+
       <ErrorBox error={error} onRetry={() => void load()} />
 
-      <div className="mon-grid">
-        <div className="page" style={{ minWidth: 0 }}>
-          <LatestGraphs state={state} />
-        </div>
-        <div className="page">
-          <section className="card">
-            <header className="card-head">
-              <h2>수신 센서</h2>
-              <span className="muted small">{macs.length}대 · 체크 = 명령 대상</span>
-              <span className="card-actions">
-                <button type="button" className="small ghost" onClick={() => setChecked(new Set(macs))}>
-                  전체
-                </button>
-                <button type="button" className="small ghost" onClick={() => setChecked(new Set())}>
-                  해제
-                </button>
-              </span>
-            </header>
-            <div className="mac-list">
-              {macs.map((mac) => {
-                const arrival = state?.arrivals[mac];
-                const retain = state?.retain_state[mac];
-                const cfg = state?.configs[mac];
-                const sel = (device || state?.target) === mac;
-                return (
-                  <div key={mac} className={`mac-row${sel ? " sel" : ""}`} onClick={() => setDevice(mac)}>
-                    <input
-                      type="checkbox"
-                      checked={checked.has(mac)}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => {
-                        const next = new Set(checked);
-                        if (e.target.checked) next.add(mac);
-                        else next.delete(mac);
-                        setChecked(next);
-                      }}
-                    />
-                    <div style={{ minWidth: 0 }}>
-                      <div className="mono" title={mac}>
-                        {state?.names[mac] ? `${state.names[mac]} · ` : ""}
+      {/* 2. 수신 MAC 칩 그리드 + 센서 명령 (기존 mon-grid 2열) */}
+      <div className="mon-top-grid">
+        <section className="card">
+          <div className="mon-title">
+            <h2>
+              수신 MAC <small>dvicMacAddr</small>
+            </h2>
+            <div className="mon-title-tools">
+              <span className="muted small">{checked.size}개 선택</span>
+              <button type="button" className="ghost small" onClick={() => setChecked(new Set(macs))}>
+                전체 선택
+              </button>
+              <button type="button" className="ghost small" onClick={() => setChecked(new Set())}>
+                선택 해제
+              </button>
+            </div>
+          </div>
+          <div className="mac-chips-grid">
+            {macs.map((mac) => {
+              const arrival = state?.arrivals[mac];
+              const name = state?.names[mac];
+              const sel = activeTarget === mac;
+              const isChecked = checked.has(mac);
+              return (
+                <div
+                  key={mac}
+                  className={`mac-chip-card${name ? " named" : ""}${sel ? " active" : ""}`}
+                  title={mac}
+                  onClick={() => setDevice(mac)}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => {
+                      const next = new Set(checked);
+                      if (e.target.checked) next.add(mac);
+                      else next.delete(mac);
+                      setChecked(next);
+                    }}
+                  />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="row center" style={{ gap: 6, flexWrap: "nowrap" }}>
+                      <span className="mono" style={{ fontWeight: 700, fontSize: 12 }}>
                         {mac}
-                      </div>
-                      <div className="sub">
-                        {cfg ? configText(cfg) : "설정 미확인"}
-                        {retain ? ` · retain ${retain.state === "present" ? "있음" : retain.state}` : ""}
-                      </div>
+                      </span>
+                      {name && (
+                        <span className="mac-chip-name" title={name}>
+                          {name}
+                        </span>
+                      )}
                     </div>
-                    <div className="sub right">
-                      {arrival ? `${arrival.count}건` : "-"}
-                      <br />
-                      {arrival?.last || ""}
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      {state?.configs[mac] ? configText(state.configs[mac]) : "설정 미확인"}
                     </div>
                   </div>
-                );
-              })}
-              {!macs.length && <div className="empty">수신된 센서가 없습니다.</div>}
-            </div>
-          </section>
-          <CommandPanel targets={[...checked].sort()} profiles={state?.profiles || {}} />
-          <section className="card">
-            <header className="card-head">
-              <h2>수신 로그</h2>
-              <select value={logMac} onChange={(e) => setLogMac(e.target.value)}>
-                <option value="">전체</option>
-                {macs.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-              {isAdmin && (
-                <span className="card-actions">
-                  <ClearLogsButton onDone={() => void load()} />
+                  <div className="right" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+                    <span className="mac-chip-count">{arrival?.count ?? 0}</span>
+                    <span className="muted" style={{ fontSize: 10 }}>
+                      {arrival?.last ? arrival.last.slice(11, 19) : ""}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+            {!macs.length && (
+              <div className="empty" style={{ gridColumn: "1 / -1", border: "1px dashed var(--card-border)", borderRadius: 8 }}>
+                아직 수신된 MAC이 없습니다. 연결하면 데이터가 들어온 MAC이 여기에 나타납니다.
+              </div>
+            )}
+          </div>
+          <p className="hint" style={{ margin: 0 }}>
+            MAC 칩을 클릭하면 아래 그래프에 표시되고, 체크한 MAC 전체(최대 100대)가 센서 명령 대상입니다.
+          </p>
+        </section>
+
+        <CommandPanel
+          targets={[...checked].sort()}
+          activeTarget={activeTarget}
+          profiles={state?.profiles || {}}
+          retainState={activeTarget ? state?.retain_state[activeTarget] : undefined}
+          savedConfig={activeTarget ? state?.configs[activeTarget] : undefined}
+        />
+      </div>
+
+      {/* 3. 최신 그래프 (풀 폭 2열) */}
+      <LatestGraphs state={state} />
+
+      {/* 4. 수신 로그 */}
+      <section className="card">
+        <div className="mon-title" style={{ marginBottom: 8 }}>
+          <h2>
+            수신 로그 <small>{logs.length}줄</small>
+          </h2>
+          <div className="mon-title-tools">
+            <select value={logMac} onChange={(e) => setLogMac(e.target.value)} style={{ height: 28 }}>
+              <option value="">전체 MAC</option>
+              {macs.map((m) => (
+                <option key={m} value={m}>
+                  {state?.names[m] ? `${state.names[m]} (${m})` : m}
+                </option>
+              ))}
+            </select>
+            <label className="check">
+              <input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} />
+              <span>화면 멈춤</span>
+            </label>
+            {isAdmin && <ClearLogsButton onDone={() => void load()} />}
+          </div>
+        </div>
+        <div className="log-box" style={{ background: "#12202e", color: "#d7e4f0", height: 200 }}>
+          {[...logs].reverse().map((l, i) => (
+            <div key={i} className={`log-line ${l.level}`}>
+              <span className="at" style={{ color: "#7f9bb8" }}>
+                {l.at}
+              </span>
+              {l.mac && (
+                <span className="mac" style={{ color: "#7cc4fa" }}>
+                  [{l.mac}]
                 </span>
               )}
-            </header>
-            <div className="log-box">
-              {[...logs].reverse().map((l, i) => (
-                <div key={i} className={`log-line ${l.level}`}>
-                  <span className="at">{l.at}</span>
-                  {l.mac && <span className="mac">{l.mac}</span>}
-                  {l.text}
-                </div>
-              ))}
+              {l.text}
             </div>
-          </section>
+          ))}
         </div>
-      </div>
-      {connectOpen && state && <ConnectModal state={state} onClose={() => setConnectOpen(false)} onDone={() => void load()} />}
+      </section>
     </div>
   );
 }
@@ -183,13 +290,17 @@ function configText(cfg: Record<string, unknown>): string {
 function ClearLogsButton({ onDone }: { onDone: () => void }) {
   const { busy, run } = useAction();
   return (
-    <button type="button" className="small ghost" disabled={busy} onClick={() => void run(() => api.post("/api/monitor/logs/clear"), "로그를 비웠습니다.").then(onDone)}>
-      비우기
+    <button
+      type="button"
+      className="small ghost"
+      disabled={busy}
+      onClick={() => void run(() => api.post("/api/monitor/logs/clear"), "로그를 비웠습니다.").then(onDone)}
+    >
+      로그 비우기
     </button>
   );
 }
 
-// ---------------------------------------------------------------- 최신 그래프
 function LatestGraphs({ state }: { state: MonitorState | null }) {
   const [charts, setCharts] = useState<Record<string, GraphChart | null>>({});
   const [db, setDb] = useState(true);
@@ -200,7 +311,7 @@ function LatestGraphs({ state }: { state: MonitorState | null }) {
   if (!latest) {
     return (
       <section className="card">
-        <div className="empty">{target ? `${target}의 최신 데이터가 아직 없습니다.` : "그래프로 볼 센서를 고르세요."}</div>
+        <div className="empty">{target ? `${target}의 최신 데이터가 아직 없습니다.` : "위 목록에서 그래프로 볼 센서를 선택하세요."}</div>
       </section>
     );
   }
@@ -210,45 +321,49 @@ function LatestGraphs({ state }: { state: MonitorState | null }) {
     const mag: SeriesSpec[] = [{ label: target, points: toPoints(u.x, u.y), color: "#1f77b4" }];
     const level: SeriesSpec[] = [{ label: target, points: toPoints(u.x, u.db_y), color: "#d62728" }];
     return (
-      <>
+      <div className="page">
         <div className="row center">
-          <b>{target}</b>
-          <span className="muted">수신 {u.received_at}</span>
-          <span className="spacer" />
+          <b>{state?.names[target] ? `${state.names[target]} (${target})` : target}</b>
+          <span className="muted small">초음파 · 수신 {u.received_at}</span>
+          <span className="grow" />
           <label className="check">
             <input type="checkbox" checked={db} onChange={(e) => setDb(e.target.checked)} />
             추정 dB SPL 함께 보기
           </label>
         </div>
-        <GraphCard title="FFT 크기 M (센서 원본)" series={mag} xLabel={xText(u.x_label)} yLabel={yText(u.y_label)} height={280} onChart={register("M")} />
-        {db && (
-          <GraphCard
-            title="추정 dB SPL"
-            series={level}
-            xLabel={xText(u.x_label)}
-            yLabel={u.db_label}
-            height={280}
-            onChart={register("dB")}
-            footer={u.db_formula}
-          />
-        )}
+        <div className={`grid ${db ? "two" : ""}`}>
+          <GraphCard title="FFT 크기 M (센서 원본)" series={mag} xLabel={xText(u.x_label)} yLabel={yText(u.y_label)} height={300} onChart={register("M")} />
+          {db && (
+            <GraphCard
+              title="추정 dB SPL"
+              series={level}
+              xLabel={xText(u.x_label)}
+              yLabel={u.db_label}
+              height={300}
+              onChart={register("dB")}
+              footer={u.db_formula}
+            />
+          )}
+        </div>
         <AxisBar charts={db ? charts : { M: charts.M ?? null }} />
-      </>
+      </div>
     );
   }
 
   const computed = state?.latest_vibration_computed as VibrationResult | undefined;
-  return <VibrationGraphs target={target} receivedAt={latest.received_at} computed={computed} register={register} charts={charts} />;
+  return <VibrationGraphs target={target} targetName={state?.names[target]} receivedAt={latest.received_at} computed={computed} register={register} charts={charts} />;
 }
 
 function VibrationGraphs({
   target,
+  targetName,
   receivedAt,
   computed,
   register,
   charts,
 }: {
   target: string;
+  targetName?: string;
   receivedAt: string;
   computed: VibrationResult | undefined;
   register: (name: string) => (c: GraphChart | null) => void;
@@ -259,17 +374,17 @@ function VibrationGraphs({
   const raw: SeriesSpec[] = Object.entries(computed?.series || {}).map(([axis, s]) => ({ label: axis, points: toPoints(s.t, s.y) }));
   const fft: SeriesSpec[] = Object.entries(computed?.fft || {}).map(([axis, s]) => ({ label: axis, points: toPoints(s.f, s.y) }));
   return (
-    <>
+    <div className="page">
       <div className="row center">
-        <b>{target}</b>
-        <span className="muted">
+        <b>{targetName ? `${targetName} (${target})` : target}</b>
+        <span className="muted small">
           {computed?.sensorType || "진동"} · 수신 {receivedAt}
         </span>
         {computed?.srss?.text && <span className="chip">{computed.srss.text}</span>}
-        <span className="spacer" />
+        <span className="grow" />
         <button
           type="button"
-          className="ghost"
+          className="ghost small"
           disabled={busy}
           onClick={() => void run(async () => setCheck(await api.post<Record<string, unknown>>("/api/monitor/fft-check", { device: target })))}
         >
@@ -277,15 +392,17 @@ function VibrationGraphs({
         </button>
       </div>
       {!computed && <div className="note">진동 계산 서버(compute-ai)에 연결할 수 없어 그래프를 그리지 못했습니다. 수집은 계속됩니다.</div>}
-      <GraphCard title="RAW" series={raw} xLabel={xText(computed?.x_label)} yLabel={yText(computed?.y_label)} height={260} onChart={register("RAW")} footer={computed?.info} />
-      <GraphCard title="FFT" series={fft} xLabel={xText(computed?.fft_x_label)} yLabel={yText(computed?.fft_label)} height={260} onChart={register("FFT")} />
+      <div className="grid two">
+        <GraphCard title="RAW" series={raw} xLabel={xText(computed?.x_label)} yLabel={yText(computed?.y_label)} height={300} onChart={register("RAW")} footer={computed?.info} />
+        <GraphCard title="FFT" series={fft} xLabel={xText(computed?.fft_x_label)} yLabel={yText(computed?.fft_label)} height={300} onChart={register("FFT")} />
+      </div>
       <AxisBar charts={charts} />
       {check && (
         <Modal title="IFFT 검증" onClose={() => setCheck(null)}>
           <FftCheck data={check} />
         </Modal>
       )}
-    </>
+    </div>
   );
 }
 
@@ -306,10 +423,22 @@ function FftCheck({ data }: { data: Record<string, unknown> }) {
   );
 }
 
-// ---------------------------------------------------------------- 명령
-function CommandPanel({ targets, profiles }: { targets: string[]; profiles: Record<string, string[]> }) {
+function CommandPanel({
+  targets,
+  activeTarget,
+  profiles,
+  retainState,
+  savedConfig,
+}: {
+  targets: string[];
+  activeTarget: string;
+  profiles: Record<string, string[]>;
+  retainState?: { state: string; at?: string; detail?: string };
+  savedConfig?: Record<string, unknown>;
+}) {
   const toast = useToast();
   const [sensor, setSensor] = useState<SensorKind>("ULTRASONIC");
+  const [jsonTab, setJsonTab] = useState<"send" | "retain">("send");
   const [form, setForm] = useState({
     period: "600",
     profile: "",
@@ -354,12 +483,13 @@ function CommandPanel({ targets, profiles }: { targets: string[]; profiles: Reco
 
   const doPreview = () =>
     run(async () => {
+      setJsonTab("send");
       setPreview(await api.post("/api/monitor/command/preview", body("apply")));
     });
 
   const send = (action: string, confirmText?: string) =>
     run(async () => {
-      if (!targets.length) throw new Error("명령을 보낼 센서를 목록에서 체크하세요.");
+      if (!targets.length) throw new Error("명령을 보낼 센서를 왼쪽 목록에서 체크하세요.");
       if (confirmText && !window.confirm(confirmText)) return;
       const res = await api.post<CommandResult>("/api/monitor/command", body(action));
       setResult(res);
@@ -372,11 +502,10 @@ function CommandPanel({ targets, profiles }: { targets: string[]; profiles: Reco
 
   return (
     <section className="card">
-      <header className="card-head">
-        <h2>센서 명령</h2>
-        <span className="muted small">대상 {targets.length}대 (최대 100대)</span>
-      </header>
-      <div className="row" style={{ marginBottom: 8 }}>
+      <div className="mon-title">
+        <h2>
+          센서 명령 <small>S/{"{MAC}"} retain · 대상 {targets.length}대</small>
+        </h2>
         <div className="segmented">
           {(["ULTRASONIC", "ADXL", "PIEZO"] as SensorKind[]).map((k) => (
             <button key={k} type="button" className={sensor === k ? "active" : ""} onClick={() => setSensor(k)}>
@@ -385,49 +514,50 @@ function CommandPanel({ targets, profiles }: { targets: string[]; profiles: Reco
           ))}
         </div>
       </div>
+
       {sensor === "ULTRASONIC" ? (
-        <div className="form-grid">
+        <div className="cmd-grid">
           <label className="field">
             <span>MODE</span>
             <select value={form.ultra_mode} onChange={set("ultra_mode")}>
-              <option value="0">0 · 운영</option>
-              <option value="1">1 · 데이터 수집</option>
+              <option value="0">0 운영</option>
+              <option value="1">1 데이터 수집</option>
             </select>
           </label>
           {form.ultra_mode === "1" && (
             <label className="field">
               <span>COMMPATH</span>
               <select value={form.ultra_commpath} onChange={set("ultra_commpath")}>
-                <option value="0">0 · MQTT</option>
-                <option value="1">1 · MQTT + 시리얼</option>
+                <option value="0">0 MQTT</option>
+                <option value="1">1 MQTT + 시리얼</option>
               </select>
             </label>
           )}
           <label className="field">
-            <span>측정 주기(초){form.ultra_mode === "0" ? " · 60 이상" : ""}</span>
+            <span>주기(초){form.ultra_mode === "0" ? " · 60↑" : ""}</span>
             <input type="number" min={0} value={form.ultra_period} onChange={set("ultra_period")} />
           </label>
         </div>
       ) : (
-        <div className="form-grid">
+        <div className="cmd-grid">
           <label className="field">
             <span>SENSORTYPE</span>
             <select value={form.sensor_type} onChange={set("sensor_type")}>
               {sensor === "PIEZO" ? (
                 <>
-                  <option value="1">1 · 일반</option>
-                  <option value="3">3 · 수집(collection)</option>
+                  <option value="1">1 일반</option>
+                  <option value="3">3 수집(collection)</option>
                 </>
               ) : (
                 <>
-                  <option value="2">2 · 일반</option>
-                  <option value="4">4 · 수집(collection)</option>
+                  <option value="2">2 일반</option>
+                  <option value="4">4 수집(collection)</option>
                 </>
               )}
             </select>
           </label>
           <label className="field">
-            <span>측정 주기(초)</span>
+            <span>주기(초)</span>
             <input type="number" min={0} value={form.period} onChange={set("period")} />
           </label>
           <label className="field">
@@ -441,22 +571,6 @@ function CommandPanel({ targets, profiles }: { targets: string[]; profiles: Reco
               ))}
             </select>
           </label>
-          <label className="check">
-            <input type="checkbox" checked={form.custom} onChange={(e) => setForm({ ...form, custom: e.target.checked })} />
-            직접 입력
-          </label>
-          {form.custom && (
-            <>
-              <label className="field">
-                <span>Fs (Hz)</span>
-                <input value={form.custom_rate} onChange={set("custom_rate")} />
-              </label>
-              <label className="field">
-                <span>N (16~65536)</span>
-                <input value={form.custom_count} onChange={set("custom_count")} />
-              </label>
-            </>
-          )}
           {sensor === "ADXL" ? (
             <label className="field">
               <span>G Range</span>
@@ -474,15 +588,29 @@ function CommandPanel({ targets, profiles }: { targets: string[]; profiles: Reco
               <input value={form.piezo_gain} onChange={set("piezo_gain")} />
             </label>
           )}
+          <label className="check" style={{ alignSelf: "end", height: 30 }}>
+            <input type="checkbox" checked={form.custom} onChange={(e) => setForm({ ...form, custom: e.target.checked })} />
+            <span>Fs·N 직접 입력</span>
+          </label>
+          {form.custom && (
+            <>
+              <label className="field">
+                <span>Fs (Hz)</span>
+                <input value={form.custom_rate} onChange={set("custom_rate")} />
+              </label>
+              <label className="field">
+                <span>N (16~65536)</span>
+                <input value={form.custom_count} onChange={set("custom_count")} />
+              </label>
+            </>
+          )}
         </div>
       )}
-      <div className="row" style={{ marginTop: 8 }}>
-        <button type="button" className="ghost" disabled={busy} onClick={() => void doPreview()}>
-          미리보기
-        </button>
+
+      <div className="cmd-actions">
         {sensor === "ULTRASONIC" ? (
           <button type="button" className="go" disabled={busy || !targets.length} onClick={() => void send("apply", `${targets.length}대에 MODE ${form.ultra_mode} 명령을 보낼까요?`)}>
-            적용
+            설정 적용
           </button>
         ) : (
           <>
@@ -497,29 +625,57 @@ function CommandPanel({ targets, profiles }: { targets: string[]; profiles: Reco
             </button>
           </>
         )}
-        <button type="button" className="ghost" disabled={busy || !targets.length} onClick={() => void send("query")}>
-          설정 조회
+        <button type="button" className="ghost" disabled={busy} onClick={() => void doPreview()}>
+          JSON 미리보기
         </button>
-        <button
-          type="button"
-          className="ghost"
-          disabled={busy || !targets.length}
-          onClick={() => void send("clear", `${targets.length}대의 retain 명령을 삭제할까요?`)}
-        >
+        <button type="button" className="ghost" disabled={busy || !targets.length} onClick={() => void send("query")}>
+          현재 설정 조회
+        </button>
+        <button type="button" className="ghost" disabled={busy || !targets.length} onClick={() => void send("clear", `${targets.length}대의 retain을 삭제할까요?`)}>
           retain 삭제
         </button>
       </div>
-      {preview && (
-        <div style={{ marginTop: 8 }}>
-          <pre className="payload">{JSON.stringify(preview.payload)}</pre>
-          <span className="muted small">
-            {preview.bytes} / 1024 바이트{preview.note ? ` · ${preview.note}` : ""}
-          </span>
+
+      {/* 보낼 JSON / 현재 retain 탭 (기존 monitor-json.js) */}
+      <div className="cmd-section">
+        <div className="row center" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+          <div className="json-tabs">
+            <button type="button" className={jsonTab === "send" ? "active" : ""} onClick={() => setJsonTab("send")}>
+              보낼 JSON
+            </button>
+            <button type="button" className={jsonTab === "retain" ? "active" : ""} onClick={() => setJsonTab("retain")}>
+              현재 retain ({activeTarget || "-"})
+            </button>
+          </div>
+          {preview && jsonTab === "send" && (
+            <span className="muted small">
+              {preview.bytes} / 1024 B {preview.note ? `· ${preview.note}` : ""}
+            </span>
+          )}
         </div>
-      )}
+        {jsonTab === "send" ? (
+          <pre className="json-view-dark">
+            {preview ? JSON.stringify(preview.payload, null, 2) : "‘JSON 미리보기’를 누르면 전송할 JSON과 바이트 크기를 확인할 수 있습니다."}
+          </pre>
+        ) : (
+          <>
+            {retainState && (
+              <div className="retain-badge">
+                <b data-state={retainState.state}>
+                  {retainState.state === "present" ? "retain 있음" : retainState.state === "wait" ? "자동 삭제 대기" : retainState.state}
+                </b>
+                <span>{retainState.at || ""}</span>
+              </div>
+            )}
+            <pre className="json-view-dark">
+              {savedConfig ? JSON.stringify(savedConfig, null, 2) : "선택된 센서의 retain 설정 기록이 없습니다."}
+            </pre>
+          </>
+        )}
+      </div>
+
       {result && (
         <div className="cmd-result" style={{ marginTop: 8 }}>
-          {result.payload && <pre className="payload">{result.payload}</pre>}
           {result.results.map((r) => (
             <span key={r.mac} className={r.ok ? "ok-text" : "error-text"}>
               {r.ok ? "✓" : "✗"} {r.mac} {r.error ? `· ${errorText(r.error)}` : ""}
@@ -528,79 +684,5 @@ function CommandPanel({ targets, profiles }: { targets: string[]; profiles: Reco
         </div>
       )}
     </section>
-  );
-}
-
-// ---------------------------------------------------------------- 브로커 연결(ADMIN)
-function ConnectModal({ state, onClose, onDone }: { state: MonitorState; onClose: () => void; onDone: () => void }) {
-  const [form, setForm] = useState({
-    host: state.host || "mosquitto",
-    port: String(state.port || 1883),
-    topic: state.topic || "V/#,D/#",
-    qos: String(state.qos ?? 1),
-    csv_enabled: !!state.csv_enabled,
-  });
-  const { busy, run } = useAction();
-  return (
-    <Modal
-      title="MQTT 브로커 연결"
-      onClose={onClose}
-      footer={
-        <>
-          <button
-            type="button"
-            className="danger"
-            style={{ marginRight: "auto" }}
-            disabled={busy || !state.connected}
-            onClick={() => void run(() => api.post("/api/monitor/disconnect"), "연결을 끊었습니다.").then(() => (onDone(), onClose()))}
-          >
-            연결 해제
-          </button>
-          <button type="button" className="ghost" onClick={onClose}>
-            닫기
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              void run(
-                () => api.post("/api/monitor/connect", { ...form, port: Number(form.port), qos: Number(form.qos) }),
-                "브로커에 연결했습니다.",
-              ).then((r) => r !== undefined && (onDone(), onClose()))
-            }
-          >
-            연결
-          </button>
-        </>
-      }
-    >
-      <div className="form-grid">
-        <label className="field">
-          <span>호스트</span>
-          <input value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
-        </label>
-        <label className="field">
-          <span>포트</span>
-          <input type="number" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
-        </label>
-        <label className="field">
-          <span>구독 토픽(쉼표 구분)</span>
-          <input value={form.topic} onChange={(e) => setForm({ ...form, topic: e.target.value })} />
-        </label>
-        <label className="field">
-          <span>QoS</span>
-          <select value={form.qos} onChange={(e) => setForm({ ...form, qos: e.target.value })}>
-            <option value="0">0</option>
-            <option value="1">1 (권장)</option>
-            <option value="2">2</option>
-          </select>
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={form.csv_enabled} onChange={(e) => setForm({ ...form, csv_enabled: e.target.checked })} />
-          CSV 동시 저장
-        </label>
-      </div>
-      <div className="note">연결 설정은 ingestor가 저장해 재기동 후 자동 연결에 씁니다. 감사 로그에 기록됩니다.</div>
-    </Modal>
   );
 }

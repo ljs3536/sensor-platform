@@ -6,7 +6,7 @@
  * 학습·추론·적용은 ADMIN·OPERATOR(할당 MAC), 기본 모델 임계치는 ADMIN만.
  */
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, qs } from "../api/client";
 import type {
   AiModel,
@@ -19,7 +19,7 @@ import type {
 } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { AxisBar, GraphCard } from "../components/Graph";
-import { Empty, ErrorBox, Modal, Pager, Tabs, useAction, useLoad, usePolling, useToast } from "../components/ui";
+import { Empty, ErrorBox, Modal, Pager, useAction, useLoad, usePolling, useToast } from "../components/ui";
 import { deviceLabel, fmtTime, num, today } from "../lib/format";
 import { isUltra, sensorKind, useDevices } from "../lib/devices";
 import { toPoints, type GraphChart } from "../lib/graph";
@@ -29,11 +29,18 @@ type Tab = "data" | "infer" | "models";
 const STATUS_LABEL: Record<string, string> = { training: "학습 중", ready: "사용 가능", failed: "실패", canceled: "취소됨" };
 
 export default function ModelsPage() {
+  const { hasPage } = useAuth();
   const [params, setParams] = useSearchParams();
   const { devices } = useDevices();
   const ultra = devices.filter((d) => isUltra(sensorKind(d)));
   const [mac, setMac] = useState(params.get("mac") || "");
-  const [tab, setTab] = useState<Tab>((params.get("tab") as Tab) || "data");
+  const allowedTabs: { id: Tab; label: string }[] = [
+    ...(hasPage("models.data") ? [{ id: "data" as Tab, label: "데이터 확인" }] : []),
+    ...(hasPage("models.infer") ? [{ id: "infer" as Tab, label: "추론 테스트" }] : []),
+    ...(hasPage("models.manage") ? [{ id: "models" as Tab, label: "모델 관리" }] : []),
+  ];
+  const initialTab = allowedTabs.find((t) => t.id === params.get("tab"))?.id || allowedTabs[0]?.id || "data";
+  const [tab, setTab] = useState<Tab>(initialTab);
   const status = useLoad((signal) => api.get<ModelStatus>("/api/models/status", { signal }), []);
   const models = useLoad(
     (signal) => (mac ? api.get<{ items: AiModel[]; activeModelId: number | null }>(`/api/models?mac=${encodeURIComponent(mac)}`, { signal }) : Promise.resolve(null)),
@@ -68,9 +75,15 @@ export default function ModelsPage() {
 
   return (
     <div className="page">
-      <div className="page-head">
-        <h1>진단모델</h1>
-        <select value={mac} onChange={(e) => change({ mac: e.target.value })}>
+      <div className="underline-tabbar">
+        <div className="underline-tabs">
+          {allowedTabs.map((t) => (
+            <button key={t.id} type="button" className={tab === t.id ? "active" : ""} onClick={() => change({ tab: t.id })}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <select value={mac} style={{ marginBottom: 5, minWidth: 200 }} onChange={(e) => change({ mac: e.target.value })}>
           {!ultra.length && <option value="">볼 수 있는 초음파 센서가 없습니다</option>}
           {ultra.map((d) => (
             <option key={d.mac} value={d.mac}>
@@ -78,23 +91,23 @@ export default function ModelsPage() {
             </option>
           ))}
         </select>
-        <Tabs<Tab>
-          value={tab}
-          onChange={(t) => change({ tab: t })}
-          tabs={[
-            { id: "data", label: "데이터 확인" },
-            { id: "infer", label: "추론 테스트" },
-            { id: "models", label: "모델 관리" },
-          ]}
-        />
-        <span className="spacer" />
+        <span className="grow" />
         {ai && (
-          <span className={`chip ${ai.reachable && ai.ok ? "on" : "off"}`}>
+          <span className={`chip ${ai.reachable && ai.ok ? "on" : "off"}`} style={{ marginBottom: 7 }}>
             <span className={`dot ${ai.reachable && ai.ok ? "on" : "off"}`} />
             AI 서버 {ai.reachable ? (ai.ok ? "정상" : "준비 안 됨") : "연결 불가"}
           </span>
         )}
-        {status.data && <span className="chip">실시간 자동 추론 {status.data.autoInferEnabled ? "켜짐" : "꺼짐"}</span>}
+        {status.data && (
+          <span className="chip" style={{ marginBottom: 7 }}>
+            자동 추론 {status.data.autoInferEnabled ? "켜짐" : "꺼짐"}
+          </span>
+        )}
+        {hasPage("settings.models") && (
+          <Link className="ghost small" style={{ marginBottom: 5, padding: "5px 10px", borderRadius: 6, border: "1px solid var(--ghost-border)", textDecoration: "none", color: "var(--ghost-text)", fontWeight: 650 }} to="/settings?tab=models">
+            설정 › 진단모델
+          </Link>
+        )}
       </div>
       <ErrorBox error={status.error} />
       {job && <TrainingBanner job={job} onCanceled={() => (status.reload(), models.reload())} />}
@@ -241,7 +254,7 @@ function DataTab({ mac, onTrain, limits }: { mac: string; onTrain: (ids: number[
   const min = limits?.minTrainPackets ?? 5;
 
   return (
-    <div className="split wide-left">
+    <div className="model-two-col">
       <section className="card">
         <PacketFilterBar f={f} onChange={setF} />
         <ErrorBox error={list.error} onRetry={list.reload} />
@@ -507,7 +520,7 @@ function InferTab({ mac, models }: { mac: string; models: AiModel[] }) {
 
   const rows = list.data?.rows || [];
   return (
-    <div className="split wide-left">
+    <div className="model-two-col">
       <section className="card">
         <div className="row" style={{ marginBottom: 8 }}>
           <label className="field grow">
@@ -635,7 +648,7 @@ function InferTab({ mac, models }: { mac: string; models: AiModel[] }) {
 }
 
 // ---------------------------------------------------------------- 모델 관리
-function ModelsTab({
+export function ModelsTab({
   mac,
   models,
   activeModelId,

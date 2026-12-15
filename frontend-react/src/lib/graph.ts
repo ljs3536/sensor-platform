@@ -958,6 +958,8 @@ export interface SeriesSpec {
   hidden?: boolean;
   fill?: boolean | string;
   stepped?: boolean;
+  /** 점 크기(기본 0 = 선만). 통계 추이처럼 점이 적은 그래프에 쓴다. */
+  point?: number;
 }
 
 /** 데이터만 바꾼다. 확대·축 고정·고정 커서·숨긴 선은 유지한다. */
@@ -973,7 +975,8 @@ export function setSeries(chart: GraphChart, series: SeriesSpec[]) {
       backgroundColor: color,
       borderWidth: s.width ?? 1.5,
       borderDash: s.dashed ? [6, 4] : [],
-      pointRadius: 0,
+      pointRadius: s.point ?? 0,
+      pointHoverRadius: s.point ? s.point + 1.5 : undefined,
       spanGaps: false,
       fill: s.fill ?? false,
       stepped: s.stepped ?? false,
@@ -996,12 +999,36 @@ function pad2(n: number) {
 
 /** X축을 시각(ms) 눈금으로. withHour=false면 날짜만. 고정 커서도 같은 글자를 쓴다. */
 export function setTimeAxis(chart: GraphChart, on: boolean, withHour = true) {
-  const scale = chart.options.scales!.x as { ticks: { callback?: unknown; maxTicksLimit?: number } };
+  const scale = chart.options.scales!.x as {
+    ticks: { callback?: unknown; maxTicksLimit?: number };
+    afterBuildTicks?: (axis: { min: number; max: number; ticks: { value: number }[] }) => void;
+  };
   chart.$pinTickText = on;
   if (!on) {
     delete scale.ticks.callback;
+    delete scale.afterBuildTicks;
     return;
   }
+  // 눈금을 지역 시각의 자정(일별)·정시(시간별)에 맞춘다. 숫자 축 기본 눈금은 17:20처럼 어중간한 시각에 놓인다.
+  scale.afterBuildTicks = (axis) => {
+    const { min, max } = axis;
+    if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return;
+    const HOUR = 3600_000;
+    const steps = withHour ? [1, 2, 3, 6, 12, 24, 48, 24 * 7] : [24, 48, 24 * 7, 24 * 14, 24 * 30];
+    const step = (steps.find((h) => (max - min) / (h * HOUR) <= 10) ?? steps[steps.length - 1]) * HOUR;
+    const start = new Date(min);
+    if (step >= 24 * HOUR) start.setHours(0, 0, 0, 0);
+    else start.setMinutes(0, 0, 0);
+    const ticks: { value: number }[] = [];
+    for (let t = start.getTime(); t <= max && ticks.length < 400; ) {
+      if (t >= min) ticks.push({ value: t });
+      const d = new Date(t);
+      if (step >= 24 * HOUR) d.setDate(d.getDate() + Math.round(step / (24 * HOUR)));
+      else d.setHours(d.getHours() + Math.round(step / HOUR));
+      t = d.getTime();
+    }
+    if (ticks.length >= 2) axis.ticks = ticks;
+  };
   scale.ticks.callback = (value: number | string) => {
     const d = new Date(Number(value));
     if (!Number.isFinite(d.getTime())) return "";

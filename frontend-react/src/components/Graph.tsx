@@ -61,6 +61,7 @@ export function GraphCard({
   const chartRef = useRef<GraphChart | null>(null);
   const [legend, setLegend] = useState<LegendEntry[]>([]);
   const onChartRef = useRef(onChart);
+  const padded = useRef(false);
   onChartRef.current = onChart;
 
   useEffect(() => {
@@ -84,6 +85,23 @@ export function GraphCard({
     setAxisType(chart, "y", logY);
     setAxes(chart, xLabel, yLabel);
     setTimeAxis(chart, !!timeAxis, timeAxis === "hour");
+    // 시각 축에 X가 한 값뿐이면(통계 첫날 등) 앞뒤로 한 칸(시간/하루)씩 넓혀 점이 가운데 오게 한다.
+    if (timeAxis && !isLocked(chart, "x")) {
+      const xs = new Set<number>();
+      series.forEach((s) => s.points.forEach((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && xs.add(p.x)));
+      const scale = chart.options.scales!.x as { min?: number; max?: number };
+      const pad = timeAxis === "hour" ? 3600_000 : 86_400_000;
+      if (xs.size === 1) {
+        const [only] = [...xs];
+        scale.min = only - pad;
+        scale.max = only + pad;
+        padded.current = true;
+      } else if (padded.current) {
+        delete scale.min;
+        delete scale.max;
+        padded.current = false;
+      }
+    }
     setSeries(chart, series);
   }, [series, xLabel, yLabel, logX, logY, timeAxis]);
 

@@ -6,32 +6,47 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { api, qs } from "../api/client";
-import type { AdminUser, AuditLog, Device, Group, Page, Role } from "../api/types";
+import type { AdminUser, AuditLog, Device, Group, Page, PageCatalogItem, Role, RoleDef } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
-import { Empty, ErrorBox, Modal, Pager, Tabs, useAction, useLoad } from "../components/ui";
+import RoleManager from "../components/RoleManager";
+import { Empty, ErrorBox, Modal, Pager, useAction, useLoad } from "../components/ui";
 import { fmtTime, ROLE_LABEL } from "../lib/format";
 
-type Tab = "users" | "groups" | "audit";
+type Tab = "users" | "groups" | "roles" | "audit";
 
 export default function AdminPage() {
   const [tab, setTab] = useState<Tab>("users");
   const groups = useLoad((signal) => api.get<{ items: Group[] }>("/api/admin/groups", { signal }), []);
+  const roles = useLoad((signal) => api.get<{ items: RoleDef[]; catalog: PageCatalogItem[] }>("/api/admin/roles", { signal }), []);
+  const roleList = roles.data?.items || [];
   return (
     <div className="page">
-      <div className="page-head">
-        <h1>사용자 · 그룹</h1>
-        <Tabs<Tab>
-          value={tab}
-          onChange={setTab}
-          tabs={[
-            { id: "users", label: "사용자" },
-            { id: "groups", label: "센서 그룹" },
-            { id: "audit", label: "감사 로그" },
-          ]}
-        />
+      <div className="underline-tabbar">
+        <div className="underline-tabs">
+          <button type="button" className={tab === "users" ? "active" : ""} onClick={() => setTab("users")}>
+            사용자
+          </button>
+          <button type="button" className={tab === "groups" ? "active" : ""} onClick={() => setTab("groups")}>
+            센서 그룹
+          </button>
+          <button type="button" className={tab === "roles" ? "active" : ""} onClick={() => setTab("roles")}>
+            역할 · 페이지 권한
+          </button>
+          <button type="button" className={tab === "audit" ? "active" : ""} onClick={() => setTab("audit")}>
+            감사 로그
+          </button>
+        </div>
       </div>
-      {tab === "users" && <UsersTab groups={groups.data?.items || []} />}
+      {tab === "users" && <UsersTab groups={groups.data?.items || []} roles={roleList} />}
       {tab === "groups" && <GroupsTab groups={groups.data?.items || []} onChanged={groups.reload} error={groups.error} />}
+      {tab === "roles" && (
+        <RoleManager
+          roles={roleList}
+          catalog={roles.data?.catalog || []}
+          error={roles.error}
+          onChanged={roles.reload}
+        />
+      )}
       {tab === "audit" && <AuditTab />}
     </div>
   );
@@ -87,10 +102,11 @@ function GroupChecks({ groups, value, onChange }: { groups: Group[]; value: numb
 }
 
 // ---------------------------------------------------------------- 사용자
-function UsersTab({ groups }: { groups: Group[] }) {
+function UsersTab({ groups, roles }: { groups: Group[]; roles: RoleDef[] }) {
   const { me } = useAuth();
   const users = useLoad((signal) => api.get<{ items: AdminUser[] }>("/api/admin/users", { signal }), []);
   const [edit, setEdit] = useState<AdminUser | "new" | null>(null);
+  const roleNameMap = useMemo(() => new Map(roles.map((r) => [r.code, r.name])), [roles]);
   return (
     <section className="card">
       <header className="card-head">
@@ -125,7 +141,7 @@ function UsersTab({ groups }: { groups: Group[] }) {
                 </td>
                 <td>{u.displayName}</td>
                 <td>
-                  <span className={`role role-${u.role}`}>{ROLE_LABEL[u.role]}</span>
+                  <span className={`role role-${u.role}`}>{roleNameMap.get(u.role) || ROLE_LABEL[u.role] || u.role}</span>
                 </td>
                 <td>{u.role === "ADMIN" ? <span className="muted">전체</span> : u.groups.map((g) => g.name).join(", ") || <span className="error-text">없음</span>}</td>
                 <td>
@@ -145,12 +161,12 @@ function UsersTab({ groups }: { groups: Group[] }) {
           </tbody>
         </table>
       </div>
-      {edit && <UserModal user={edit === "new" ? null : edit} groups={groups} onClose={() => setEdit(null)} onSaved={users.reload} />}
+      {edit && <UserModal user={edit === "new" ? null : edit} groups={groups} roles={roles} onClose={() => setEdit(null)} onSaved={users.reload} />}
     </section>
   );
 }
 
-function UserModal({ user, groups, onClose, onSaved }: { user: AdminUser | null; groups: Group[]; onClose: () => void; onSaved: () => void }) {
+function UserModal({ user, groups, roles, onClose, onSaved }: { user: AdminUser | null; groups: Group[]; roles: RoleDef[]; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState({
     username: user?.username || "",
     password: "",
@@ -223,9 +239,19 @@ function UserModal({ user, groups, onClose, onSaved }: { user: AdminUser | null;
         <label className="field">
           <span>역할</span>
           <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
-            <option value="ADMIN">관리자 (ADMIN)</option>
-            <option value="OPERATOR">운영자 (OPERATOR)</option>
-            <option value="VIEWER">조회자 (VIEWER)</option>
+            {roles.length ? (
+              roles.map((r) => (
+                <option key={r.code} value={r.code}>
+                  {r.name} ({r.code})
+                </option>
+              ))
+            ) : (
+              <>
+                <option value="ADMIN">관리자 (ADMIN)</option>
+                <option value="OPERATOR">운영자 (OPERATOR)</option>
+                <option value="VIEWER">뷰어 (VIEWER)</option>
+              </>
+            )}
           </select>
         </label>
         {user && (

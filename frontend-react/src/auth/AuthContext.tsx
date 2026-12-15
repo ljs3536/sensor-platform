@@ -1,4 +1,4 @@
-/** 로그인 상태. 401을 받으면 로그인 화면으로 보낸다(API 0.1). */
+/** 로그인 상태 및 동적 역할·페이지/탭 권한 컨텍스트. 401을 받으면 로그인 화면으로 보낸다(API 0.1). */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api, onUnauthorized } from "../api/client";
@@ -13,6 +13,8 @@ interface AuthValue {
   isAdmin: boolean;
   canOperate: boolean;
   hasRole: (...roles: Role[]) => boolean;
+  hasPage: (...anyKeys: string[]) => boolean;
+  firstAllowedPath: () => string;
 }
 
 const AuthContext = createContext<AuthValue | null>(null);
@@ -37,7 +39,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
-  // 세션 만료·권한 변경으로 서버가 세션을 끊으면(401) 로그인 화면으로.
   useEffect(() => {
     onUnauthorized(() => {
       setMe(null);
@@ -51,7 +52,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(async (username: string, password: string) => {
     await api.get("/api/auth/csrf", { quiet401: true });
     const user = await api.post<Me>("/api/auth/login", { username, password }, { quiet401: true });
-    // 로그인 후 세션이 바뀌므로 CSRF 쿠키를 새로 받는다.
     await api.get("/api/auth/csrf", { quiet401: true });
     setMe(user);
     return user;
@@ -68,15 +68,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<AuthValue>(() => {
     const role = me?.role;
+    const isAdmin = me?.isAdmin ?? role === "ADMIN";
+    const canOperate = isAdmin || (me?.canOperate ?? role === "OPERATOR");
+    const pageSet = new Set<string>(me?.allowedPages || []);
+    const hasPage = (...anyKeys: string[]) => {
+      if (!me) return false;
+      if (isAdmin) return true;
+      if (!me.allowedPages) return true;
+      return anyKeys.some((k) => pageSet.has(k));
+    };
+    const firstAllowedPath = () => {
+      if (hasPage("site")) return "/site";
+      if (hasPage("monitor")) return "/monitor";
+      if (hasPage("analysis")) return "/analysis";
+      if (hasPage("models.data", "models.infer", "models.manage")) return "/models";
+      if (hasPage("stats.vibration", "stats.ultrasonic")) return "/stats";
+      return "/settings";
+    };
     return {
       me,
       loading,
       login,
       logout,
       refresh,
-      isAdmin: role === "ADMIN",
-      canOperate: role === "ADMIN" || role === "OPERATOR",
+      isAdmin,
+      canOperate,
       hasRole: (...roles: Role[]) => !!role && roles.includes(role),
+      hasPage,
+      firstAllowedPath,
     };
   }, [me, loading, login, logout, refresh]);
 

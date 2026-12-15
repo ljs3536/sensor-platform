@@ -1,12 +1,35 @@
 /** spring-api 응답 타입(통합-API-상세명세서 Part 1, 실제 응답 기준). */
 
-export type Role = "ADMIN" | "OPERATOR" | "VIEWER";
+export type Role = string;
+
+export interface RoleDef {
+  code: string;
+  name: string;
+  description: string;
+  isSystem: boolean;
+  isAdmin: boolean;
+  canOperate: boolean;
+  allowedPages: string[];
+  userCount?: number;
+}
+
+export interface PageCatalogItem {
+  key: string;
+  group: string;
+  groupLabel: string;
+  label: string;
+  adminOnly: boolean;
+}
 
 export interface Me {
   id: number;
   username: string;
   displayName: string;
   role: Role;
+  roleName?: string;
+  isAdmin?: boolean;
+  canOperate?: boolean;
+  allowedPages?: string[];
   groups: { id: number; name: string }[];
   allMacs: boolean;
 }
@@ -447,6 +470,7 @@ export interface VibStats {
   since: string;
   bucket: string;
   items: VibStatsItem[];
+  profile?: { id: number; summary?: string; note?: string };
 }
 
 export interface UltraBand {

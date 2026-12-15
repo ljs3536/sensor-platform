@@ -1,17 +1,30 @@
 /**
- * 센서 현황: 상태 요약 · 평면도(자동 필터) · 센서 목록 · 상태 변화 알림.
- * ADMIN은 평면도 추가·이미지 교체·이름 변경·삭제와 센서 드래그 배치(PUT /api/site/placements 단일 트랜잭션)를 한다.
+ * 센서 현황 (기존 web_db / web_ultrasonic site.html + site.css + site.js 이식).
+ * - 상단: 진동 / 초음파 묶음 한 줄 요약 카드(총 개수 · 상태 칩 · 수신 칩) + live-dot + 새로고침/편집/목록 토글
+ * - 좌측: 평면도 탭(문제 배지) + 휠 줌/드래그 패닝 + 배율 무관 고정 크기 SVG 마커 + 하단 범례(ⓘ 판정 기준)
+ * - 우측: 접이식 패널(센서 / 최근 알림 탭, 실시간 검색, 확인 처리)
+ * - 클릭: 플로팅 정보 카드(센서 사진 · 알림 배너 · 상세 정보 · 바로가기)
+ * - 평면도/배치 편집은 설정 > 평면도 배치(/settings?tab=plan)에서 수행
  */
-import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as RPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type WheelEvent } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
-import type { Device, FloorPlan, Placement, SiteEvent, SiteSensor, SiteStatus } from "../api/types";
+import type { FloorPlan, Placement, SiteEvent, SiteSensor, SiteStatus } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
-import { ErrorBox, Empty, Modal, StateBadge, Tabs, useAction, useLoad, usePolling, useToast } from "../components/ui";
-import { ago, deviceLabel, fmtTime, num, STATE_LABEL, STATE_ORDER } from "../lib/format";
+import { BatteryBadge, isLowBattery, SensorKindSvg } from "../components/SensorIcons";
+import { ErrorBox, useAction, useLoad, usePolling, useToast } from "../components/ui";
 import { isUltra, sensorKind } from "../lib/devices";
+import { ago, fmtTime, num, STATE_LABEL } from "../lib/format";
 
-type View = "plan" | "list";
+type GroupFilter = "" | "vib" | "ultra";
+type SideTab = "sensors" | "events";
+
+const PROBLEM_STATES = new Set(["alarm", "lost", "warn", "late"]);
+const LEGEND_STATES = ["alarm", "lost", "warn", "late", "caution", "good", "ok", "idle"] as const;
+const RULE_TOOLTIP =
+  "판정 우선순위: 위험(빨강) > 미수신(진회색) > 경고(주황) > 지연(노랑) > 주의(올리브) > 양호(초록) > 정상(청록) > 확인 불가(연회색)\n" +
+  "• 진동: ISO 20816-3 SRSS mm/s RMS 구간 판정\n" +
+  "• 초음파: 실시간 AI 추론 점수 ≥ 임계치 시 위험";
 
 function metricText(s: SiteSensor): string {
   if (isUltra(s.lastSensor)) {
@@ -27,621 +40,724 @@ export default function SitePage() {
   const toast = useToast();
   const status = useLoad((signal) => api.get<SiteStatus>("/api/site/status", { signal }), []);
   const plans = useLoad((signal) => api.get<{ plans: FloorPlan[]; placements: Placement[] }>("/api/site/plans", { signal }), []);
-  const events = useLoad((signal) => api.get<{ items: SiteEvent[] }>("/api/site/events?limit=100", { signal }), []);
-  const [view, setView] = useState<View>("plan");
-  const [filter, setFilter] = useState<string>("");
-  const [detail, setDetail] = useState<SiteSensor | null>(null);
+  const [includeAcked, setIncludeAcked] = useState(false);
+  const events = useLoad(
+    (signal) => api.get<{ items: SiteEvent[] }>(`/api/site/events?includeAcked=${includeAcked}&limit=100`, { signal }),
+    [includeAcked],
+  );
 
-  usePolling(async () => {
+  const [groupFilter, setGroupFilter] = useState<GroupFilter>("");
+  const [stateFilter, setStateFilter] = useState<string>("");
+  const [selectedPlanId, setSelectedPlanId] = useState<number>(0);
+  const [sideTab, setSideTab] = useState<SideTab>("sensors");
+  const [search, setSearch] = useState("");
+  const [listOpen, setListOpen] = useState<boolean>(() => localStorage.getItem("site-list-hidden") !== "1");
+  const [updatedAt, setUpdatedAt] = useState<string>("");
+  const [selected, setSelected] = useState<{ mac: string; x: number; y: number } | null>(null);
+
+  // 평면도 줌·패닝
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [panning, setPanning] = useState(false);
+  const panStart = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
+
+  const refreshAll = async () => {
     const [s, e] = await Promise.all([
       api.get<SiteStatus>("/api/site/status"),
-      api.get<{ items: SiteEvent[] }>("/api/site/events?limit=100"),
+      api.get<{ items: SiteEvent[] }>(`/api/site/events?includeAcked=${includeAcked}&limit=100`),
     ]);
     status.setData(s);
     events.setData(e);
-  }, 10000);
+    setUpdatedAt(new Date().toLocaleTimeString("ko-KR", { hour12: false }));
+  };
+
+  useEffect(() => {
+    if (status.data) setUpdatedAt(new Date().toLocaleTimeString("ko-KR", { hour12: false }));
+  }, [status.data]);
+
+  usePolling(refreshAll, 10000);
 
   const sensors = status.data?.sensors || [];
   const bySensor = useMemo(() => new Map(sensors.map((s) => [s.mac, s])), [sensors]);
-  const counts = status.data?.counts.state || {};
-  const shown = filter ? sensors.filter((s) => s.state === filter) : sensors;
+  const planList = plans.data?.plans || [];
+  const placements = plans.data?.placements || [];
   const receiver = status.data?.receiver;
 
   useEffect(() => {
-    if (!plans.loading && !plans.data?.plans.length && view === "plan" && !isAdmin) setView("list");
-  }, [plans.loading, plans.data, view, isAdmin]);
+    if (!planList.length) return;
+    if (!planList.some((p) => p.id === selectedPlanId)) {
+      setSelectedPlanId(planList[0].id);
+    }
+  }, [planList, selectedPlanId]);
+
+  const toggleList = (next?: boolean) => {
+    setListOpen((prev) => {
+      const val = next === undefined ? !prev : next;
+      localStorage.setItem("site-list-hidden", val ? "0" : "1");
+      return val;
+    });
+  };
+
+  const vibSensors = useMemo(() => sensors.filter((s) => !isUltra(s.lastSensor)), [sensors]);
+  const ultraSensors = useMemo(() => sensors.filter((s) => isUltra(s.lastSensor)), [sensors]);
+
+  const matchesFilter = (s: SiteSensor) => {
+    if (groupFilter === "vib" && isUltra(s.lastSensor)) return false;
+    if (groupFilter === "ultra" && !isUltra(s.lastSensor)) return false;
+    if (stateFilter && s.state !== stateFilter) return false;
+    return true;
+  };
+
+  const toggleChip = (grp: GroupFilter, st: string) => {
+    if (groupFilter === grp && stateFilter === st) {
+      setGroupFilter("");
+      setStateFilter("");
+    } else {
+      setGroupFilter(grp);
+      setStateFilter(st);
+    }
+  };
+
+  const currentPlan = planList.find((p) => p.id === selectedPlanId) || null;
+  const planMarkers = useMemo(
+    () => placements.filter((pl) => pl.planId === currentPlan?.id),
+    [placements, currentPlan?.id],
+  );
+  const placementByMac = useMemo(() => new Map(placements.map((pl) => [pl.mac, pl])), [placements]);
+  const planNameById = useMemo(() => new Map(planList.map((p) => [p.id, p.name])), [planList]);
+
+  const filteredList = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return sensors.filter((s) => {
+      if (!matchesFilter(s)) return false;
+      if (!q) return true;
+      return (
+        (s.displayName || "").toLowerCase().includes(q) ||
+        s.mac.toLowerCase().includes(q) ||
+        (s.location || "").toLowerCase().includes(q)
+      );
+    });
+  }, [sensors, groupFilter, stateFilter, search]);
+
+  const unackedEvents = useMemo(
+    () => (events.data?.items || []).filter((e) => !e.ackedAt),
+    [events.data],
+  );
+
+  const openSensorCard = (mac: string, clientX?: number, clientY?: number) => {
+    const pl = placementByMac.get(mac);
+    if (pl && pl.planId !== selectedPlanId) {
+      setSelectedPlanId(pl.planId);
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+    }
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const x = Math.max(12, Math.min(vw - 336, (clientX ?? vw / 2 - 160) + 14));
+    const y = Math.max(64, Math.min(vh - 420, (clientY ?? 140) - 20));
+    setSelected({ mac, x, y });
+  };
+
+  const applyZoom = (next: number) => {
+    const clamped = Math.max(1, Math.min(4, Math.round(next * 100) / 100));
+    setZoom(clamped);
+    if (clamped <= 1) setPan({ x: 0, y: 0 });
+  };
+
+  const onWheel = (e: WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    applyZoom(zoom + (e.deltaY < 0 ? 0.25 : -0.25));
+  };
+
+  const onPanDown = (e: RPointerEvent<HTMLDivElement>) => {
+    if (zoom <= 1) return;
+    if ((e.target as HTMLElement).closest(".sensor-marker, .zoom-tools")) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    panStart.current = { x: e.clientX, y: e.clientY, ox: pan.x, oy: pan.y };
+    setPanning(true);
+  };
+
+  const onPanMove = (e: RPointerEvent<HTMLDivElement>) => {
+    if (!panStart.current) return;
+    setPan({
+      x: panStart.current.ox + (e.clientX - panStart.current.x),
+      y: panStart.current.oy + (e.clientY - panStart.current.y),
+    });
+  };
+
+  const onPanUp = () => {
+    panStart.current = null;
+    setPanning(false);
+  };
+
+  const selectedSensor = selected ? bySensor.get(selected.mac) || null : null;
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <h1>센서 현황</h1>
-        {receiver && (
-          <span className={`chip ${receiver.connected ? "on" : "off"}`} title={receiver.dbOk ? "DB 정상" : "DB 연결 확인 필요"}>
-            <span className={`dot ${receiver.connected ? "on" : "off"}`} />
-            수신 {receiver.connected ? "연결됨" : receiver.active ? "재연결 중" : "끊김"}
-            {!receiver.dbOk && " · DB 확인"}
-          </span>
-        )}
-        <span className="spacer" />
-        <Tabs<View>
-          value={view}
-          onChange={setView}
-          tabs={[
-            { id: "plan", label: "평면도" },
-            { id: "list", label: "센서 목록" },
-          ]}
-        />
-        <button type="button" className="ghost" onClick={() => (status.reload(), plans.reload(), events.reload())}>
-          새로고침
-        </button>
-      </div>
-      <ErrorBox error={status.error} onRetry={status.reload} />
-
-      <div className="summary-row">
-        <div className={`summary-tile${!filter ? " active" : ""}`} onClick={() => setFilter("")}>
-          <b>{status.data?.counts.total ?? "-"}</b>
-          <span>전체</span>
+    <div className="site-scope site-main">
+      {/* 상단: 진동/초음파 묶음 요약 카드 + 메타 도구 */}
+      <section className="site-top">
+        <div className="status-tiles">
+          <SummaryGroupCard
+            title="진동"
+            subtitle="ADXL · PIEZO"
+            sensors={vibSensors}
+            groupKey="vib"
+            activeGroup={groupFilter}
+            activeState={stateFilter}
+            statusStates={["alarm", "warn", "caution", "good"]}
+            linkStates={["lost", "late", "ok", "idle"]}
+            onToggle={toggleChip}
+          />
+          <SummaryGroupCard
+            title="초음파"
+            subtitle="AI 진단"
+            sensors={ultraSensors}
+            groupKey="ultra"
+            activeGroup={groupFilter}
+            activeState={stateFilter}
+            statusStates={["alarm", "good"]}
+            linkStates={["lost", "late", "ok", "idle"]}
+            onToggle={toggleChip}
+          />
         </div>
-        {STATE_ORDER.filter((s) => counts[s]).map((s) => (
-          <div key={s} className={`summary-tile${filter === s ? " active" : ""}`} onClick={() => setFilter(filter === s ? "" : s)}>
-            <b>{counts[s]}</b>
-            <span>
-              <StateBadge state={s} />
+        <div className="site-meta">
+          <span
+            className={`live-dot${receiver?.connected ? " on" : ""}`}
+            title={
+              receiver
+                ? `수신 ${receiver.connected ? "연결됨" : receiver.active ? "재연결 중" : "끊김"} · DB ${receiver.dbOk ? "정상" : "확인 필요"}`
+                : "수신 확인 중"
+            }
+          />
+          <span className="hint">{updatedAt ? `갱신 ${updatedAt}` : "불러오는 중…"}</span>
+          <button type="button" className="icon-btn" title="지금 새로고침" aria-label="새로고침" onClick={() => void refreshAll()}>
+            ↻
+          </button>
+          {isAdmin && (
+            <Link className="icon-btn" to="/settings?tab=plan" title="평면도·센서 배치 편집(설정)" aria-label="배치 편집">
+              ⚙
+            </Link>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            aria-pressed={listOpen}
+            title={listOpen ? "센서 목록 숨기기" : "센서 목록 보이기"}
+            aria-label="센서 목록 토글"
+            onClick={() => toggleList()}
+          >
+            ☰
+          </button>
+        </div>
+      </section>
+
+      {receiver && !receiver.connected && (
+        <div className="site-banner">
+          실시간 수신 연결이 꺼져 있습니다({receiver.active ? "재연결 시도 중" : "연결 끊김"}).{" "}
+          {canOperate && <Link to="/monitor">센서 수신 모니터에서 연결 확인 →</Link>}
+        </div>
+      )}
+
+      <ErrorBox error={status.error || plans.error} onRetry={() => (status.reload(), plans.reload())} />
+
+      {/* 메인: 평면도 + 우측 접이식 목록/알림 */}
+      <div className={`site-layout${listOpen ? "" : " list-hidden"}`}>
+        <section className="card site-plan-card">
+          {planList.length > 0 && (
+            <div className="site-tabs" role="tablist">
+              {planList.map((p) => {
+                const onPlan = placements.filter((pl) => pl.planId === p.id);
+                const problemCnt = onPlan.filter((pl) => {
+                  const s = bySensor.get(pl.mac);
+                  return s && PROBLEM_STATES.has(s.state);
+                }).length;
+                const worst = onPlan.some((pl) => bySensor.get(pl.mac)?.state === "alarm")
+                  ? "alarm"
+                  : onPlan.some((pl) => bySensor.get(pl.mac)?.state === "lost")
+                    ? "lost"
+                    : "warn";
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="tab"
+                    className={`site-tab${currentPlan?.id === p.id ? " active" : ""}`}
+                    onClick={() => {
+                      setSelectedPlanId(p.id);
+                      setZoom(1);
+                      setPan({ x: 0, y: 0 });
+                    }}
+                  >
+                    <span className="tab-name">{p.name}</span>
+                    <small>{onPlan.length}</small>
+                    {problemCnt > 0 && <span className={`tab-badge state-c-${worst}`}>{problemCnt}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {!currentPlan ? (
+            <div className="site-empty">
+              <p>
+                <strong>표시할 평면도가 없습니다.</strong>
+              </p>
+              <p className="hint">
+                {isAdmin ? (
+                  <>
+                    <Link to="/settings?tab=plan">설정 → 평면도 배치</Link>에서 평면도를 올리고 센서를 배치하면 여기에 표시됩니다.
+                  </>
+                ) : (
+                  "할당된 센서가 배치된 평면도가 아직 없습니다. 오른쪽 목록에서 센서 상태를 확인하세요."
+                )}
+              </p>
+            </div>
+          ) : (
+            <div
+              className={`site-plan-wrap${panning ? " panning" : ""}`}
+              onWheel={onWheel}
+              onPointerDown={onPanDown}
+              onPointerMove={onPanMove}
+              onPointerUp={onPanUp}
+              onClick={(e) => {
+                if (!(e.target as HTMLElement).closest(".sensor-marker")) setSelected(null);
+              }}
+            >
+              <div className="zoom-tools">
+                <button type="button" title="확대" onClick={() => applyZoom(zoom + 0.25)}>
+                  +
+                </button>
+                <span>{Math.round(zoom * 100)}%</span>
+                <button type="button" title="축소" onClick={() => applyZoom(zoom - 0.25)}>
+                  −
+                </button>
+                <button
+                  type="button"
+                  title="전체 보기"
+                  onClick={() => {
+                    setZoom(1);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                >
+                  ⤢
+                </button>
+              </div>
+              <div
+                className="site-plan-stage"
+                style={
+                  {
+                    "--plan-ratio": `${currentPlan.width / Math.max(1, currentPlan.height)}`,
+                    "--zoom": zoom,
+                    transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                  } as React.CSSProperties
+                }
+              >
+                <img src={`/api/site/plans/${currentPlan.id}/image`} alt={currentPlan.name} draggable={false} />
+                <div className="site-markers">
+                  {planMarkers.map((pl) => {
+                    const s = bySensor.get(pl.mac);
+                    if (!s) return null;
+                    const dim = !matchesFilter(s);
+                    const lowBat = isLowBattery(s.lastBattery);
+                    return (
+                      <div
+                        key={pl.mac}
+                        className={`sensor-marker state-c-${s.state}${dim ? " dim" : ""}`}
+                        style={{ left: `${pl.x * 100}%`, top: `${pl.y * 100}%` }}
+                        title={`${s.displayName || s.mac} (${STATE_LABEL[s.state] || s.state}) · ${metricText(s)}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openSensorCard(pl.mac, e.clientX, e.clientY);
+                        }}
+                      >
+                        <span className="sensor-icon">
+                          <span className="marker-dot">
+                            <SensorKindSvg kind={sensorKind(s)} />
+                          </span>
+                          {lowBat && <span className="marker-battery" title={`배터리 부족 (${s.lastBattery})`}>!</span>}
+                        </span>
+                        <span className="marker-label">{s.displayName || s.mac}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 범례 */}
+          <div className="site-legend">
+            {LEGEND_STATES.map((st) => (
+              <span key={st} className={`state-c-${st}`}>
+                <i />
+                {STATE_LABEL[st]}
+              </span>
+            ))}
+            <span className="legend-sep" />
+            <span className="legend-battery">
+              <b>!</b>배터리 부족
+            </span>
+            <span className="legend-sep" />
+            <span className="legend-kind">
+              <SensorKindSvg kind="ADXL" /> MEMS
+            </span>
+            <span className="legend-kind">
+              <SensorKindSvg kind="PIEZO" /> PIEZO
+            </span>
+            <span className="legend-kind">
+              <SensorKindSvg kind="ULTRASONIC" /> 초음파
+            </span>
+            <span className="legend-info" title={RULE_TOOLTIP} tabIndex={0}>
+              ⓘ 판정 기준
             </span>
           </div>
-        ))}
-      </div>
+        </section>
 
-      <div className="split wide-left" style={{ gridTemplateColumns: "minmax(0, 1fr) 360px" }}>
-        <div>
-          {view === "plan" ? (
-            <PlanView
-              plans={plans.data?.plans || []}
-              placements={plans.data?.placements || []}
-              bySensor={bySensor}
-              filter={filter}
-              isAdmin={isAdmin}
-              onOpen={setDetail}
-              onChanged={() => plans.reload()}
-            />
-          ) : (
-            <section className="card">
-              {shown.length ? (
-                <div className="sensor-grid">
-                  {shown.map((s) => (
-                    <div key={s.mac} className={`sensor-card s-${s.state}`} onClick={() => setDetail(s)}>
-                      <div className="row center" style={{ justifyContent: "space-between" }}>
-                        <span className="name" title={s.mac}>
-                          {s.displayName || s.mac}
+        {/* 우측 접이식 목록·알림 카드 */}
+        <aside className="card site-list-card">
+          <div className="list-tabs">
+            <button type="button" className={sideTab === "sensors" ? "active" : ""} onClick={() => setSideTab("sensors")}>
+              센서 <small>{filteredList.length}</small>
+            </button>
+            <button type="button" className={sideTab === "events" ? "active" : ""} onClick={() => setSideTab("events")}>
+              최근 알림
+              {unackedEvents.length > 0 && <span className="event-badge">{unackedEvents.length}</span>}
+            </button>
+            <button type="button" className="list-close" title="목록 숨기기" onClick={() => toggleList(false)}>
+              »
+            </button>
+          </div>
+
+          {sideTab === "sensors" ? (
+            <>
+              <input
+                type="search"
+                className="list-search"
+                placeholder="이름·MAC·위치 검색"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <ul className="site-list">
+                {filteredList.map((s) => {
+                  const pl = placementByMac.get(s.mac);
+                  const planName = pl ? planNameById.get(pl.planId) : null;
+                  const lowBat = isLowBattery(s.lastBattery);
+                  return (
+                    <li
+                      key={s.mac}
+                      className={`list-item state-c-${s.state}`}
+                      onClick={(e) => openSensorCard(s.mac, e.clientX - 340, e.clientY)}
+                    >
+                      <span className="list-icon">
+                        <span className="marker-dot">
+                          <SensorKindSvg kind={sensorKind(s)} />
                         </span>
-                        <StateBadge state={s.state} />
-                      </div>
-                      <span className="metric">{metricText(s)}</span>
-                      <span className="muted small">
-                        {sensorKind(s) || "-"} · {s.location || "위치 미지정"} · {ago(s.lastAt)}
+                        {lowBat && <span className="marker-battery">!</span>}
                       </span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <Empty>{status.loading ? "불러오는 중…" : "표시할 센서가 없습니다. 장치 화면에서 표시 이름을 정하면 여기에 나타납니다."}</Empty>
-              )}
-            </section>
+                      <div className="list-main">
+                        <strong>{s.displayName || s.mac}</strong>
+                        <small>
+                          {metricText(s)} · {ago(s.lastAt)}
+                        </small>
+                        <small>
+                          {s.location || s.mac}
+                          {planName ? ` · ${planName}` : ""}
+                        </small>
+                      </div>
+                      <div className="list-side">
+                        <span className={`list-state state-c-${s.state}`}>{STATE_LABEL[s.state] || s.state}</span>
+                        <BatteryBadge value={s.lastBattery} />
+                      </div>
+                    </li>
+                  );
+                })}
+                {!filteredList.length && (
+                  <li className="list-empty">
+                    {status.loading ? "불러오는 중…" : "조건에 맞는 센서가 없습니다."}
+                  </li>
+                )}
+              </ul>
+            </>
+          ) : (
+            <SiteEventsList
+              items={events.data?.items || []}
+              includeAcked={includeAcked}
+              onToggleIncludeAcked={setIncludeAcked}
+              canAck={canOperate}
+              onAcked={() => {
+                events.reload();
+                toast.ok("알림을 확인 처리했습니다.");
+              }}
+              onOpen={(mac) => openSensorCard(mac)}
+            />
           )}
-        </div>
-        <EventsPanel
-          items={events.data?.items || []}
-          canAck={canOperate}
-          onAcked={() => {
-            events.reload();
-            toast.ok("알림을 확인 처리했습니다.");
-          }}
-          onOpen={(mac) => {
-            const s = bySensor.get(mac);
-            if (s) setDetail(s);
-          }}
-        />
+        </aside>
       </div>
 
-      {detail && <SensorModal sensor={bySensor.get(detail.mac) || detail} onClose={() => setDetail(null)} />}
+      {/* 플로팅 센서 정보 카드 */}
+      {selected && selectedSensor && (
+        <FloatingSensorCard
+          sensor={selectedSensor}
+          x={selected.x}
+          y={selected.y}
+          canOperate={canOperate}
+          onClose={() => setSelected(null)}
+        />
+      )}
     </div>
   );
 }
 
-// ---------------------------------------------------------------- 알림
-function EventsPanel({
+function SummaryGroupCard({
+  title,
+  subtitle,
+  sensors,
+  groupKey,
+  activeGroup,
+  activeState,
+  statusStates,
+  linkStates,
+  onToggle,
+}: {
+  title: string;
+  subtitle: string;
+  sensors: SiteSensor[];
+  groupKey: GroupFilter;
+  activeGroup: GroupFilter;
+  activeState: string;
+  statusStates: string[];
+  linkStates: string[];
+  onToggle: (g: GroupFilter, st: string) => void;
+}) {
+  const counts = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const s of sensors) m[s.state] = (m[s.state] || 0) + 1;
+    return m;
+  }, [sensors]);
+
+  const focused = activeGroup === groupKey;
+  return (
+    <div className={`sum-card${focused ? " focused" : ""}`}>
+      <button
+        type="button"
+        className={`sum-head${focused && !activeState ? " active" : ""}`}
+        onClick={() => onToggle(groupKey, "")}
+      >
+        <strong>{title}</strong>
+        <small>{subtitle}</small>
+        <span className="sum-total">
+          <b>{sensors.length}</b>대
+        </span>
+      </button>
+      <div className="sum-row">
+        <span className="sum-label">상태</span>
+        {statusStates.map((st) => {
+          const n = counts[st] || 0;
+          const active = focused && activeState === st;
+          return (
+            <button
+              key={st}
+              type="button"
+              className={`sum-chip state-c-${st}${n === 0 ? " zero" : ""}${active ? " active" : ""}`}
+              onClick={() => onToggle(groupKey, st)}
+            >
+              <i />
+              {STATE_LABEL[st]}
+              <b>{n}</b>
+            </button>
+          );
+        })}
+      </div>
+      <div className="sum-row">
+        <span className="sum-label">수신</span>
+        {linkStates.map((st) => {
+          const n = counts[st] || 0;
+          const active = focused && activeState === st;
+          return (
+            <button
+              key={st}
+              type="button"
+              className={`sum-chip state-c-${st}${n === 0 ? " zero" : ""}${active ? " active" : ""}`}
+              onClick={() => onToggle(groupKey, st)}
+            >
+              <i />
+              {STATE_LABEL[st]}
+              <b>{n}</b>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function SiteEventsList({
   items,
+  includeAcked,
+  onToggleIncludeAcked,
   canAck,
   onAcked,
   onOpen,
 }: {
   items: SiteEvent[];
+  includeAcked: boolean;
+  onToggleIncludeAcked: (v: boolean) => void;
   canAck: boolean;
   onAcked: () => void;
   onOpen: (mac: string) => void;
 }) {
-  const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [note, setNote] = useState("");
   const { busy, run } = useAction();
-
-  const ack = (all: boolean) =>
-    run(async () => {
-      await api.post("/api/site/events/ack", all ? { all: true, note } : { ids: [...selected], note });
-      setSelected(new Set());
-      setNote("");
-      onAcked();
-    });
+  const [note, setNote] = useState("");
+  const unacked = items.filter((i) => !i.ackedAt);
 
   return (
-    <section className="card">
-      <header className="card-head">
-        <h2>상태 변화 알림</h2>
-        <span className="muted small">미확인 {items.length}건</span>
-      </header>
-      {items.length ? (
-        <div className="table-wrap" style={{ maxHeight: 460 }}>
-          <table className="data">
-            <tbody>
-              {items.map((e) => (
-                <tr key={e.id} className={selected.has(e.id) ? "sel" : ""}>
-                  {canAck && (
-                    <td>
-                      <input
-                        type="checkbox"
-                        checked={selected.has(e.id)}
-                        onChange={(ev) => {
-                          const next = new Set(selected);
-                          if (ev.target.checked) next.add(e.id);
-                          else next.delete(e.id);
-                          setSelected(next);
-                        }}
-                      />
-                    </td>
-                  )}
-                  <td>
-                    <button type="button" className="link" onClick={() => onOpen(e.mac)}>
-                      {e.displayName || e.mac}
-                    </button>
-                    <div className="muted small">{fmtTime(e.changedAt)}</div>
-                  </td>
-                  <td>
-                    <StateBadge state={e.prevState} /> → <StateBadge state={e.state} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <Empty>새 알림이 없습니다.</Empty>
-      )}
-      {canAck && items.length > 0 && (
-        <div className="row" style={{ marginTop: 8 }}>
-          <input className="grow" placeholder="조치 메모(선택, 300자)" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
-          <button type="button" disabled={busy || !selected.size} onClick={() => void ack(false)}>
-            선택 확인
-          </button>
-          <button type="button" className="ghost" disabled={busy} onClick={() => void ack(true)}>
+    <>
+      <div className="event-tools">
+        <label className="check">
+          <input type="checkbox" checked={includeAcked} onChange={(e) => onToggleIncludeAcked(e.target.checked)} />
+          <span>확인한 것도 보기</span>
+        </label>
+        {canAck && unacked.length > 0 && (
+          <button
+            type="button"
+            className="ghost small"
+            disabled={busy}
+            onClick={() => void run(() => api.post("/api/site/events/ack", { all: true, note })).then(onAcked)}
+          >
             모두 확인
           </button>
-        </div>
+        )}
+      </div>
+      {canAck && unacked.length > 0 && (
+        <input
+          type="text"
+          className="list-search"
+          placeholder="조치 메모(선택 · 확인 시 저장)"
+          value={note}
+          maxLength={300}
+          onChange={(e) => setNote(e.target.value)}
+        />
       )}
-    </section>
+      <ul className="site-list">
+        {items.map((ev) => (
+          <li
+            key={ev.id}
+            className={`event-item state-c-${ev.state}${ev.ackedAt ? " acked" : ""}`}
+            onClick={() => onOpen(ev.mac)}
+          >
+            <span className="event-time">{fmtTime(ev.changedAt).slice(5, 16)}</span>
+            <span className="event-name">{ev.displayName || ev.mac}</span>
+            <span className="event-change">
+              <i />
+              {STATE_LABEL[ev.prevState] || ev.prevState} → <span>{STATE_LABEL[ev.state] || ev.state}</span>
+              {ev.ackNote && ` · ${ev.ackNote}`}
+            </span>
+            {canAck && !ev.ackedAt && (
+              <button
+                type="button"
+                className="event-ack"
+                disabled={busy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void run(() => api.post("/api/site/events/ack", { ids: [ev.id], note })).then(onAcked);
+                }}
+              >
+                확인
+              </button>
+            )}
+          </li>
+        ))}
+        {!items.length && <li className="list-empty">최근 상태 변화 알림이 없습니다.</li>}
+      </ul>
+    </>
   );
 }
 
-// ---------------------------------------------------------------- 센서 상세
-function SensorModal({ sensor, onClose }: { sensor: SiteSensor; onClose: () => void }) {
+function FloatingSensorCard({
+  sensor,
+  x,
+  y,
+  canOperate,
+  onClose,
+}: {
+  sensor: SiteSensor;
+  x: number;
+  y: number;
+  canOperate: boolean;
+  onClose: () => void;
+}) {
   const ultra = isUltra(sensor.lastSensor);
+  const kind = sensorKind(sensor);
   return (
-    <Modal title={deviceLabel(sensor.displayName, sensor.mac)} onClose={onClose}>
-      <div className="row center">
-        <StateBadge state={sensor.state} />
-        <span className="muted">
-          {STATE_LABEL[sensor.state]} · {fmtTime(sensor.since)}부터
+    <div className={`site-card state-c-${sensor.state}`} style={{ left: x, top: y }}>
+      <div className="sc-card-head">
+        <span className="list-icon">
+          <span className="marker-dot">
+            <SensorKindSvg kind={kind} />
+          </span>
         </span>
+        <strong title={sensor.mac}>{sensor.displayName || sensor.mac}</strong>
+        <button type="button" className="card-close" aria-label="닫기" onClick={onClose}>
+          ×
+        </button>
       </div>
-      {sensor.photoFile && <img className="photo" src={`/api/devices/${encodeURIComponent(sensor.mac)}/photo`} alt="센서 사진" />}
-      <dl className="kv">
+      <div className="card-state">
+        <span className="state-chip">{STATE_LABEL[sensor.state] || sensor.state}</span>
+        <span className="muted small">{ago(sensor.lastAt)}</span>
+      </div>
+      {PROBLEM_STATES.has(sensor.state) && (
+        <Link className="card-alert" to={`/stats?tab=${ultra ? "ultrasonic" : "vibration"}&mac=${encodeURIComponent(sensor.mac)}`}>
+          {ultra
+            ? `초음파 이상 감지 (${num(sensor.aiScore, 4)} / 임계 ${num(sensor.aiThreshold, 4)}) · 통계 보기 →`
+            : `진동 ${STATE_LABEL[sensor.state]} (${num(sensor.vibeSrssMms, 2)} mm/s) · 통계 보기 →`}
+        </Link>
+      )}
+      {sensor.photoFile && (
+        <a className="card-photo" href={`/api/devices/${encodeURIComponent(sensor.mac)}/photo`} target="_blank" rel="noreferrer">
+          <img src={`/api/devices/${encodeURIComponent(sensor.mac)}/photo`} alt="센서 사진" />
+        </a>
+      )}
+      <dl>
+        <dt>MAC</dt>
+        <dd className="mono">{sensor.mac}</dd>
         <dt>종류</dt>
-        <dd>{sensorKind(sensor) || "-"}</dd>
-        <dt>위치</dt>
+        <dd>{kind || "-"}</dd>
+        <dt>설치 위치</dt>
         <dd>{sensor.location || "-"}</dd>
+        <dt>배터리</dt>
+        <dd>{sensor.lastBattery ? <BatteryBadge value={sensor.lastBattery} /> : "-"}</dd>
+        <dt>신호(RSSI)</dt>
+        <dd>
+          {sensor.lastRssi || "-"} {sensor.lastSsid ? `(${sensor.lastSsid})` : ""}
+        </dd>
         <dt>마지막 수신</dt>
-        <dd>
-          {fmtTime(sensor.lastAt)} ({ago(sensor.lastAt)}) · GW {sensor.lastGw || "-"}
-        </dd>
-        <dt>연결·경보</dt>
-        <dd>
-          {sensor.link || "-"} / {sensor.alarm || "-"}
-        </dd>
+        <dd>{fmtTime(sensor.lastAt)}</dd>
         {ultra ? (
           <>
-            <dt>최근 자동 추론</dt>
+            <dt>AI 모델</dt>
+            <dd>{sensor.aiModelName || "기본 모델"}</dd>
+            <dt>추론 점수</dt>
             <dd>
-              {sensor.aiScore === null ? "없음" : `${num(sensor.aiScore, 4)} (임계 ${num(sensor.aiThreshold, 4)}) ${sensor.aiAnomaly ? "· 이상" : "· 정상"}`}
-            </dd>
-            <dt>모델</dt>
-            <dd>
-              {sensor.aiModelName || "-"} · {fmtTime(sensor.aiAt)}
+              {num(sensor.aiScore, 4)} (임계 {num(sensor.aiThreshold, 4)})
             </dd>
           </>
         ) : (
           <>
-            <dt>최근 SRSS</dt>
+            <dt>진동 SRSS</dt>
             <dd>
-              {sensor.vibeSrssMms === null ? "없음" : `${num(sensor.vibeSrssMms, 3)} mm/s RMS`} · {fmtTime(sensor.vibeHour, false)}
-            </dd>
-            <dt>평가 구간</dt>
-            <dd>
-              {sensor.limitMmS
-                ? `양호 < ${sensor.goodMmS ?? "-"} · 주의 < ${sensor.cautionMmS ?? "-"} · 위험 ≥ ${sensor.limitMmS} mm/s`
-                : "기본(ISO 20816-3)"}
+              {num(sensor.vibeSrssMms, 2)} mm/s (기준 {num(sensor.limitMmS ?? 4.5, 2)})
             </dd>
           </>
         )}
-        <dt>배터리·RSSI</dt>
-        <dd>
-          {sensor.lastBattery || "-"} · {sensor.lastRssi || "-"}
-        </dd>
       </dl>
-      <div className="row">
-        <Link to={`/analysis?mac=${encodeURIComponent(sensor.mac)}`}>데이터 분석</Link>
+      <div className="card-links">
+        <Link className="card-analyze" to={`/analysis?mac=${encodeURIComponent(sensor.mac)}`}>
+          자세히 보기
+        </Link>
         <Link to={`/stats?tab=${ultra ? "ultrasonic" : "vibration"}&mac=${encodeURIComponent(sensor.mac)}`}>통계</Link>
         {ultra && <Link to={`/models?mac=${encodeURIComponent(sensor.mac)}`}>진단모델</Link>}
+        {canOperate && <Link to="/monitor">모니터</Link>}
       </div>
-    </Modal>
-  );
-}
-
-// ---------------------------------------------------------------- 평면도
-function PlanView({
-  plans,
-  placements,
-  bySensor,
-  filter,
-  isAdmin,
-  onOpen,
-  onChanged,
-}: {
-  plans: FloorPlan[];
-  placements: Placement[];
-  bySensor: Map<string, SiteSensor>;
-  filter: string;
-  isAdmin: boolean;
-  onOpen: (s: SiteSensor) => void;
-  onChanged: () => void;
-}) {
-  const [planId, setPlanId] = useState<number | null>(null);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<Placement[]>([]);
-  const [planModal, setPlanModal] = useState<"new" | "edit" | null>(null);
-  const toast = useToast();
-  const { busy, run } = useAction();
-
-  useEffect(() => {
-    if (!plans.length) setPlanId(null);
-    else if (!planId || !plans.some((p) => p.id === planId)) setPlanId(plans[0].id);
-  }, [plans, planId]);
-
-  useEffect(() => {
-    if (!editing) setDraft(placements);
-  }, [placements, editing]);
-
-  const plan = plans.find((p) => p.id === planId) || null;
-  const list = editing ? draft : placements;
-  const onPlan = list.filter((p) => p.planId === planId);
-
-  const save = () =>
-    run(async () => {
-      await api.put("/api/site/placements", { placements: draft.map(({ mac, planId: pid, x, y }) => ({ mac, planId: pid, x, y })) });
-      setEditing(false);
-      onChanged();
-      toast.ok("센서 배치를 저장했습니다.");
-    });
-
-  return (
-    <section className="card">
-      <header className="card-head">
-        <h2>평면도</h2>
-        {plans.length > 0 && (
-          <select value={planId ?? ""} onChange={(e) => setPlanId(Number(e.target.value))}>
-            {plans.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        )}
-        {isAdmin && (
-          <span className="card-actions">
-            {editing ? (
-              <>
-                <span className="muted small">센서를 끌어 놓으세요. 평면도 밖으로 끌면 배치 해제.</span>
-                <button type="button" disabled={busy} onClick={() => void save()}>
-                  배치 저장
-                </button>
-                <button type="button" className="ghost" onClick={() => (setEditing(false), setDraft(placements))}>
-                  취소
-                </button>
-              </>
-            ) : (
-              <>
-                <button type="button" className="ghost" onClick={() => setPlanModal("new")}>
-                  평면도 추가
-                </button>
-                {plan && (
-                  <>
-                    <button type="button" className="ghost" onClick={() => setPlanModal("edit")}>
-                      평면도 수정
-                    </button>
-                    <button type="button" onClick={() => (setDraft(placements), setEditing(true))}>
-                      배치 편집
-                    </button>
-                  </>
-                )}
-              </>
-            )}
-          </span>
-        )}
-      </header>
-      {!plan ? (
-        <Empty>{isAdmin ? "평면도가 없습니다. '평면도 추가'로 도면 이미지를 올리세요." : "볼 수 있는 평면도가 없습니다."}</Empty>
-      ) : (
-        <div className={editing ? "split" : ""} style={editing ? { gridTemplateColumns: "minmax(0,1fr) 220px" } : undefined}>
-          <PlanStage
-            plan={plan}
-            items={onPlan}
-            bySensor={bySensor}
-            filter={filter}
-            editing={editing}
-            onOpen={onOpen}
-            onMove={(mac, x, y) => {
-              setDraft((cur) => {
-                const rest = cur.filter((p) => p.mac !== mac);
-                if (x < 0 || x > 1 || y < 0 || y > 1) return rest;
-                return [...rest, { mac, planId: plan.id, x, y }];
-              });
-            }}
-          />
-          {editing && <Palette draft={draft} planId={plan.id} plans={plans} onRemove={(mac) => setDraft((c) => c.filter((p) => p.mac !== mac))} />}
-        </div>
-      )}
-      {planModal && (
-        <PlanModal
-          plan={planModal === "edit" ? plan : null}
-          onClose={() => setPlanModal(null)}
-          onDone={(id) => {
-            setPlanModal(null);
-            if (id) setPlanId(id);
-            onChanged();
-          }}
-        />
-      )}
-    </section>
-  );
-}
-
-function PlanStage({
-  plan,
-  items,
-  bySensor,
-  filter,
-  editing,
-  onOpen,
-  onMove,
-}: {
-  plan: FloorPlan;
-  items: Placement[];
-  bySensor: Map<string, SiteSensor>;
-  filter: string;
-  editing: boolean;
-  onOpen: (s: SiteSensor) => void;
-  onMove: (mac: string, x: number, y: number) => void;
-}) {
-  const stageRef = useRef<HTMLDivElement>(null);
-  const [drag, setDrag] = useState<{ mac: string; x: number; y: number } | null>(null);
-
-  const rel = (clientX: number, clientY: number) => {
-    const rect = stageRef.current!.getBoundingClientRect();
-    return { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height };
-  };
-
-  const onPointerDown = (mac: string) => (event: RPointerEvent<HTMLDivElement>) => {
-    if (!editing) return;
-    event.preventDefault();
-    (event.target as HTMLElement).setPointerCapture(event.pointerId);
-    const p = rel(event.clientX, event.clientY);
-    setDrag({ mac, ...p });
-  };
-  const onPointerMove = (event: RPointerEvent<HTMLDivElement>) => {
-    if (!drag) return;
-    setDrag({ ...drag, ...rel(event.clientX, event.clientY) });
-  };
-  const onPointerUp = () => {
-    if (!drag) return;
-    onMove(drag.mac, round(drag.x), round(drag.y));
-    setDrag(null);
-  };
-  const onDrop = (event: DragEvent<HTMLDivElement>) => {
-    const mac = event.dataTransfer.getData("text/mac");
-    if (!mac) return;
-    event.preventDefault();
-    const p = rel(event.clientX, event.clientY);
-    onMove(mac, round(p.x), round(p.y));
-  };
-
-  return (
-    <div
-      ref={stageRef}
-      className={`plan-stage${editing ? " editing" : ""}`}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onDragOver={(e) => editing && e.preventDefault()}
-      onDrop={onDrop}
-    >
-      <img src={`/api/site/plans/${plan.id}/image?v=${encodeURIComponent(plan.file)}`} alt={plan.name} draggable={false} />
-      {items.map((p) => {
-        const s = bySensor.get(p.mac);
-        if (filter && s?.state !== filter) return null;
-        const pos = drag && drag.mac === p.mac ? drag : p;
-        const state = s?.state || "idle";
-        return (
-          <div
-            key={p.mac}
-            className={`plan-marker${drag?.mac === p.mac ? " dragging" : ""}`}
-            style={{ left: `${pos.x * 100}%`, top: `${pos.y * 100}%` }}
-            onPointerDown={onPointerDown(p.mac)}
-            onClick={() => !editing && s && onOpen(s)}
-            title={s ? `${s.displayName || s.mac} · ${STATE_LABEL[state]}` : p.mac}
-          >
-            <span className={`pin s-${state}`} />
-            <span className="label">{s?.displayName || p.mac}</span>
-          </div>
-        );
-      })}
     </div>
-  );
-}
-
-function round(v: number) {
-  return Math.round(v * 10000) / 10000;
-}
-
-function Palette({
-  draft,
-  planId,
-  plans,
-  onRemove,
-}: {
-  draft: Placement[];
-  planId: number;
-  plans: FloorPlan[];
-  onRemove: (mac: string) => void;
-}) {
-  const [devices, setDevices] = useState<Device[]>([]);
-  useEffect(() => {
-    api.get<{ items: Device[] }>("/api/devices?named=true").then((r) => setDevices(r.items)).catch(() => setDevices([]));
-  }, []);
-  const where = new Map(draft.map((p) => [p.mac, p.planId]));
-  const planName = (id: number) => plans.find((p) => p.id === id)?.name || `#${id}`;
-  return (
-    <div className="palette">
-      <span className="muted small">표시 이름이 있는 센서 {devices.length}대. 평면도로 끌어 놓으세요(다른 평면도에 있으면 옮겨집니다).</span>
-      {devices.map((d) => {
-        const at = where.get(d.mac);
-        return (
-          <div
-            key={d.mac}
-            className={`palette-item${at ? " placed" : ""}`}
-            draggable
-            onDragStart={(e) => e.dataTransfer.setData("text/mac", d.mac)}
-            title={d.mac}
-          >
-            <span className="grow">
-              {d.displayName || d.mac}
-              {at && at !== planId && <span className="muted small"> · {planName(at)}</span>}
-            </span>
-            {at && (
-              <button type="button" className="small ghost" onClick={() => onRemove(d.mac)}>
-                해제
-              </button>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function PlanModal({ plan, onClose, onDone }: { plan: FloorPlan | null; onClose: () => void; onDone: (id?: number) => void }) {
-  const [name, setName] = useState(plan?.name || "");
-  const [sortOrder, setSortOrder] = useState(String(plan?.sortOrder ?? 0));
-  const [file, setFile] = useState<File | null>(null);
-  const { busy, run } = useAction();
-
-  const imageSize = (f: File) =>
-    new Promise<{ width: number; height: number }>((resolve) => {
-      const url = URL.createObjectURL(f);
-      const img = new Image();
-      img.onload = () => {
-        resolve({ width: img.naturalWidth || 1000, height: img.naturalHeight || 700 });
-        URL.revokeObjectURL(url);
-      };
-      img.onerror = () => {
-        resolve({ width: 1000, height: 700 });
-        URL.revokeObjectURL(url);
-      };
-      img.src = url;
-    });
-
-  const submit = () =>
-    run(async () => {
-      if (!plan) {
-        if (!file) throw new Error("평면도 이미지를 고르세요.");
-        const size = await imageSize(file);
-        const form = new FormData();
-        form.set("name", name.trim());
-        form.set("width", String(size.width));
-        form.set("height", String(size.height));
-        form.set("sortOrder", sortOrder || "0");
-        form.set("file", file);
-        const res = await api.post<FloorPlan>("/api/site/plans", form);
-        onDone(res.id);
-        return;
-      }
-      await api.patch(`/api/site/plans/${plan.id}`, { name: name.trim(), sortOrder: Number(sortOrder) || 0 });
-      if (file) {
-        const size = await imageSize(file);
-        const form = new FormData();
-        form.set("width", String(size.width));
-        form.set("height", String(size.height));
-        form.set("file", file);
-        await api.put(`/api/site/plans/${plan.id}/image`, form);
-      }
-      onDone(plan.id);
-    }, plan ? "평면도를 수정했습니다." : "평면도를 추가했습니다.");
-
-  const remove = () =>
-    run(async () => {
-      if (!plan) return;
-      if (!window.confirm(`평면도 '${plan.name}'을(를) 삭제할까요? 이 평면도의 센서 배치도 함께 지워집니다.`)) return;
-      await api.del(`/api/site/plans/${plan.id}`);
-      onDone();
-    }, "평면도를 삭제했습니다.");
-
-  return (
-    <Modal
-      title={plan ? "평면도 수정" : "평면도 추가"}
-      onClose={onClose}
-      footer={
-        <>
-          {plan && (
-            <button type="button" className="danger" disabled={busy} onClick={() => void remove()} style={{ marginRight: "auto" }}>
-              삭제
-            </button>
-          )}
-          <button type="button" className="ghost" onClick={onClose}>
-            닫기
-          </button>
-          <button type="button" disabled={busy || !name.trim() || (!plan && !file)} onClick={() => void submit()}>
-            저장
-          </button>
-        </>
-      }
-    >
-      <label className="field">
-        <span>이름 (1~100자)</span>
-        <input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
-      </label>
-      <label className="field">
-        <span>표시 순서</span>
-        <input type="number" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} />
-      </label>
-      <label className="field">
-        <span>{plan ? "이미지 교체(선택)" : "이미지"} · PNG/JPG/GIF/WebP/SVG, 15MB 이하</span>
-        <input type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" onChange={(e) => setFile(e.target.files?.[0] || null)} />
-      </label>
-    </Modal>
   );
 }

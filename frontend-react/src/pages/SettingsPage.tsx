@@ -10,40 +10,111 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { CsvStatus, ModelStatus, StatProfile, StatsStatus } from "../api/types";
+import type { AiModel, CsvStatus, ModelStatus, StatProfile, StatsStatus } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
-import { Empty, ErrorBox, Tabs, useAction, useLoad, usePolling } from "../components/ui";
-import { fmtTime } from "../lib/format";
+import PlanEditor from "../components/PlanEditor";
+import { Empty, ErrorBox, useAction, useLoad, usePolling } from "../components/ui";
+import { isUltra, sensorKind, useDevices } from "../lib/devices";
+import { deviceLabel, fmtTime } from "../lib/format";
+import DevicesPage from "./DevicesPage";
+import { ModelsTab } from "./ModelsPage";
 
-type Tab = "account" | "system" | "ultradb" | "mems" | "stat" | "csv";
+type Tab = "devices" | "plan" | "models" | "stat" | "ultradb" | "mems" | "system" | "csv" | "account";
 
 export default function SettingsPage() {
-  const { isAdmin } = useAuth();
+  const { isAdmin, hasPage } = useAuth();
   const [params, setParams] = useSearchParams();
-  const tab = (params.get("tab") as Tab) || "account";
+  const tabs: { id: Tab; label: string; perm: string; adminOnly?: boolean }[] = [
+    { id: "devices", label: "장치 관리", perm: "settings.devices" },
+    { id: "plan", label: "평면도 배치", perm: "settings.plan", adminOnly: true },
+    { id: "models", label: "진단모델", perm: "settings.models" },
+    { id: "stat", label: "진동 통계 기준", perm: "settings.stat" },
+    { id: "ultradb", label: "초음파 dB 보정", perm: "settings.ultradb" },
+    { id: "mems", label: "MEMS 보정", perm: "settings.mems" },
+    { id: "system", label: "수집·보관", perm: "settings.system", adminOnly: true },
+    { id: "csv", label: "CSV 가져오기", perm: "settings.csv", adminOnly: true },
+    { id: "account", label: "내 계정", perm: "settings.account" },
+  ];
+  const visibleTabs = tabs.filter((t) => (!t.adminOnly || isAdmin) && hasPage(t.perm));
+  const reqTab = params.get("tab") as Tab | null;
+  const activeTab: Tab | null =
+    visibleTabs.find((t) => t.id === reqTab)?.id ?? (visibleTabs.length ? visibleTabs[0].id : null);
+
+  if (!activeTab) {
+    return (
+      <div className="page">
+        <div className="error-box">접근할 수 있는 설정 탭이 없습니다. 관리자에게 역할 권한을 요청하세요.</div>
+      </div>
+    );
+  }
+
   return (
     <div className="page">
-      <div className="page-head">
-        <h1>설정</h1>
-        <Tabs<Tab>
-          value={tab}
-          onChange={(t) => setParams({ tab: t })}
-          tabs={[
-            { id: "account", label: "내 계정" },
-            { id: "system", label: "수집·보관", hidden: !isAdmin },
-            { id: "ultradb", label: "초음파 dB 보정" },
-            { id: "mems", label: "MEMS 보정" },
-            { id: "stat", label: "진동 통계 기준" },
-            { id: "csv", label: "CSV 가져오기", hidden: !isAdmin },
-          ]}
-        />
+      <div className="underline-tabbar">
+        <div className="underline-tabs">
+          {visibleTabs.map((t) => (
+            <button key={t.id} type="button" className={activeTab === t.id ? "active" : ""} onClick={() => setParams({ tab: t.id })}>
+              {t.label}
+            </button>
+          ))}
+        </div>
       </div>
-      {tab === "account" && <AccountTab />}
-      {tab === "system" && isAdmin && <SystemTab />}
-      {tab === "ultradb" && <UltraDbTab />}
-      {tab === "mems" && <MemsTab />}
-      {tab === "stat" && <StatProfileTab />}
-      {tab === "csv" && isAdmin && <CsvTab />}
+      {activeTab === "devices" && <DevicesPage />}
+      {activeTab === "plan" && isAdmin && <PlanEditor />}
+      {activeTab === "models" && <SettingsModelsTab />}
+      {activeTab === "stat" && <StatProfileTab />}
+      {activeTab === "ultradb" && <UltraDbTab />}
+      {activeTab === "mems" && <MemsTab />}
+      {activeTab === "system" && isAdmin && <SystemTab />}
+      {activeTab === "csv" && isAdmin && <CsvTab />}
+      {activeTab === "account" && <AccountTab />}
+    </div>
+  );
+}
+
+function SettingsModelsTab() {
+  const { devices } = useDevices();
+  const ultra = devices.filter((d) => isUltra(sensorKind(d)));
+  const [mac, setMac] = useState("");
+  useEffect(() => {
+    if (!mac && ultra.length) setMac(ultra[0].mac);
+  }, [ultra, mac]);
+  const models = useLoad(
+    (signal) =>
+      mac
+        ? api.get<{ items: AiModel[]; activeModelId: number | null }>(`/api/models?mac=${encodeURIComponent(mac)}`, { signal })
+        : Promise.resolve(null),
+    [mac],
+  );
+  return (
+    <div className="page">
+      <section className="card">
+        <div className="row center">
+          <label className="field">
+            <span>초음파 센서 선택</span>
+            <select value={mac} onChange={(e) => setMac(e.target.value)} style={{ minWidth: 240 }}>
+              {!ultra.length && <option value="">초음파 센서가 없습니다</option>}
+              {ultra.map((d) => (
+                <option key={d.mac} value={d.mac}>
+                  {deviceLabel(d.displayName, d.mac)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </section>
+      {mac ? (
+        <ModelsTab
+          mac={mac}
+          models={models.data?.items || []}
+          activeModelId={models.data?.activeModelId ?? null}
+          onChanged={() => models.reload()}
+        />
+      ) : (
+        <section className="card">
+          <Empty>표시할 초음파 센서가 없습니다.</Empty>
+        </section>
+      )}
     </div>
   );
 }

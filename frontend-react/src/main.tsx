@@ -7,29 +7,41 @@ import { ToastProvider } from "./components/ui";
 import { ThemeProvider } from "./lib/theme";
 import LoginPage from "./pages/LoginPage";
 import "./styles/app.css";
+import "./styles/legacy.css";
 
 const SitePage = lazy(() => import("./pages/SitePage"));
 const MonitorPage = lazy(() => import("./pages/MonitorPage"));
 const AnalysisPage = lazy(() => import("./pages/AnalysisPage"));
 const ModelsPage = lazy(() => import("./pages/ModelsPage"));
 const StatsPage = lazy(() => import("./pages/StatsPage"));
-const DevicesPage = lazy(() => import("./pages/DevicesPage"));
 const AdminPage = lazy(() => import("./pages/AdminPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 
-function RequireAuth({ children, roles }: { children: ReactNode; roles?: ("ADMIN" | "OPERATOR" | "VIEWER")[] }) {
-  const { me, loading } = useAuth();
+function RequireAuth({ children, pages, adminOnly }: { children: ReactNode; pages?: string[]; adminOnly?: boolean }) {
+  const { me, loading, isAdmin, hasPage } = useAuth();
   const location = useLocation();
   if (loading) return <div className="page-loading">불러오는 중…</div>;
   if (!me) return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
-  if (roles && !roles.includes(me.role)) {
+  if (adminOnly && !isAdmin) {
     return (
       <div className="page">
-        <div className="error-box">이 화면을 볼 권한이 없습니다.</div>
+        <div className="error-box">관리자(ADMIN)만 접근할 수 있는 화면입니다.</div>
+      </div>
+    );
+  }
+  if (pages && !hasPage(...pages)) {
+    return (
+      <div className="page">
+        <div className="error-box">현재 역할({me.roleName || me.role})에는 이 화면의 접근 권한이 없습니다.</div>
       </div>
     );
   }
   return <>{children}</>;
+}
+
+function HomeRedirect() {
+  const { firstAllowedPath } = useAuth();
+  return <Navigate to={firstAllowedPath()} replace />;
 }
 
 function App() {
@@ -43,30 +55,30 @@ function App() {
           </RequireAuth>
         }
       >
-        <Route index element={<Navigate to="/site" replace />} />
-        <Route path="/site" element={<SitePage />} />
+        <Route index element={<HomeRedirect />} />
+        <Route path="/site" element={<RequireAuth pages={["site"]}><SitePage /></RequireAuth>} />
+        <Route path="/monitor" element={<RequireAuth pages={["monitor"]}><MonitorPage /></RequireAuth>} />
+        <Route path="/analysis" element={<RequireAuth pages={["analysis"]}><AnalysisPage /></RequireAuth>} />
         <Route
-          path="/monitor"
+          path="/models"
           element={
-            <RequireAuth roles={["ADMIN", "OPERATOR"]}>
-              <MonitorPage />
+            <RequireAuth pages={["models.data", "models.infer", "models.manage"]}>
+              <ModelsPage />
             </RequireAuth>
           }
         />
-        <Route path="/analysis" element={<AnalysisPage />} />
-        <Route path="/models" element={<ModelsPage />} />
-        <Route path="/stats" element={<StatsPage />} />
-        <Route path="/devices" element={<DevicesPage />} />
         <Route
-          path="/admin"
+          path="/stats"
           element={
-            <RequireAuth roles={["ADMIN"]}>
-              <AdminPage />
+            <RequireAuth pages={["stats.vibration", "stats.ultrasonic"]}>
+              <StatsPage />
             </RequireAuth>
           }
         />
+        <Route path="/devices" element={<Navigate to="/settings?tab=devices" replace />} />
+        <Route path="/admin" element={<RequireAuth adminOnly><AdminPage /></RequireAuth>} />
         <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<Navigate to="/site" replace />} />
+        <Route path="*" element={<HomeRedirect />} />
       </Route>
     </Routes>
   );

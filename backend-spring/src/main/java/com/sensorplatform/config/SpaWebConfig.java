@@ -1,5 +1,6 @@
 package com.sensorplatform.config;
 
+import com.sensorplatform.security.PagePermissionInterceptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -13,6 +14,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
@@ -28,6 +30,16 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class SpaWebConfig implements WebMvcConfigurer {
 
     private static final ClassPathResource INDEX = new ClassPathResource("static/index.html");
+    private final PagePermissionInterceptor pagePermissionInterceptor;
+
+    public SpaWebConfig(PagePermissionInterceptor pagePermissionInterceptor) {
+        this.pagePermissionInterceptor = pagePermissionInterceptor;
+    }
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(pagePermissionInterceptor).addPathPatterns("/api/**");
+    }
 
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
