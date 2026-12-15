@@ -6,10 +6,16 @@
 2. PyMySQL 연결마다 init_command="SET time_zone='+09:00'" 을 강제하고,
    STRICT_TRANS_TABLES 활성 여부를 검증한다.
 3. 패킷 저장은 INSERT IGNORE 대신 INSERT ... ON DUPLICATE KEY UPDATE id = id 로
-   중복만 무시하며, DB 장애(OperationalError/InterfaceError) 시 즉시 SpoolStore에
-   fsync 저장한다.
+   중복만 무시한다. 실패는 두 가지로 나눈다.
+   - 연결/일시 장애(연결 끊김, 권한·스키마 미적용, 잠금 대기, 읽기 전용 등): SpoolStore에 fsync 후 재시도.
+   - 데이터 오류(CHECK 위반, 잘못된 날짜·JSON 등, 서버는 살아 있음): quarantine/ 에 격리 보존.
+   MariaDB CHECK 위반(4025)·잘못된 값(1292)은 PyMySQL에서 OperationalError로 올라오므로
+   예외 클래스가 아니라 오류 코드 + 연결 생존 확인으로 판정한다(불량 레코드 1건이 스풀 재적재를
+   영구히 막거나 DB 상태를 끊김/복구로 반복시키는 것을 방지).
 4. DB 복구 시 새 실시간 패킷보다 먼저 대기 중인 스풀 파일을 시간순으로 재적재해
-   패킷 유실 0건·중복 0건을 보장한다.
+   패킷 유실 0건·중복 0건을 보장한다. 파일에 불량 레코드가 섞이면 레코드 단위(SAVEPOINT)로
+   다시 적재해 불량 레코드만 격리한다.
+5. MQTT 콜백처럼 막히면 안 되는 호출자를 위해 app_setting 비동기 저장(submit_setting)을 제공한다.
 """
 
 from __future__ import annotations
@@ -33,14 +39,20 @@ from app.spool import SpoolStore
 
 logger = logging.getLogger("sensor_ingestor.db_writer")
 
-_DB_CONN_ERRORS = (
-    pymysql.err.OperationalError,
-    pymysql.err.InterfaceError,
-    pymysql.err.InternalError,
-    ConnectionError,
-    TimeoutError,
-    OSError,
-)
+# 서버는 응답하지만 "지금은 쓸 수 없는" 상태(데이터 자체의 문제가 아님) -> 격리하지 않고 스풀 재시도
+_TRANSIENT_SERVER_ERRNOS = frozenset({
+    1040,        # ER_CON_COUNT_ERROR (연결 수 초과)
+    1044, 1045,  # 접근 거부 (계정·비밀번호 변경 직후 등)
+    1049,        # ER_BAD_DB_ERROR
+    1053,        # ER_SERVER_SHUTDOWN
+    1142,        # 테이블 권한 없음
+    1146,        # 테이블 없음 (Flyway 마이그레이션 전)
+    1205,        # 잠금 대기 시간 초과
+    1213,        # 교착 상태
+    1290, 1836,  # 읽기 전용 모드
+    1927,        # 연결 강제 종료
+    4031,        # 비활성 연결 서버 종료
+})
 
 _INSERT_PACKET_SQL = """
 INSERT INTO packet (
@@ -86,7 +98,11 @@ WHERE mac = %s
 """
 
 
-def _connect_mariadb(settings: Settings, autocommit: bool = False) -> pymysql.connections.Connection:
+def _connect_mariadb(
+    settings: Settings,
+    autocommit: bool = False,
+    connect_timeout: int = 5,
+) -> pymysql.connections.Connection:
     conn = pymysql.connect(
         host=settings.db_host,
         port=settings.db_port,
@@ -96,7 +112,7 @@ def _connect_mariadb(settings: Settings, autocommit: bool = False) -> pymysql.co
         charset="utf8mb4",
         cursorclass=DictCursor,
         autocommit=autocommit,
-        connect_timeout=5,
+        connect_timeout=connect_timeout,
         read_timeout=15,
         write_timeout=15,
         init_command="SET time_zone='+09:00'",
@@ -204,6 +220,15 @@ class DbWriter:
         self._last_health_check = 0.0
         self._last_spool_attempt = 0.0
 
+        # 비동기 app_setting (키별 최신 값만 유지)
+        self._settings_lock = threading.Lock()
+        self._deferred_settings: dict[str, Any] = {}
+
+        # 표시 이름 캐시 (1초 폴링 state 응답이 DB 장애 중 연결 타임아웃에 묶이지 않도록)
+        self._names_lock = threading.Lock()
+        self._names_cache: dict[str, str] = {}
+        self._names_at = 0.0
+
         self._thread = threading.Thread(target=self._writer_loop, name="db-single-writer", daemon=True)
         self._thread.start()
 
@@ -225,17 +250,25 @@ class DbWriter:
         with self._status_lock:
             return self._db_ok
 
+    def writer_alive(self) -> bool:
+        return self._thread.is_alive()
+
     def stats(self) -> dict[str, Any]:
+        with self._settings_lock:
+            deferred = len(self._deferred_settings)
         with self._status_lock:
             return {
                 "db_ok": self._db_ok,
                 "strict_mode_ok": self._strict_mode_ok,
+                "writer_alive": self._thread.is_alive(),
                 "queue_size": self._queue.qsize(),
                 "spool_pending_files": self.spool.pending_count(),
                 "packets_saved": self._packets_saved,
                 "packets_duplicates": self._packets_duplicates,
                 "packets_spooled": self._packets_spooled,
+                "packets_quarantined": self.spool.quarantined_count(),
                 "spools_replayed": self._spools_replayed,
+                "deferred_settings": deferred,
                 "last_error": self._last_error,
             }
 
@@ -267,10 +300,23 @@ class DbWriter:
             self.spool.append("sensor_config", data)
 
     def save_setting(self, key: str, value: Any, timeout: float = 5.0) -> None:
-        """app_setting 저장을 단일 쓰기 큐로 직렬화한다."""
+        """app_setting 동기 저장(결과를 기다림). HTTP 요청 처리처럼 실패를 호출자에게 알려야 할 때 쓴다."""
         fut: Future[Any] = Future()
-        self._queue.put(("app_setting", {"key": str(key)[:64], "value": value}, fut))
+        self._queue.put(("app_setting", {"key": str(key)[:64], "value": value}, fut), timeout=timeout)
         fut.result(timeout=timeout)
+
+    def submit_setting(self, key: str, value: Any) -> None:
+        """app_setting 비동기 저장. 호출 스레드를 막지 않는다(MQTT 콜백 스레드 전용).
+
+        같은 키는 최신 값만 남겨 묶어 쓴다. DB 장애 중이면 메모리에 두었다가 복구 즉시 기록하고,
+        종료 때까지 기록하지 못하면 스풀에 남겨 다음 기동 후 재적재한다.
+        """
+        with self._settings_lock:
+            self._deferred_settings[str(key)[:64]] = value
+        try:
+            self._queue.put_nowait(("flush_settings", {}, None))
+        except queue.Full:
+            pass  # 쓰기 루프가 매 주기 확인해 비운다
 
     def submit_csv_batch(self, groups: list[list[dict[str, Any]]], timeout: float = 60.0) -> dict[str, Any]:
         """CSV 가져오기 묶음을 단일 쓰기 큐로 보내고 결과를 기다린다."""
@@ -294,9 +340,44 @@ class DbWriter:
             return False
 
     def shutdown(self, timeout: float = 10.0) -> None:
-        """SIGTERM 등 종료 시 큐를 드레인(DB 불가 시 스풀 기록)하고 안전하게 닫는다."""
+        """SIGTERM 등 종료 시 큐를 드레인(DB 불가 시 스풀 기록)하고 안전하게 닫는다.
+
+        쓰기 스레드가 기한 안에 끝내지 못하면 큐에 남은 패킷·설정과 미기록 비동기 설정을
+        스풀로 내려 다음 기동 시 재적재되게 한다.
+        """
         self._stop_event.set()
         self._thread.join(timeout=timeout)
+
+        leftover = 0
+        while True:
+            try:
+                op, data, fut = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                if op in ("packet", "sensor_config"):
+                    self.spool.append(op, data)
+                    leftover += 1
+                elif op == "csv_batch":
+                    for rows in data.get("groups") or []:
+                        for rec in rows:
+                            rec["source"] = "csv"
+                            self.spool.append("packet", rec)
+                            leftover += 1
+                if fut is not None and not fut.done():
+                    fut.set_exception(RuntimeError("sensor-ingestor 종료 중"))
+            finally:
+                self._queue.task_done()
+
+        with self._settings_lock:
+            pending = dict(self._deferred_settings)
+            self._deferred_settings.clear()
+        for key, value in pending.items():
+            self.spool.append("app_setting", {"key": key, "value": value})
+            leftover += 1
+
+        if leftover:
+            logger.warning("종료 시 미처리 작업 %d건을 스풀에 보존했습니다", leftover)
         with self._read_lock:
             self._close_read_conn()
 
@@ -316,7 +397,7 @@ class DbWriter:
                 return self._read_conn
             except Exception:
                 self._close_read_conn()
-        self._read_conn = _connect_mariadb(self.settings, autocommit=True)
+        self._read_conn = _connect_mariadb(self.settings, autocommit=True, connect_timeout=3)
         return self._read_conn
 
     def get_setting(self, key: str) -> Any:
@@ -334,20 +415,31 @@ class DbWriter:
                 self._close_read_conn()
                 raise
 
-    def display_names(self) -> dict[str, str]:
+    def display_names(self, ttl_s: float = 10.0) -> dict[str, str]:
+        """표시 이름 맵. TTL 캐시를 쓰고, DB 장애 중에는 DB에 접속하지 않고 마지막 캐시를 돌려준다."""
+        now = time.monotonic()
+        with self._names_lock:
+            fresh = self._names_at > 0 and (now - self._names_at) < ttl_s
+            if fresh or not self.is_db_ok():
+                return dict(self._names_cache)
+            self._names_at = now  # 실패해도 TTL 동안 재시도하지 않는다
         with self._read_lock:
             try:
                 conn = self._ensure_read_conn()
                 with conn.cursor() as cur:
                     cur.execute("SELECT mac, display_name FROM device WHERE TRIM(display_name) <> ''")
                     rows = cur.fetchall()
-                return {str(r["mac"]): str(r["display_name"]) for r in rows}
+                names = {str(r["mac"]): str(r["display_name"]) for r in rows}
             except Exception:
                 self._close_read_conn()
-                return {}
+                with self._names_lock:
+                    return dict(self._names_cache)
+        with self._names_lock:
+            self._names_cache = names
+            return dict(names)
 
     def ping_db(self) -> bool:
-        """외부 헬스체크(/health/ready)용 즉시 DB 확인."""
+        """즉시 DB 확인(읽기 연결)."""
         with self._read_lock:
             try:
                 conn = self._ensure_read_conn()
@@ -376,6 +468,46 @@ class DbWriter:
             self._emit_log("ERROR", "", f"MariaDB 연결 끊김 (스풀 모드로 전환): {error}")
         elif not prev and ok:
             self._emit_log("INFO", "", "MariaDB 연결 복구 완료")
+
+    def _ping_writer(self) -> bool:
+        if self._conn is None:
+            return False
+        try:
+            self._conn.ping(reconnect=False)
+            return True
+        except Exception:
+            return False
+
+    def _is_connection_error(self, exc: BaseException) -> bool:
+        """True=연결/일시 장애(스풀 후 재시도), False=데이터 오류(격리).
+
+        PyMySQL은 서버 오류 코드 중 매핑되지 않은 것(예: MariaDB CHECK 위반 4025, 잘못된 날짜 1292)을
+        OperationalError로 올린다. 그래서 예외 클래스가 아니라 오류 코드로 나누고,
+        애매한 서버 오류는 연결이 살아 있는지 확인해 판정한다.
+        """
+        if isinstance(exc, pymysql.err.InterfaceError):
+            return True
+        if isinstance(exc, pymysql.err.MySQLError):
+            code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
+            if code is None or code < 1000 or 2000 <= code < 3000:
+                return True  # 클라이언트/프로토콜 오류(CR_* 2000번대 포함)
+            if code in _TRANSIENT_SERVER_ERRNOS:
+                return True
+            return not self._ping_writer()
+        return isinstance(exc, (ConnectionError, TimeoutError, OSError))
+
+    def _settle_failure(self, exc: BaseException) -> bool:
+        """실패 후 연결 상태를 정리한다. 연결/일시 장애면 True(연결 닫음), 데이터 오류면 False(롤백만)."""
+        conn_err = self._is_connection_error(exc)
+        if not conn_err and self._conn is not None:
+            try:
+                self._conn.rollback()
+            except Exception:
+                conn_err = True
+        if conn_err:
+            self._close_writer_conn()
+            self._set_db_status(False, str(exc))
+        return conn_err
 
     def _ensure_writer_conn(self, force: bool = False) -> bool:
         now = time.monotonic()
@@ -417,16 +549,21 @@ class DbWriter:
             self._set_db_status(False, str(exc))
             return False
 
+    def _has_deferred_settings(self) -> bool:
+        with self._settings_lock:
+            return bool(self._deferred_settings)
+
     def _writer_loop(self) -> None:
         self._ensure_writer_conn(force=True)
         while not self._stop_event.is_set() or not self._queue.empty():
             now = time.monotonic()
-            # 1) DB 연결 시도 & 대기 스풀 파일 우선 재적재
-            if not self._ensure_writer_conn(force=False):
-                pass
-            elif (now - self._last_spool_attempt) >= self.settings.spool_replay_interval_s:
-                self._last_spool_attempt = now
-                self._replay_spools()
+            # 1) DB 연결 시도 & 대기 스풀 파일 우선 재적재 & 미기록 비동기 설정 반영
+            if self._ensure_writer_conn(force=False):
+                if (now - self._last_spool_attempt) >= self.settings.spool_replay_interval_s:
+                    self._last_spool_attempt = now
+                    self._replay_spools()
+                if self._conn is not None and self._has_deferred_settings():
+                    self._flush_deferred_settings()
 
             # 2) 큐에서 다음 작업 가져오기
             try:
@@ -438,8 +575,15 @@ class DbWriter:
                 if op == "sync":
                     if self._ensure_writer_conn(force=True):
                         self._replay_spools()
+                        if self._conn is not None:
+                            self._flush_deferred_settings()
                     if fut is not None and not fut.done():
                         fut.set_result(True)
+                    continue
+
+                if op == "flush_settings":
+                    if self._ensure_writer_conn(force=False):
+                        self._flush_deferred_settings()
                     continue
 
                 # 쓰기 직전에 스풀이 쌓여 있고 DB가 복구되었다면 스풀을 먼저 재적재해 시간순 유지
@@ -549,6 +693,17 @@ class DbWriter:
         )
         return True
 
+    def _upsert_setting_tx(self, cur: Any, key: str, value: Any) -> None:
+        value_json = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        cur.execute(
+            """
+            INSERT INTO app_setting (`key`, value)
+            VALUES (%s, %s)
+            ON DUPLICATE KEY UPDATE value = VALUES(value)
+            """,
+            (str(key)[:64], value_json),
+        )
+
     def _handle_packet(self, rec: dict[str, Any]) -> None:
         if not self._ensure_writer_conn(force=False):
             self.spool.append("packet", rec)
@@ -566,21 +721,15 @@ class DbWriter:
                     self._packets_saved += 1
                 else:
                     self._packets_duplicates += 1
-        except _DB_CONN_ERRORS as exc:
-            self._close_writer_conn()
-            self._set_db_status(False, str(exc))
-            self.spool.append("packet", rec)
-            with self._status_lock:
-                self._packets_spooled += 1
-        except pymysql.err.MySQLError as exc:
-            # STRICT_TRANS_TABLES 제약/데이터 오류: 조용히 버리지 않고 롤백 후 로그 + 스풀 보관
-            try:
-                self._conn.rollback()
-            except Exception:
-                self._close_writer_conn()
-                self._set_db_status(False, str(exc))
-            self._emit_log("ERROR", rec["mac"], f"패킷 DB 제약/데이터 오류(스풀 기록): {exc}")
-            self.spool.append("packet_error", {"error": str(exc), "record": rec})
+        except Exception as exc:
+            if self._settle_failure(exc):
+                self.spool.append("packet", rec)
+                with self._status_lock:
+                    self._packets_spooled += 1
+            else:
+                # STRICT 제약/데이터 오류: 조용히 버리지 않고 격리 보관 + 로그
+                self.spool.quarantine("packet", rec, str(exc))
+                self._emit_log("ERROR", rec["mac"], f"패킷 DB 데이터 오류(quarantine 격리 보관): {exc}")
 
     def _handle_sensor_config(self, data: dict[str, Any]) -> None:
         if not self._ensure_writer_conn(force=False):
@@ -591,48 +740,102 @@ class DbWriter:
             with self._conn.cursor() as cur:
                 self._upsert_sensor_config_tx(cur, data)
             self._conn.commit()
-        except _DB_CONN_ERRORS as exc:
-            self._close_writer_conn()
-            self._set_db_status(False, str(exc))
-            self.spool.append("sensor_config", data)
-        except pymysql.err.MySQLError as exc:
-            try:
-                self._conn.rollback()
-            except Exception:
-                self._close_writer_conn()
-            self._emit_log("ERROR", data["mac"], f"sensor_config 저장 오류: {exc}")
+        except Exception as exc:
+            if self._settle_failure(exc):
+                self.spool.append("sensor_config", data)
+            else:
+                self.spool.quarantine("sensor_config", data, str(exc))
+                self._emit_log("ERROR", data["mac"], f"sensor_config 저장 오류(quarantine 격리 보관): {exc}")
 
     def _handle_app_setting(self, data: dict[str, Any], fut: Future[Any] | None) -> None:
-        if not self._ensure_writer_conn(force=True):
+        if not self._ensure_writer_conn(force=False):
             err = RuntimeError("MariaDB 연결 불가로 app_setting 저장 실패")
             if fut is not None and not fut.done():
                 fut.set_exception(err)
             return
         assert self._conn is not None
         try:
-            value_json = json.dumps(data["value"], ensure_ascii=False, separators=(",", ":"))
             with self._conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO app_setting (`key`, value)
-                    VALUES (%s, %s)
-                    ON DUPLICATE KEY UPDATE value = VALUES(value)
-                    """,
-                    (data["key"], value_json),
-                )
+                self._upsert_setting_tx(cur, data["key"], data["value"])
             self._conn.commit()
             if fut is not None and not fut.done():
                 fut.set_result(True)
         except Exception as exc:
-            try:
-                self._conn.rollback()
-            except Exception:
-                pass
-            if isinstance(exc, _DB_CONN_ERRORS):
-                self._close_writer_conn()
-                self._set_db_status(False, str(exc))
+            self._settle_failure(exc)
             if fut is not None and not fut.done():
                 fut.set_exception(exc)
+
+    def _flush_deferred_settings(self) -> None:
+        with self._settings_lock:
+            pending = dict(self._deferred_settings)
+            self._deferred_settings.clear()
+        if not pending:
+            return
+        if self._conn is None:
+            self._restore_deferred(pending)
+            return
+        try:
+            with self._conn.cursor() as cur:
+                for key, value in pending.items():
+                    self._upsert_setting_tx(cur, key, value)
+            self._conn.commit()
+        except Exception as exc:
+            if self._settle_failure(exc):
+                self._restore_deferred(pending)
+            else:
+                for key, value in pending.items():
+                    self.spool.quarantine("app_setting", {"key": key, "value": value}, str(exc))
+                self._emit_log("ERROR", "", f"app_setting 비동기 저장 오류(quarantine 격리 보관): {exc}")
+
+    def _restore_deferred(self, pending: dict[str, Any]) -> None:
+        """기록 실패한 설정을 되돌려 놓는다. 그 사이 들어온 더 새 값이 있으면 그것을 유지한다."""
+        with self._settings_lock:
+            for key, value in pending.items():
+                self._deferred_settings.setdefault(key, value)
+
+    def _write_csv_groups(self, groups: list[list[dict[str, Any]]], careful: bool) -> dict[str, int]:
+        """CSV 묶음을 한 트랜잭션으로 쓴다. careful=True면 레코드마다 SAVEPOINT로 불량 레코드만 걸러낸다."""
+        assert self._conn is not None
+        counts = {"saved": 0, "duplicates": 0, "rejected": 0}
+        rejected: list[tuple[dict[str, Any], str]] = []
+        numbers: dict[tuple[str, str], int] = {}
+        with self._conn.cursor() as cur:
+            for rows in groups:
+                if not rows:
+                    continue
+                mac, sensor_type = rows[0]["mac"], rows[0]["sensor_type"]
+                if (mac, sensor_type) not in numbers:
+                    cur.execute(
+                        "SELECT set_no FROM packet "
+                        "WHERE mac = %s AND sensor_type = %s AND source = 'csv' "
+                        "ORDER BY id DESC LIMIT 1",
+                        (mac, sensor_type),
+                    )
+                    row = cur.fetchone()
+                    numbers[(mac, sensor_type)] = int(row["set_no"] or 0) if row is not None else 0
+                numbers[(mac, sensor_type)] += 1
+                number = numbers[(mac, sensor_type)]
+                set_key = f"CSV|{sensor_type}|{mac}|{number}"
+                for rec in rows:
+                    rec["source"] = "csv"
+                    if careful:
+                        cur.execute("SAVEPOINT sp_rec")
+                    try:
+                        inserted = self._insert_packet_tx(cur, rec, set_key=set_key, set_no=number)
+                    except Exception as exc:
+                        if not careful or self._is_connection_error(exc):
+                            raise
+                        cur.execute("ROLLBACK TO SAVEPOINT sp_rec")
+                        rejected.append((rec, str(exc)))
+                        continue
+                    if careful:
+                        cur.execute("RELEASE SAVEPOINT sp_rec")
+                    counts["saved" if inserted else "duplicates"] += 1
+        self._conn.commit()
+        for rec, err in rejected:
+            self.spool.quarantine("csv_packet", rec, err)
+        counts["rejected"] = len(rejected)
+        return counts
 
     def _handle_csv_batch(self, data: dict[str, Any], fut: Future[Any] | None) -> None:
         if not self._ensure_writer_conn(force=True):
@@ -640,109 +843,104 @@ class DbWriter:
             if fut is not None and not fut.done():
                 fut.set_exception(err)
             return
-        assert self._conn is not None
         groups: list[list[dict[str, Any]]] = data["groups"]
         began = time.perf_counter()
-        saved = 0
-        duplicates = 0
         try:
-            numbers: dict[tuple[str, str], int] = {}
-            with self._conn.cursor() as cur:
-                for rows in groups:
-                    if not rows:
-                        continue
-                    mac, sensor_type = rows[0]["mac"], rows[0]["sensor_type"]
-                    if (mac, sensor_type) not in numbers:
-                        cur.execute(
-                            "SELECT set_no FROM packet "
-                            "WHERE mac = %s AND sensor_type = %s AND source = 'csv' "
-                            "ORDER BY id DESC LIMIT 1",
-                            (mac, sensor_type),
-                        )
-                        row = cur.fetchone()
-                        numbers[(mac, sensor_type)] = int(row["set_no"] or 0) if row is not None else 0
-                    numbers[(mac, sensor_type)] += 1
-                    number = numbers[(mac, sensor_type)]
-                    set_key = f"CSV|{sensor_type}|{mac}|{number}"
-                    for rec in rows:
-                        rec["source"] = "csv"
-                        inserted = self._insert_packet_tx(cur, rec, set_key=set_key, set_no=number)
-                        if inserted:
-                            saved += 1
-                        else:
-                            duplicates += 1
-            self._conn.commit()
+            try:
+                counts = self._write_csv_groups(groups, careful=False)
+            except Exception as exc:
+                if self._settle_failure(exc):
+                    raise
+                # 데이터 오류: 묶음 전체 롤백 후 레코드 단위로 다시 써서 불량 레코드만 격리
+                counts = self._write_csv_groups(groups, careful=True)
             with self._status_lock:
-                self._packets_saved += saved
-                self._packets_duplicates += duplicates
+                self._packets_saved += counts["saved"]
+                self._packets_duplicates += counts["duplicates"]
             result = {
-                "saved": saved,
-                "duplicates": duplicates,
+                "saved": counts["saved"],
+                "duplicates": counts["duplicates"],
+                "rejected": counts["rejected"],
                 "lock_ms": (time.perf_counter() - began) * 1000.0,
             }
             if fut is not None and not fut.done():
                 fut.set_result(result)
         except Exception as exc:
-            try:
-                self._conn.rollback()
-            except Exception:
-                pass
-            if isinstance(exc, _DB_CONN_ERRORS):
-                self._close_writer_conn()
-                self._set_db_status(False, str(exc))
+            if self._conn is not None:
+                self._settle_failure(exc)
             if fut is not None and not fut.done():
                 fut.set_exception(exc)
+
+    def _apply_spool_op(self, cur: Any, op: str, payload: dict[str, Any]) -> str:
+        if op == "packet":
+            return "saved" if self._insert_packet_tx(cur, payload) else "duplicates"
+        if op == "sensor_config":
+            self._upsert_sensor_config_tx(cur, payload)
+        elif op == "app_setting":
+            self._upsert_setting_tx(cur, payload["key"], payload["value"])
+        return ""
+
+    def _replay_file(self, path: Any, careful: bool) -> dict[str, int]:
+        """스풀 파일 1개를 한 트랜잭션으로 재적재한다. careful=True면 레코드마다 SAVEPOINT로 불량 레코드만 격리."""
+        assert self._conn is not None
+        counts = {"saved": 0, "duplicates": 0, "quarantined": 0}
+        to_quarantine: list[tuple[str, dict[str, Any], str]] = []
+        with self._conn.cursor() as cur:
+            for _lineno, entry in self.spool.iter_records(path):
+                op = str(entry.get("op") or "")
+                payload = entry.get("data") or {}
+                if op == "packet_error":
+                    # 이전 버전이 스풀에 남긴 데이터 오류 레코드: 삭제되지 않도록 quarantine 으로 옮긴다
+                    record = payload.get("record") if isinstance(payload.get("record"), dict) else payload
+                    to_quarantine.append(("packet", record, str(payload.get("error") or "")))
+                    continue
+                if careful:
+                    cur.execute("SAVEPOINT sp_rec")
+                try:
+                    kind = self._apply_spool_op(cur, op, payload)
+                except Exception as exc:
+                    if not careful or self._is_connection_error(exc):
+                        raise
+                    cur.execute("ROLLBACK TO SAVEPOINT sp_rec")
+                    to_quarantine.append((op, payload, str(exc)))
+                    continue
+                if careful:
+                    cur.execute("RELEASE SAVEPOINT sp_rec")
+                if kind:
+                    counts[kind] += 1
+        self._conn.commit()
+        for op, payload, err in to_quarantine:
+            self.spool.quarantine(op, payload, err)
+        counts["quarantined"] = len(to_quarantine)
+        return counts
 
     def _replay_spools(self) -> None:
         """대기 중인 스풀 파일을 시간순으로 MariaDB에 재적재한다. 파일 전체 커밋 후 삭제."""
         if self._conn is None:
             return
         self.spool.rotate()
-        files = self.spool.list_pending_files()
-        if not files:
-            return
+        files = self.spool.list_pending_files(include_active=False)
         for path in files:
-            replayed_in_file = 0
-            dup_in_file = 0
             try:
-                with self._conn.cursor() as cur:
-                    for _lineno, entry in self.spool.iter_records(path):
-                        op = entry.get("op")
-                        payload = entry.get("data") or {}
-                        if op == "packet":
-                            inserted = self._insert_packet_tx(cur, payload)
-                            if inserted:
-                                replayed_in_file += 1
-                            else:
-                                dup_in_file += 1
-                        elif op == "sensor_config":
-                            self._upsert_sensor_config_tx(cur, payload)
-                        elif op == "packet_error":
-                            # 데이터 오류로 격리된 패킷은 일반 재적재 대상이 아님 (로그만 남김)
-                            continue
-                self._conn.commit()
-                self.spool.remove(path)
-                with self._status_lock:
-                    self._packets_saved += replayed_in_file
-                    self._packets_duplicates += dup_in_file
-                    self._spools_replayed += replayed_in_file
-                self._emit_log(
-                    "INFO",
-                    "",
-                    f"스풀 재적재 완료 {path.name}: 신규 {replayed_in_file}건, 중복무시 {dup_in_file}건",
-                )
-            except _DB_CONN_ERRORS as exc:
                 try:
-                    self._conn.rollback()
-                except Exception:
-                    pass
-                self._close_writer_conn()
-                self._set_db_status(False, str(exc))
+                    counts = self._replay_file(path, careful=False)
+                except Exception as exc:
+                    if self._settle_failure(exc):
+                        return
+                    self._emit_log("WARN", "", f"스풀 {path.name}에 불량 레코드가 있어 레코드 단위로 다시 적재합니다: {exc}")
+                    counts = self._replay_file(path, careful=True)
+            except Exception as exc:
+                if self._conn is not None:
+                    self._settle_failure(exc)
+                self._emit_log("ERROR", "", f"스풀 재적재 실패({path.name}), 다음 주기에 재시도: {exc}")
                 return
-            except pymysql.err.MySQLError as exc:
-                try:
-                    self._conn.rollback()
-                except Exception:
-                    self._close_writer_conn()
-                self._emit_log("ERROR", "", f"스풀 재적재 중 DB 오류({path.name}): {exc}")
-                return
+            self.spool.remove(path)
+            with self._status_lock:
+                self._packets_saved += counts["saved"]
+                self._packets_duplicates += counts["duplicates"]
+                self._spools_replayed += counts["saved"]
+            note = f", 격리 {counts['quarantined']}건" if counts["quarantined"] else ""
+            self._emit_log(
+                "WARN" if counts["quarantined"] else "INFO",
+                "",
+                f"스풀 재적재 완료 {path.name}: 신규 {counts['saved']}건, 중복무시 {counts['duplicates']}건{note}",
+            )

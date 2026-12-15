@@ -69,6 +69,10 @@ class Settings:
     puback_deadline_s: float
     auto_connect_enabled: bool
     db_queue_maxsize: int
+    # MQTT 영구 세션: 고정 client_id + clean_session=False 이면 ingestor 재기동 중 도착한 QoS1 메시지를
+    # 브로커가 보관했다가 재접속 시 전달한다(재기동 공백 유실 방지). replicas=1 단일 소유 전제.
+    mqtt_client_id: str = "sensor-ingestor"
+    mqtt_clean_session: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -86,4 +90,6 @@ class Settings:
             puback_deadline_s=float(os.getenv("PUBACK_DEADLINE_S", "15.0")),
             auto_connect_enabled=os.getenv("AUTO_CONNECT_ENABLED", "true").strip().lower() not in ("0", "false", "no"),
             db_queue_maxsize=int(os.getenv("DB_QUEUE_MAXSIZE", "10000")),
+            mqtt_client_id=os.getenv("MQTT_CLIENT_ID", "sensor-ingestor").strip() or "sensor-ingestor",
+            mqtt_clean_session=os.getenv("MQTT_CLEAN_SESSION", "false").strip().lower() in ("1", "true", "yes"),
         )

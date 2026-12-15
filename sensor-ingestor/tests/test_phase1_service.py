@@ -236,7 +236,7 @@ class TestDbWriterSpoolAndCsvRoundTrip(unittest.TestCase):
     def test_db_outage_spool_replay_zero_loss_zero_dup(self) -> None:
         fake_db = FakeMariaDBState()
 
-        def fake_connect(settings: Settings, autocommit: bool = False) -> FakeConnection:
+        def fake_connect(settings: Settings, autocommit: bool = False, **_kw: Any) -> FakeConnection:
             if fake_db.down:
                 raise pymysql.err.OperationalError(2003, "Simulated MariaDB down")
             return FakeConnection(fake_db)
@@ -292,7 +292,7 @@ class TestDbWriterSpoolAndCsvRoundTrip(unittest.TestCase):
     def test_csv_writer_and_reimport_zero_duplicates(self) -> None:
         fake_db = FakeMariaDBState()
 
-        def fake_connect(settings: Settings, autocommit: bool = False) -> FakeConnection:
+        def fake_connect(settings: Settings, autocommit: bool = False, **_kw: Any) -> FakeConnection:
             return FakeConnection(fake_db)
 
         with tempfile.TemporaryDirectory() as tmp:

@@ -23,6 +23,19 @@ from app.decode import classify_ultrasonic, classify_vibration, normalize_mac
 from app.dedup import build_dedup_key
 
 
+def _parse_tick(text: str) -> int | None:
+    """tick 문자열을 정수로 해석한다(10진수 우선, 0x 접두 16진수 허용)."""
+    value = text.strip()
+    if value.isdigit():
+        return int(value)
+    if value.lower().startswith("0x"):
+        try:
+            return int(value, 16)
+        except ValueError:
+            return None
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="실센서 재부팅 시 tick/seq 및 dedup_key 충돌 실측")
     parser.add_argument("--host", default="127.0.0.1")
@@ -34,7 +47,8 @@ def main() -> int:
 
     filter_mac = normalize_mac(args.mac)
     seen_keys: dict[str, str] = {}
-    last_tick_by_mac: dict[str, int] = {}
+    # ADXL은 X/Y/Z 축마다 프레임이 따로 오므로 (mac, 종류, 축) 단위로 직전 tick을 비교한다
+    last_tick_by_stream: dict[tuple[str, str, str], int] = {}
 
     client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id="tick-seq-observer")
 
@@ -78,12 +92,13 @@ def main() -> int:
         )
 
         reboot_note = ""
-        if tick.isdigit():
-            t_int = int(tick)
-            prev = last_tick_by_mac.get(mac)
+        t_int = _parse_tick(tick)
+        if t_int is not None:
+            stream = (mac, sensor_type, axis)
+            prev = last_tick_by_stream.get(stream)
             if prev is not None and t_int < prev:
                 reboot_note = f" [TICK RESET DETECTED: {prev} -> {t_int}]"
-            last_tick_by_mac[mac] = t_int
+            last_tick_by_stream[stream] = t_int
 
         collision_note = ""
         if key in seen_keys:

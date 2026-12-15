@@ -1,0 +1,129 @@
+"""커서(worker_cursor) + inserted_at 3초 안정구간 기반 속도 제한 순차 자동 추론 워커.
+
+아키텍처 1.2 · 4.1 · 보완사항 1.3:
+- id > cursor AND inserted_at < NOW(3) - 3초 조건으로 커밋 역전 누락을 원천 차단한다.
+- AI 재시작·다운타임 중 밀린 패킷도 건너뛰지 않고 전부 순차 추론하되,
+  AUTO_INFER_MAX_PER_SEC 속도 제한을 걸어 실시간·수동 API 요청을 보호한다.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Any
+
+from app.ai.ai_service import AiService
+from app.config import Settings
+from app.db import Database
+
+logger = logging.getLogger("sensor_compute_ai.auto_infer_worker")
+
+CURSOR_KEY = "auto_infer"
+
+
+class AutoInferWorker:
+    def __init__(self, settings: Settings, db: Database, ai_service: AiService) -> None:
+        self.settings = settings
+        self.db = db
+        self.ai = ai_service
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._last_infer_ts = 0.0
+        self.total_inferred = 0
+        self.total_skipped = 0
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="worker-auto-infer", daemon=True)
+        self._thread.start()
+        logger.info(
+            "AutoInferWorker started (poll=%.1fs, stable=%ds, rate_limit=%.1f/s)",
+            self.settings.auto_infer_poll_s,
+            self.settings.stable_window_s,
+            self.settings.auto_infer_rate_limit_hz,
+        )
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        self._thread = None
+
+    def _is_globally_enabled(self) -> bool:
+        setting = self.db.get_setting("auto_infer")
+        if isinstance(setting, dict):
+            return bool(setting.get("enabled", True))
+        return True
+
+    def _wait_rate_limit(self) -> None:
+        min_gap = 1.0 / max(0.1, self.settings.auto_infer_rate_limit_hz)
+        now = time.monotonic()
+        wait = (self._last_infer_ts + min_gap) - now
+        if wait > 0:
+            self._stop.wait(wait)
+        self._last_infer_ts = time.monotonic()
+
+    def run_once(self) -> dict[str, Any]:
+        """안정구간을 통과한 다음 배치(최대 batch_size건)를 순차 처리한다."""
+        cursor_id = self.db.get_cursor(CURSOR_KEY)
+        rows = self.db.fetch_stable_packets_after(
+            cursor_id=cursor_id,
+            stable_window_s=self.settings.stable_window_s,
+            limit=self.settings.auto_infer_batch_size,
+        )
+        if not rows:
+            return {"fetched": 0, "inferred": 0, "skipped": 0, "cursor": cursor_id}
+
+        enabled = self._is_globally_enabled()
+        inferred = 0
+        skipped = 0
+        last_processed_id = cursor_id
+
+        for row in rows:
+            if self._stop.is_set():
+                break
+            pid = int(row["id"])
+            if not enabled or str(row.get("sensor_type") or "").upper() != "ULTRASONIC":
+                last_processed_id = pid
+                skipped += 1
+                continue
+
+            self._wait_rate_limit()
+            if self._stop.is_set():
+                break
+            try:
+                res = self.ai.infer_auto_packet(row)
+                if res is not None:
+                    inferred += 1
+                else:
+                    skipped += 1
+                last_processed_id = pid
+            except ValueError as exc:
+                # 손상된 HEX 등 영구 디코드 불가 패킷은 경고만 남기고 커서를 진행해 영구 정체를 막는다
+                logger.warning("Skipping undecodable ultrasonic packet id=%s: %s", pid, exc)
+                skipped += 1
+                last_processed_id = pid
+            except Exception as exc:
+                # AI 워커/DB 일시 장애: 커서를 더 이상 넘기지 않고 다음 주기에 재시도 (이상 누락 방지)
+                logger.error("Auto-infer transient failure at packet id=%s (will retry): %s", pid, exc)
+                break
+
+        if last_processed_id > cursor_id:
+            self.db.set_cursor(CURSOR_KEY, last_processed_id)
+        self.total_inferred += inferred
+        self.total_skipped += skipped
+        return {"fetched": len(rows), "inferred": inferred, "skipped": skipped, "cursor": last_processed_id}
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                res = self.run_once()
+                # 밀린 배치가 가득 찼으면 대기 없이 다음 배치로 계속 따라잡기(속도 제한은 내부 적용)
+                if res["fetched"] >= self.settings.auto_infer_batch_size and res["cursor"] > 0:
+                    continue
+            except Exception as exc:
+                logger.warning("AutoInferWorker cycle error: %s", exc)
+            self._stop.wait(self.settings.auto_infer_poll_s)

@@ -8,7 +8,8 @@
      초음파 MODE 1 retain 2건 수신 후 자동 삭제, 중복 패킷 무시, CSV 재가져오기 중복 0건
   2. [장애 주입 1] MariaDB 중지 중 30건 수신 -> 스풀 적재 -> MariaDB 기동 -> 자동 재적재
      (유실 0건, 중복 0건, received_at 원본 시각 유지)
-  3. [장애 주입 2] sensor-ingestor SIGKILL 강제 종료 -> 재기동 -> MQTT 자동 재연결 및 정상 수신
+  3. [장애 주입 2] sensor-ingestor SIGKILL 강제 종료 -> 중지 공백 중 발행 -> 재기동 -> MQTT 영구 세션으로
+     공백 중 메시지까지 수신(유실 0건) + 재기동 후 정상 수신
   4. [장애 주입 3] Mosquitto 브로커 재시작 -> 자동 재구독 및 S/{MAC} retain 재동기화
 
 실행 전제:
@@ -281,15 +282,29 @@ def verify_ingestion_commands_and_dedup() -> None:
         print("  OK: 초음파 MODE 1 retain 2건 수신 후 자동 삭제 확인")
 
         # CSV 가져오기 재실행 시 중복 0건 확인
+        # CSV 볼륨에는 이전 검증 실행이 남긴 세션 폴더도 있다(그 패킷 행은 각 단계 시작 시 DELETE 되었으므로
+        # 첫 가져오기에서는 신규로 들어갈 수 있다). 그래서 두 번 가져와 두 번째가 신규 0건인지 본다.
         time.sleep(0.5)
-        code, imp_start = http_json("POST", "/internal/ingestor/import/csv", {})
-        assert code == 200 and imp_start.get("started") is True
-        imp_done = wait_until(
-            "CSV 가져오기 완료",
-            lambda: (lambda s: s if not s.get("running") else None)(http_json("GET", "/internal/ingestor/import/csv/status")[1]),
+
+        def run_csv_import() -> dict[str, Any]:
+            code, imp_start = http_json("POST", "/internal/ingestor/import/csv", {})
+            assert code == 200 and imp_start.get("started") is True
+            return wait_until(
+                "CSV 가져오기 완료",
+                lambda: (lambda s: s if not s.get("running") else None)(http_json("GET", "/internal/ingestor/import/csv/status")[1]),
+            )
+
+        before = int(db_query("SELECT COUNT(*) FROM packet WHERE mac LIKE 'TESTP1%' AND source = ''"))
+        first = run_csv_import()
+        second = run_csv_import()
+        after = int(db_query("SELECT COUNT(*) FROM packet WHERE mac LIKE 'TESTP1%' AND source = ''"))
+        assert after == before, f"CSV 가져오기가 실시간 패킷 행을 바꿨습니다: {before} -> {after}"
+        assert first["result"]["duplicates"] >= 5, f"이번 실행 실시간 패킷이 CSV 중복으로 걸러지지 않음: {first}"
+        assert second["result"]["saved"] == 0, f"CSV 재가져오기 중복 차단 오류: {second}"
+        print(
+            f"  OK: ingestor CSV 재가져오기 중복 차단 확인 (1차 saved={first['result']['saved']}"
+            f"·duplicates={first['result']['duplicates']}, 2차 saved=0·duplicates={second['result']['duplicates']})"
         )
-        assert imp_done["result"]["saved"] == 0 and imp_done["result"]["duplicates"] >= 5, f"CSV 중복 차단 오류: {imp_done}"
-        print(f"  OK: ingestor CSV 재가져오기 중복 차단 확인 (saved=0, duplicates={imp_done['result']['duplicates']})")
     finally:
         pub.loop_stop()
         pub.disconnect()
@@ -311,10 +326,14 @@ def verify_fault_mariadb_restart_spool() -> None:
                 "seq": f"{i:02X}", "tick": str(50000 + i), "sensorData": ultra_hex,
             })
 
-        # 스풀 파일이 디스크에 생성되고 /health/ready가 503을 반환하는지 확인
+        # 스풀 파일이 디스크에 생성되고, /health/ready는 200(ok=True, 스풀로 계속 저장 가능) + db_ok=False 인지 확인
+        # (DB 장애로 readiness가 실패하면 K8s가 ingestor를 Service에서 빼서 실시간 모니터가 끊긴다)
         ready_down = wait_until(
             "DB 장애 감지 및 스풀 적재",
-            lambda: (lambda pair: pair[1] if pair[0] == 503 and pair[1].get("spool_pending_files", 0) > 0 else None)(
+            lambda: (lambda pair: pair[1] if (
+                pair[0] == 200 and pair[1].get("ok") and pair[1].get("db_ok") is False
+                and pair[1].get("spool_pending_files", 0) > 0
+            ) else None)(
                 http_json("GET", "/health/ready", token=None)
             ),
             timeout_s=20.0,
@@ -346,10 +365,24 @@ def verify_fault_mariadb_restart_spool() -> None:
 
 
 def verify_fault_ingestor_kill() -> None:
-    step("3. [장애 주입 2] sensor-ingestor SIGKILL 강제 종료 -> 재기동 -> 자동 재연결 복구")
+    step("3. [장애 주입 2] sensor-ingestor SIGKILL -> 공백 중 발행 -> 재기동 -> 영구 세션 수신 + 자동 재연결")
     db_query("DELETE FROM packet WHERE mac = 'TESTP1KILL01'")
-    print("  -> sensor-ingestor SIGKILL 강제 종료 후 재기동...")
+    print("  -> sensor-ingestor SIGKILL 강제 종료...")
     docker_cmd("kill", "--signal=KILL", INGESTOR_CONTAINER)
+
+    # ingestor가 내려가 있는 동안 발행한 QoS1 메시지는 브로커가 영구 세션(고정 client_id)에 보관해야 한다
+    pub_gap = make_mqtt_pub()
+    ultra_gap = make_ultrasonic_hex(0.55)
+    try:
+        for i in range(10):
+            publish_qos1(pub_gap, "D/TESTP1KILL01", {
+                "dvicMacAddr": "TESTP1KILL01", "seq": f"{0x80 + i:02X}", "tick": str(65000 + i), "sensorData": ultra_gap,
+            })
+    finally:
+        pub_gap.loop_stop()
+        pub_gap.disconnect()
+
+    print("  -> sensor-ingestor 재기동...")
     docker_cmd("start", INGESTOR_CONTAINER)
 
     wait_until(
@@ -369,10 +402,12 @@ def verify_fault_ingestor_kill() -> None:
                 "dvicMacAddr": "TESTP1KILL01", "seq": f"{i:02X}", "tick": str(60000 + i), "sensorData": ultra_hex,
             })
         wait_until(
-            "ingestor 복구 후 10건 적재",
-            lambda: int(db_query("SELECT COUNT(*) FROM packet WHERE mac = 'TESTP1KILL01'")) == 10,
+            "ingestor 복구 후 공백 중 10건 + 재기동 후 10건 적재",
+            lambda: int(db_query("SELECT COUNT(*) FROM packet WHERE mac = 'TESTP1KILL01'")) == 20,
         )
-        print("  OK: SIGKILL 강제 종료 후 재기동 -> 자동 MQTT 재연결 및 10/10건 수신 정상")
+        row_info = db_query("SELECT COUNT(*), COUNT(DISTINCT tick) FROM packet WHERE mac = 'TESTP1KILL01'")
+        assert row_info == "20\t20", f"SIGKILL 복구 건수 불일치: {row_info}"
+        print("  OK: SIGKILL 후 재기동 -> 공백 중 발행 10/10건(영구 세션) + 재기동 후 10/10건 수신 (유실 0건, 중복 0건)")
     finally:
         pub.loop_stop()
         pub.disconnect()

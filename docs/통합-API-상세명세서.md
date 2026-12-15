@@ -189,10 +189,13 @@ Spring은 **모델 디렉터리 경로(`/data/models`)를 알지 못하며**, DB
 | 메서드 · 경로 | 타임아웃 | 요청 / 응답 계약 |
 | --- | :---: | --- |
 | `GET /health/live` | 3초 | `200 {ok: true}` |
-| `GET /health/ready` | 4초 | `{ok, mqtt_connected, mqtt_active, db_ok, spool_pending_files, csv_saved, csv_errors}` |
+| `GET /health/ready` | 4초 | `{ok, mqtt_connected, mqtt_active, db_ok, spool_pending_files, csv_saved, csv_errors, packets_quarantined, ...}` — **`ok`는 쓰기 스레드 생존 기준**(DB 순단 중에도 스풀 저장·모니터 제공이 가능하므로 `200` + `db_ok=false`). DB에 새로 접속하지 않고 쓰기 스레드 상태를 반환 |
 | `GET /internal/ingestor/state?device=MAC` | 5초 | 연결 상태, `devices`, `arrivals`, `configs`, `retain_state`, `collect_pending`, 구조화 로그 `logs: [{at, mac, level, text}]`, 최신 프레임(초음파는 `numpy` 계산 완료 M·dB 포함, 진동은 `latest_frame` HEX 포함) |
 | `POST /internal/ingestor/connect` | 12초 | `{host, port, topic, qos, csv_enabled}` → MQTT 연결 + `app_setting.mqtt` 저장 |
 | `POST /internal/ingestor/disconnect` | 5초 | MQTT 연결 해제 + CSV 세션 닫기 |
 | `POST /internal/ingestor/logs/clear` | 5초 | 메모리 로그 버퍼 초기화 |
 | `POST /internal/ingestor/command` | **18초 (고정)** | `{action, macs[], payload, retain}` — **최대 100대 전체 MAC에 `publish()`를 먼저 병렬 송신 후 단일 15초 마감 내 모든 PUBACK 동시 대기** → `[{mac, ok, error}]` 반환 |
+| `POST /internal/ingestor/command/preview` | 5초 | 1.5 `command/preview` 위임. `{sensorType, ...}` → `{payload, bytes, note}` (1024바이트 검증, 전송 안 함) |
 | `POST /internal/ingestor/reload-config` | 5초 | `app_setting.ultrasonic_db` 변경 시 `ingestor`의 dB 보정 캐시 즉시 갱신 |
+| `GET /internal/ingestor/import/csv/status` | 5초 | 1.8 CSV 가져오기 진행 상태 `{running, phase, done, total, result: {saved, duplicates, rejected, skipped, ...}, error}` |
+| `POST /internal/ingestor/import/csv` | 5초 | `/data/csv` 누적 CSV 가져오기 시작(단일 쓰기 큐 경유). 진행 중이면 `409` |

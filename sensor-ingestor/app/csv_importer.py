@@ -185,6 +185,7 @@ def import_folder(
         "rows": 0,
         "saved": 0,
         "duplicates": 0,
+        "rejected": 0,
         "skipped": 0,
         "skipped_examples": [],
         "by_type": {},
@@ -201,6 +202,7 @@ def import_folder(
         done = db_writer.submit_csv_batch(groups)
         result["saved"] += done["saved"]
         result["duplicates"] += done["duplicates"]
+        result["rejected"] += done.get("rejected", 0)
         result["max_lock_ms"] = max(result["max_lock_ms"], done["lock_ms"])
         result["chunks"] += 1
         time.sleep(0.005)

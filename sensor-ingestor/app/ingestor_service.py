@@ -53,11 +53,16 @@ COLLECT_PENDING_KEY = "ultra_collect_pending"
 LOG_SKIP_KEYS = ("sensorData", "dvicMacAddr")
 
 
-def _make_mqtt_client(client_id: str) -> mqtt.Client:
+def _make_mqtt_client(client_id: str, clean_session: bool = False) -> mqtt.Client:
+    """MQTT 3.1.1 클라이언트. clean_session=False + 고정 client_id면 브로커가 구독과 미전달 QoS1 메시지를 보관한다."""
     try:
-        return mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+        return mqtt.Client(
+            callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+            client_id=client_id,
+            clean_session=clean_session,
+        )
     except (TypeError, AttributeError):
-        return mqtt.Client(client_id=client_id)
+        return mqtt.Client(client_id=client_id, clean_session=clean_session)
 
 
 def _packet_fields_text(obj: dict[str, Any]) -> str:
@@ -201,7 +206,13 @@ class IngestorService:
 
         with self._conn_lock:
             self._disconnect_locked()
-            client = _make_mqtt_client(f"sensor-ingestor-{int(time.time())}-{uuid.uuid4().hex[:6]}")
+            # 고정 client_id + 영구 세션: ingestor 재기동·재배포 공백 동안 도착한 QoS1 메시지를 브로커가 보관
+            # (clean_session=True로 운영하면 매번 고유 id를 써서 이전 세션과 충돌하지 않게 한다)
+            if self.settings.mqtt_clean_session:
+                client_id = f"{self.settings.mqtt_client_id}-{int(time.time())}-{uuid.uuid4().hex[:6]}"
+            else:
+                client_id = self.settings.mqtt_client_id
+            client = _make_mqtt_client(client_id, clean_session=self.settings.mqtt_clean_session)
             client.on_message = self._on_message
             client.on_disconnect = self._on_disconnect
             client.on_connect = self._on_connect
@@ -600,11 +611,10 @@ class IngestorService:
 
     # ---------------- 초음파 MODE 1 retain 2건 자동 삭제 ----------------
     def _collect_save_locked(self) -> None:
+        # MQTT 콜백 스레드에서 호출되므로 DB 응답을 기다리지 않는다(비동기·최신 값 병합 저장).
+        # 동기 저장은 초음파 패킷마다 수신 스레드를 최대 수 초씩 묶고, DB 장애 중에는 수신 전체를 지연시킨다.
         snapshot = {k: dict(v) for k, v in self._collect.items()}
-        try:
-            self.db.save_setting(COLLECT_PENDING_KEY, snapshot, timeout=3.0)
-        except Exception as exc:
-            self.log(f"수집 retain 대기 목록 DB 저장 실패: {exc}", level="WARN")
+        self.db.submit_setting(COLLECT_PENDING_KEY, snapshot)
 
     def _collect_start(self, mac: str, payload: dict[str, Any], source: str, keep_existing: bool = False) -> None:
         mac = normalize_mac(mac)
@@ -969,12 +979,17 @@ class IngestorService:
         }
 
     def health_ready(self) -> dict[str, Any]:
+        """준비 상태. ok는 '내부 API를 받고 수신분을 잃지 않고 저장할 수 있는가'이다.
+
+        DB 순단 중에도 스풀로 저장하고 실시간 모니터(state)를 제공해야 하므로 DB 연결은 ok 조건이 아니다
+        (K8s readinessProbe가 DB 장애 때 ingestor를 Service에서 빼면 모니터가 끊긴다). DB 상태는 db_ok로 따로 알린다.
+        DB 접속을 새로 시도하지 않고 쓰기 스레드가 관리하는 상태를 그대로 쓴다(프로브 타임아웃 방지).
+        """
         db_stats = self.db.stats()
         db_ok = bool(db_stats["db_ok"])
-        if not db_ok:
-            db_ok = self.db.ping_db()
+        ok = bool(db_stats["writer_alive"])
         return {
-            "ok": db_ok,
+            "ok": ok,
             "mqtt_connected": self.connected,
             "mqtt_active": self.client is not None,
             "db_ok": db_ok,
@@ -986,6 +1001,8 @@ class IngestorService:
             "packets_duplicates": db_stats["packets_duplicates"],
             "packets_spooled": db_stats["packets_spooled"],
             "spools_replayed": db_stats["spools_replayed"],
+            "packets_quarantined": db_stats["packets_quarantined"],
+            "last_db_error": db_stats["last_error"],
         }
 
     def state(self, device: str = "") -> dict[str, Any]:

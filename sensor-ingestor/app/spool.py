@@ -20,6 +20,9 @@ class SpoolStore:
     - 파일 크기(또는 레코드 수) 한도에 도달하면 다음 파일로 회전한다.
     - 재적재 시 가장 오래된 파일부터 순서대로 읽으며, 파일 내 모든 행이 DB에 커밋된 뒤에만 삭제한다.
       현재 기록 중인 파일도 DB 복구 시 새 파일로 회전(freeze)한 뒤 안전하게 재적재한다.
+    - 회전 이후 다른 스레드가 새로 만든 활성 파일은 재적재 목록에서 제외한다
+      (읽은 뒤 삭제하기 전에 추가된 줄이 함께 지워지는 경합 방지).
+    - DB가 거부한 데이터 오류 레코드는 재적재 대상이 아닌 quarantine/ 하위에 따로 보존한다(삭제하지 않음).
     """
 
     def __init__(self, spool_dir: Path, max_records_per_file: int = 500) -> None:
@@ -30,6 +33,8 @@ class SpoolStore:
         self._seq = 0
         self._active_path: Path | None = None
         self._active_count = 0
+        self.quarantine_dir = self.spool_dir / "quarantine"
+        self._quarantined = 0
 
     def _new_file_path(self) -> Path:
         self._seq += 1
@@ -63,13 +68,24 @@ class SpoolStore:
             self._active_path = None
             self._active_count = 0
 
-    def list_pending_files(self) -> list[Path]:
-        """재적재 대기 중인 스풀 파일 목록을 시간순(파일명 오름차순)으로 반환한다."""
+    def list_pending_files(self, include_active: bool = True) -> list[Path]:
+        """재적재 대기 중인 스풀 파일 목록을 시간순(파일명 오름차순)으로 반환한다.
+
+        include_active=False 이면 현재 append 중인 활성 파일을 제외한다(재적재 경합 방지).
+        """
         with self._lock:
             if not self.spool_dir.exists():
                 return []
+            active = self._active_path
             return sorted(
-                (p for p in self.spool_dir.iterdir() if p.is_file() and p.name.endswith(".jsonl") and p.stat().st_size > 0),
+                (
+                    p
+                    for p in self.spool_dir.iterdir()
+                    if p.is_file()
+                    and p.name.endswith(".jsonl")
+                    and p.stat().st_size > 0
+                    and (include_active or p != active)
+                ),
                 key=lambda p: p.name,
             )
 
@@ -89,6 +105,30 @@ class SpoolStore:
                     continue
                 if isinstance(obj, dict) and "op" in obj and isinstance(obj.get("data"), dict):
                     yield lineno, obj
+
+    def quarantine(self, op: str, data: dict[str, Any], error: str) -> Path:
+        """DB가 데이터 오류로 거부한 레코드를 quarantine/*.jsonl 에 fsync 보존한다(재적재·삭제 대상 아님)."""
+        record = {
+            "op": op,
+            "error": str(error),
+            "quarantined_at": datetime.now(KST).isoformat(timespec="milliseconds"),
+            "data": data,
+        }
+        line = json.dumps(record, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
+        with self._lock:
+            self.quarantine_dir.mkdir(parents=True, exist_ok=True)
+            path = self.quarantine_dir / f"quarantine_{datetime.now(KST).strftime('%Y%m%d')}.jsonl"
+            with open(path, "a", encoding="utf-8") as fp:
+                fp.write(line)
+                fp.flush()
+                os.fsync(fp.fileno())
+            self._quarantined += 1
+            return path
+
+    def quarantined_count(self) -> int:
+        """이번 기동 이후 격리된 레코드 수."""
+        with self._lock:
+            return self._quarantined
 
     def remove(self, path: Path) -> None:
         """재적재 완료된 스풀 파일을 삭제한다."""
