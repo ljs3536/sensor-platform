@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+deploy/.env
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

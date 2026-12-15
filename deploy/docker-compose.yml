@@ -1,0 +1,119 @@
+# 통합 센서 플랫폼 Phase 1 스택:
+#   mariadb (MariaDB 11) + flyway (V1__init.sql) + mosquitto (테스트 브로커) + ingestor (sensor-ingestor)
+#
+# 실행:
+#   cd deploy
+#   docker compose up -d --build
+#
+# 운영 시 외부 브로커를 쓴다면 mosquitto를 제외하고 실행하거나 spring-api / monitor connect에서 외부 브로커 주소를 지정합니다.
+
+services:
+  mariadb:
+    image: mariadb:11
+    container_name: sensor-mariadb
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-sensor_root_pw_change_me}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-sensor_platform}
+      MARIADB_USER: ${MARIADB_USER:-sensor_app}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-sensor_app_pw_change_me}
+    ports:
+      - "127.0.0.1:${MARIADB_HOST_PORT:-13306}:3306"
+    volumes:
+      - mariadb_data:/var/lib/mysql
+      - ./mariadb/conf.d/custom.cnf:/etc/mysql/conf.d/custom.cnf:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+    networks:
+      - sensor-net
+
+  flyway:
+    image: flyway/flyway:10
+    container_name: sensor-flyway
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      FLYWAY_URL: jdbc:mariadb://mariadb:3306/${MARIADB_DATABASE:-sensor_platform}?useUnicode=true&characterEncoding=utf8mb4&timezone=+09:00
+      FLYWAY_USER: ${MARIADB_USER:-sensor_app}
+      FLYWAY_PASSWORD: ${MARIADB_PASSWORD:-sensor_app_pw_change_me}
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+      FLYWAY_CONNECT_RETRIES: 10
+    volumes:
+      - ../backend-spring/src/main/resources/db/migration:/flyway/sql:ro
+    command: ["migrate"]
+    restart: "no"
+    networks:
+      - sensor-net
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: sensor-mosquitto
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MOSQUITTO_HOST_PORT:-11883}:1883"
+    volumes:
+      - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+    networks:
+      - sensor-net
+
+  ingestor:
+    build:
+      context: ../sensor-ingestor
+      dockerfile: Dockerfile
+    image: sensor-ingestor:latest
+    container_name: sensor-ingestor
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      flyway:
+        condition: service_completed_successfully
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      DB_HOST: mariadb
+      DB_PORT: "3306"
+      DB_NAME: ${MARIADB_DATABASE:-sensor_platform}
+      DB_USER: ${MARIADB_USER:-sensor_app}
+      DB_PASSWORD: ${MARIADB_PASSWORD:-sensor_app_pw_change_me}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+      CSV_DIR: /data/csv
+      SPOOL_DIR: /data/spool
+      DEDUP_BUCKET_MODE: ${DEDUP_BUCKET_MODE:-day}
+      SPOOL_REPLAY_INTERVAL_S: ${SPOOL_REPLAY_INTERVAL_S:-2.0}
+      PUBACK_DEADLINE_S: ${PUBACK_DEADLINE_S:-15.0}
+    ports:
+      # Phase 1 검증용 로컬 바인딩 (운영 4-컨테이너 전환 시 ports 블록 제거해 내부망 전용으로 유지)
+      - "127.0.0.1:${INGESTOR_HOST_PORT:-18100}:8100"
+    volumes:
+      - ingestor_csv:/data/csv
+      - ingestor_spool:/data/spool
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health/live', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - sensor-net
+
+volumes:
+  mariadb_data:
+  mosquitto_data:
+  ingestor_csv:
+  ingestor_spool:
+
+networks:
+  sensor-net:
+    name: sensor-platform-net
+    driver: bridge

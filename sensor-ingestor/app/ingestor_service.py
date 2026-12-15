@@ -1,0 +1,1053 @@
+"""통합 MQTT 수신 서비스: 진동(PIEZO·ADXL) + 초음파(ULTRASONIC) 수신, 스풀/DB 저장, MODE 1 retain 자동 삭제, 병렬 명령."""
+
+from __future__ import annotations
+
+import json
+import logging
+import socket
+import threading
+import time
+import uuid
+from collections import deque
+from datetime import datetime
+from typing import Any
+
+import numpy as np
+import paho.mqtt.client as mqtt
+
+from app import ultrasonic_db
+from app.commands import (
+    COMMAND_QOS,
+    DEFAULT_SUBSCRIBE_QOS,
+    build_vibration_config,
+    checked_sensor_type,
+    command_text,
+    custom_profile,
+    is_collect_mode,
+    normalize_command_macs,
+    publish_parallel_puback,
+    subscribe_qos,
+    ultrasonic_config,
+)
+from app.config import Settings, format_dt_ms, now_kst
+from app.csv_writer import CsvWriter
+from app.db_writer import DbWriter
+from app.decode import (
+    ADXL_PROFILE_LABELS,
+    PIEZO_PROFILE_LABELS,
+    classify_ultrasonic,
+    classify_vibration,
+    decode_piezo_samples,
+    decode_ultrasonic_samples,
+    decode_vibration_samples,
+    inspect_vibration_protocol,
+    normalize_mac,
+    normalize_sample_rate,
+)
+from app.view_pack import envelope_index, take
+
+logger = logging.getLogger("sensor_ingestor.service")
+
+COLLECT_CONFIRM_PACKETS = 2
+COLLECT_PENDING_KEY = "ultra_collect_pending"
+LOG_SKIP_KEYS = ("sensorData", "dvicMacAddr")
+
+
+def _make_mqtt_client(client_id: str) -> mqtt.Client:
+    try:
+        return mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+    except (TypeError, AttributeError):
+        return mqtt.Client(client_id=client_id)
+
+
+def _packet_fields_text(obj: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for key, value in obj.items():
+        if key in LOG_SKIP_KEYS:
+            continue
+        text = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
+        if len(text) > 40:
+            text = text[:40] + "…"
+        parts.append(f"{key}={text}")
+    return " ".join(parts)
+
+
+class IngestorService:
+    """진동·초음파 통합 MQTT 수신·제어 서비스."""
+
+    def __init__(self, settings: Settings, db_writer: DbWriter, csv_writer: CsvWriter) -> None:
+        self.settings = settings
+        self.db = db_writer
+        self.csv = csv_writer
+
+        self.lock = threading.Lock()
+        self._conn_lock = threading.Lock()
+        self._log_lock = threading.Lock()
+        self._collect_lock = threading.Lock()
+        self._db_cfg_lock = threading.Lock()
+
+        self.client: mqtt.Client | None = None
+        self.logs: deque[dict[str, str]] = deque(maxlen=300)
+        self.messages = 0
+
+        # 최신 프레임 메모리 캐시 (DB 순단 중에도 실시간 모니터 동작)
+        # 초음파: mac -> {"x": np.ndarray, "y": np.ndarray, "received_at": str}
+        self.ultra_records: dict[str, dict[str, Any]] = {}
+        # 진동: mac -> {axis -> {"sensor_type", "axis", "fs", "sample_rate_code", "sample_count", "sensor_data_hex", "new_protocol", "received_at"}}
+        self.vibe_records: dict[str, dict[str, dict[str, Any]]] = {}
+        self.latest_kind_by_mac: dict[str, str] = {}
+
+        self.devices: list[str] = []
+        self.device_stats: dict[str, dict[str, Any]] = {}
+        self.latest_device = ""
+
+        self.configs: dict[str, dict[str, Any]] = {}
+        self.config_times: dict[str, str] = {}
+        self.retain_state: dict[str, dict[str, str]] = {}
+        self.connected_at = ""
+
+        self.connected = False
+        self.mode = ""
+        self.origin = ""
+        self.host = "127.0.0.1"
+        self.port = 1883
+        self.topic = "V/#,D/#"
+        self.qos = DEFAULT_SUBSCRIBE_QOS
+        self._topics: list[str] = []
+
+        self._clearing: set[str] = set()
+        self._collect: dict[str, dict[str, Any]] = {}
+        self._ultra_db_cfg: dict[str, Any] = ultrasonic_db.default_config()
+
+    # ---------------- 초기화 / 종료 ----------------
+    def startup(self) -> None:
+        """기동 시 DB 설정(ultrasonic_db, ultra_collect_pending, mqtt auto_connect)을 로드한다."""
+        self.reload_ultrasonic_db_config()
+        try:
+            saved = self.db.get_setting(COLLECT_PENDING_KEY) or {}
+            if isinstance(saved, dict):
+                with self._collect_lock:
+                    self._collect = {normalize_mac(k): dict(v) for k, v in saved.items() if isinstance(v, dict)}
+        except Exception as exc:
+            self.log(f"수집 retain 대기 목록 초기 로드 건너뜀: {exc}", level="WARN")
+
+        if self.settings.auto_connect_enabled:
+            try:
+                self.auto_connect()
+            except Exception as exc:
+                self.log(f"MQTT 자동 연결 초기화 실패: {exc}", level="WARN")
+
+    def shutdown(self) -> None:
+        """SIGTERM 등 종료 시 MQTT 해제 -> CSV 플러시 -> DB 큐 드레인/스풀."""
+        self.log("sensor-ingestor 정상 종료 시작", level="INFO")
+        self.disconnect()
+        self.csv.shutdown(timeout=5.0)
+        self.db.shutdown(timeout=10.0)
+
+    def reload_ultrasonic_db_config(self) -> dict[str, Any]:
+        """app_setting.ultrasonic_db 변경 시 dB 보정 캐시를 즉시 갱신한다."""
+        try:
+            saved = self.db.get_setting(ultrasonic_db.SETTING_KEY)
+            cfg = ultrasonic_db.clean_config(saved) if isinstance(saved, dict) and saved else ultrasonic_db.default_config()
+        except Exception:
+            cfg = ultrasonic_db.default_config()
+        with self._db_cfg_lock:
+            self._ultra_db_cfg = cfg
+        return dict(cfg)
+
+    def _get_ultra_db_cfg(self) -> dict[str, Any]:
+        with self._db_cfg_lock:
+            return dict(self._ultra_db_cfg)
+
+    # ---------------- 구조화 로그 (API 1.5 / 2.2: {at, mac, level, text}) ----------------
+    def log(self, text: str, mac: str = "", level: str = "INFO") -> None:
+        entry = {
+            "at": now_kst().strftime("%H:%M:%S"),
+            "mac": normalize_mac(mac) if mac else "",
+            "level": str(level or "INFO").upper(),
+            "text": str(text),
+        }
+        with self._log_lock:
+            self.logs.append(entry)
+
+    def clear_logs(self) -> None:
+        with self._log_lock:
+            self.logs.clear()
+        self.log("로그를 지웠습니다", level="INFO")
+
+    # ---------------- MQTT 연결 관리 ----------------
+    def _set_retain_locked(self, mac: str, state: str, how: str) -> None:
+        self.retain_state[mac] = {
+            "state": state,
+            "at": now_kst().strftime("%m-%d %H:%M:%S"),
+            "how": how,
+        }
+
+    def connect_mqtt(
+        self,
+        host: str,
+        port: int,
+        topic: str,
+        *,
+        csv_enabled: bool = True,
+        background: bool = False,
+        origin: str = "manual",
+        qos: int = DEFAULT_SUBSCRIBE_QOS,
+    ) -> None:
+        qos_val = subscribe_qos(qos)
+        port_int = int(port)
+        if not (1 <= port_int <= 65535):
+            raise ValueError("포트는 1~65535 사이여야 합니다")
+
+        with self._conn_lock:
+            self._disconnect_locked()
+            client = _make_mqtt_client(f"sensor-ingestor-{int(time.time())}-{uuid.uuid4().hex[:6]}")
+            client.on_message = self._on_message
+            client.on_disconnect = self._on_disconnect
+            client.on_connect = self._on_connect
+            # 지수 백오프 1~30초 자동 재연결
+            client.reconnect_delay_set(min_delay=1, max_delay=30)
+
+            topics = [item.strip() for item in str(topic or "V/#,D/#").replace(";", ",").split(",") if item.strip()]
+            if not topics:
+                topics = ["V/#", "D/#"]
+            if "S/#" not in topics:
+                topics.append("S/#")
+            self._topics = topics
+
+            with self.lock:
+                self.configs = {}
+                self.config_times = {}
+                self.retain_state = {}
+                self.connected_at = ""
+
+            self.client = client
+            self.origin = origin
+            self.host = str(host).strip()
+            self.port = port_int
+            self.topic = str(topic or "V/#,D/#").strip()
+            self.qos = qos_val
+
+            if background:
+                client.connect_async(self.host, port_int, keepalive=30)
+            else:
+                try:
+                    with socket.create_connection((self.host, port_int), timeout=8):
+                        pass
+                    client.connect(self.host, port_int, keepalive=30)
+                except Exception:
+                    self.client = None
+                    self.origin = ""
+                    raise
+
+            client.loop_start()
+            self.csv.enabled = bool(csv_enabled)
+            folder = self.csv.start_session() if csv_enabled else None
+            self.connected = not background
+            self.mode = "MQTT"
+
+        self.log(
+            f"MQTT {'자동 ' if origin == 'auto' else ''}연결 {'시도 ' if background else ''}"
+            f"{self.host}:{port_int} 구독={', '.join(self._topics)} QoS={qos_val}"
+        )
+        if folder:
+            self.log(f"CSV 저장 시작 {folder}")
+
+    def _on_connect(self, client: mqtt.Client, _userdata: Any, _flags: Any, reason_code: Any, *_rest: Any) -> None:
+        if client is not self.client:
+            return
+        failure = getattr(reason_code, "is_failure", None)
+        if failure is None:
+            try:
+                failure = int(reason_code) != 0
+            except Exception:
+                failure = False
+        if failure:
+            self.log(f"MQTT 연결 거절 {reason_code}", level="ERROR")
+            return
+        # 브로커 재시작/재접속 시 retain 상태를 깨끗하게 초기화한 뒤 재구독해 retain 재동기화
+        with self.lock:
+            self.configs = {}
+            self.config_times = {}
+            self.retain_state = {}
+            self.connected_at = now_kst().isoformat(timespec="seconds")
+        client.subscribe([(item, self.qos) for item in self._topics])
+        self.connected = True
+        self.mode = "MQTT"
+        self.log(f"MQTT 구독 {', '.join(self._topics)} QoS={self.qos}")
+
+    def _on_disconnect(self, client: mqtt.Client, _userdata: Any, *args: Any) -> None:
+        if client is not self.client:
+            return
+        reason = args[1] if len(args) > 1 else (args[0] if args else "")
+        self.connected = False
+        self.log(f"MQTT 연결 끊김 {reason} (1~30초 백오프로 자동 재연결 시도)", level="WARN")
+
+    def _disconnect_locked(self) -> None:
+        client = self.client
+        self.client = None
+        if client is not None:
+            try:
+                client.disconnect()
+            except Exception:
+                pass
+            try:
+                client.loop_stop()
+            except Exception:
+                pass
+        self.csv.close_session()
+        self.connected = False
+        self.mode = ""
+        self.origin = ""
+
+    def disconnect(self) -> None:
+        with self._conn_lock:
+            self._disconnect_locked()
+
+    def remember_connection(
+        self,
+        host: str,
+        port: int,
+        topic: str,
+        on: bool,
+        csv: bool | None = None,
+        qos: int | None = None,
+    ) -> str:
+        try:
+            existing = self.db.get_setting("mqtt")
+            cfg = dict(existing) if isinstance(existing, dict) else {}
+        except Exception:
+            cfg = {}
+        if on:
+            cfg.update(host=str(host), port=int(port), topic=str(topic))
+        if csv is not None:
+            cfg["csv"] = bool(csv)
+        if qos is not None:
+            cfg["qos"] = subscribe_qos(qos)
+        cfg["auto"] = bool(on)
+        try:
+            self.db.save_setting("mqtt", cfg)
+            return ""
+        except Exception as exc:
+            warning = f"MQTT 연결 설정을 DB에 저장하지 못했습니다: {exc}"
+            self.log(warning, level="WARN")
+            return warning
+
+    def auto_connect(self) -> bool:
+        try:
+            cfg = self.db.get_setting("mqtt") or {}
+        except Exception:
+            return False
+        if not isinstance(cfg, dict) or not cfg.get("auto"):
+            return False
+        self.connect_mqtt(
+            str(cfg.get("host") or "127.0.0.1"),
+            int(cfg.get("port") or 1883),
+            str(cfg.get("topic") or "V/#,D/#"),
+            csv_enabled=bool(cfg.get("csv", True)),
+            background=True,
+            origin="auto",
+            qos=subscribe_qos(cfg.get("qos")),
+        )
+        return True
+
+    # ---------------- MQTT 메시지 수신 처리 ----------------
+    def _on_message(self, client: mqtt.Client, _userdata: Any, msg: mqtt.MQTTMessage) -> None:
+        if client is not self.client:
+            return
+        with self.lock:
+            self.messages += 1
+
+        topic = str(msg.topic)
+        # S/{MAC} 빈 메시지 = retain 삭제 확인
+        if not msg.payload and topic.startswith("S/"):
+            mac = normalize_mac(topic.split("/", 1)[1])
+            with self.lock:
+                self.configs.pop(mac, None)
+                self.config_times.pop(mac, None)
+                if self.retain_state.get(mac, {}).get("state") != "deleted":
+                    self._set_retain_locked(mac, "deleted", "빈 메시지 수신(외부 삭제)")
+            self._collect_cancel(mac, "retain 삭제 확인")
+            self.log(f"설정 retain 삭제 수신 {topic}", mac=mac)
+            return
+
+        try:
+            obj = json.loads(msg.payload.decode("utf-8"))
+        except Exception:
+            self.log(f"{topic} JSON 아님 ({len(msg.payload)} bytes)", level="WARN")
+            return
+
+        if isinstance(obj, dict):
+            try:
+                self._handle_json_message(topic, obj)
+            except Exception as exc:
+                self.log(f"수신 프레임 처리 오류 {topic}: {exc} (프레임 제외, 수신 계속)", level="ERROR")
+
+    def _handle_json_message(self, topic: str, obj: dict[str, Any]) -> None:
+        now = now_kst()
+        received_at = format_dt_ms(now)
+        short_time = now.strftime("%m-%d %H:%M:%S")
+
+        # 1) S/{MAC} 설정 토픽 처리
+        if topic.startswith("S/"):
+            mac = normalize_mac(topic.split("/", 1)[1])
+            if not mac or str(obj.get("CONFIG", "")).strip() == "?":
+                return
+            with self.lock:
+                self.configs[mac] = obj
+                self.config_times[mac] = short_time
+                self._set_retain_locked(mac, "present", "S/# 수신")
+                if mac not in self.devices:
+                    self.devices.append(mac)
+            self.log(f"설정 수신 S/{mac}", mac=mac)
+            if "MODE" in obj or "SENSORTYPE" in obj:
+                self.db.submit_sensor_config(mac, obj, "retain 수신", only_if_changed=True)
+            if is_collect_mode(obj):
+                self._collect_start(mac, obj, "retain 수신", keep_existing=True)
+            else:
+                self._collect_cancel(mac, "수집이 아닌 설정으로 변경")
+            return
+
+        # 2) 측정 데이터 분류 (초음파 먼저 확인, 진동은 samplerate+numofsample 필수)
+        raw_device = obj.get("dvicMacAddr") or obj.get("deviceId") or ""
+        device_mac = normalize_mac(raw_device)
+        if not device_mac and "/" in topic:
+            device_mac = normalize_mac(topic.split("/", 1)[1])
+
+        if classify_ultrasonic(obj, topic):
+            classified: tuple[str, int | None] | None = ("ULTRASONIC", None)
+        else:
+            classified = classify_vibration(obj)
+
+        if classified is None:
+            self.log(f"{topic} 측정 데이터 아님", mac=device_mac, level="WARN")
+            return
+
+        kind, _frame = classified
+        sensor_hex = "".join(str(obj.get("sensorData") or "").split())
+        device_id = device_mac or normalize_mac(topic)
+
+        if device_id:
+            with self.lock:
+                if device_id not in self.devices:
+                    self.devices.append(device_id)
+
+        # 3) 진동 신규 프로토콜 점검 (오류 시 그래프·DB 제외, HEX CSV만 저장)
+        if kind != "ULTRASONIC":
+            axis = kind.split("-")[-1] if kind.startswith("ADXL-") else kind
+            new_protocol, protocol_warnings = inspect_vibration_protocol(obj)
+            if protocol_warnings:
+                self.log(
+                    f"[프로토콜 점검] {device_id} / {kind} / {'; '.join(protocol_warnings)} (그래프·DB 제외, HEX CSV만 저장)",
+                    mac=device_id,
+                    level="WARN",
+                )
+                with self.lock:
+                    stat = self.device_stats.setdefault(device_id, {"count": 0, "last": ""})
+                    stat["count"] += 1
+                    stat["last"] = short_time
+                self._submit_outputs(
+                    obj=obj,
+                    device=device_id,
+                    kind=kind,
+                    axis=axis,
+                    sensor_hex=sensor_hex,
+                    decoded=np.asarray([], dtype=np.float64),
+                    meta=None,
+                    received_at=received_at,
+                    valid=False,
+                )
+                return
+
+            sensor_key = "ADXL" if kind.startswith("ADXL") else "PIEZO"
+            default_fs = 3200.0 if sensor_key == "ADXL" else 25600.0
+            fs = float(normalize_sample_rate(sensor_key, obj.get("samplerate"), default_fs))
+            try:
+                if kind == "PIEZO":
+                    samples = decode_piezo_samples(sensor_hex, obj.get("numofsample"), new_protocol=new_protocol)
+                else:
+                    samples = decode_vibration_samples(sensor_hex, obj.get("numofsample"))
+            except Exception as exc:
+                self.log(
+                    f"{kind} 디코드 오류 {device_id}/{axis} seq={obj.get('seq', '')}: {exc}",
+                    mac=device_id,
+                    level="ERROR",
+                )
+                return
+
+            frame_record = {
+                "sensorType": sensor_key,
+                "axis": axis,
+                "sampleRateCode": obj.get("samplerate"),
+                "fs": fs,
+                "sampleCount": int(len(samples)),
+                "sensorDataHex": sensor_hex,
+                "newProtocol": bool(new_protocol),
+                "acqStatus": str(obj.get("acqStatus") or ""),
+                "received_at": received_at,
+            }
+            with self.lock:
+                self.vibe_records.setdefault(device_id, {})[axis] = frame_record
+                self.latest_kind_by_mac[device_id] = "vibration"
+                stat = self.device_stats.setdefault(device_id, {"count": 0, "last": ""})
+                stat["count"] += 1
+                stat["last"] = short_time
+                self.latest_device = device_id
+
+            self._submit_outputs(
+                obj=obj,
+                device=device_id,
+                kind=kind,
+                axis=axis,
+                sensor_hex=sensor_hex,
+                decoded=samples,
+                meta=None,
+                received_at=received_at,
+                valid=True,
+            )
+            temps = "".join(
+                f" {name}={obj.get(name)}" for name in ("piezotempr", "mcutempr") if obj.get(name) not in (None, "")
+            )
+            self.log(f"{device_id} {kind} N={len(samples)} fs={fs:g}{temps}", mac=device_id)
+            return
+
+        # 4) 초음파 H 프레임 디코드 + 최신 스펙트럼 캐시 + CSV/DB 저장 + MODE 1 retain 카운트
+        try:
+            samples, freq, meta = decode_ultrasonic_samples(sensor_hex)
+        except Exception as exc:
+            self.log(
+                f"초음파 디코드 오류 {device_id} seq={obj.get('seq', '')}: {exc}",
+                mac=device_id,
+                level="ERROR",
+            )
+            return
+
+        with self.lock:
+            self.ultra_records[device_id] = {
+                "x": np.asarray(freq, dtype=np.float64),
+                "y": np.asarray(samples, dtype=np.float64),
+                "received_at": received_at,
+            }
+            self.latest_kind_by_mac[device_id] = "ultrasonic"
+            stat = self.device_stats.setdefault(device_id, {"count": 0, "last": ""})
+            stat["count"] += 1
+            stat["last"] = short_time
+            self.latest_device = device_id
+
+        self._submit_outputs(
+            obj=obj,
+            device=device_id,
+            kind="ULTRASONIC",
+            axis="H",
+            sensor_hex=sensor_hex,
+            decoded=samples,
+            meta=meta,
+            received_at=received_at,
+            valid=True,
+        )
+
+        peak = int(np.argmax(samples))
+        fields = _packet_fields_text(obj)
+        self.log(
+            f"{device_id} ULTRASONIC N={len(samples)} 최대 M {float(samples[peak]):.4g} @ {float(freq[peak]):.1f} kHz"
+            + (f" | {fields}" if fields else ""),
+            mac=device_id,
+        )
+        self._collect_packet(device_id)
+
+    def _submit_outputs(
+        self,
+        *,
+        obj: dict[str, Any],
+        device: str,
+        kind: str,
+        axis: str,
+        sensor_hex: str,
+        decoded: np.ndarray,
+        meta: dict[str, Any] | None,
+        received_at: str,
+        valid: bool,
+    ) -> None:
+        item = {
+            "device": device,
+            "kind": kind,
+            "axis": axis,
+            "seq": "" if obj.get("seq") is None else str(obj.get("seq")),
+            "tick": "" if obj.get("tick") is None else str(obj.get("tick")),
+            "battery": "" if obj.get("batteryRmin") is None else str(obj.get("batteryRmin")),
+            "gw": normalize_mac(obj.get("gwMacAddr")),
+            "sample_rate": obj.get("samplerate", ""),
+            "num_samples": obj.get("numofsample", "") if kind != "ULTRASONIC" else 320,
+            "payload_bytes": len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")),
+            "acq_status": "" if obj.get("acqStatus") is None else str(obj.get("acqStatus")),
+            "ap_ssid": "" if obj.get("apSsid") is None else str(obj.get("apSsid")),
+            "ap_rssi": "" if obj.get("apRssi") is None else str(obj.get("apRssi")),
+            "piezo_temp": "" if obj.get("piezotempr") is None else str(obj.get("piezotempr")),
+            "mcu_temp": "" if obj.get("mcutempr") is None else str(obj.get("mcutempr")),
+            "rev": "" if obj.get("Rev") is None else str(obj.get("Rev")),
+            "protocol_valid": bool(valid),
+            "sensor_data": sensor_hex,
+            "decoded": np.asarray(decoded),
+            "meta": meta,
+            "received_at": received_at,
+            "source": "",
+        }
+        self.csv.submit(item)
+        if valid:
+            # DB 큐에는 대용량 decoded numpy 배열을 넣지 않고 원본 HEX와 메타만 넘긴다.
+            db_item = {k: v for k, v in item.items() if k != "decoded"}
+            self.db.submit_packet(db_item)
+
+    # ---------------- 초음파 MODE 1 retain 2건 자동 삭제 ----------------
+    def _collect_save_locked(self) -> None:
+        snapshot = {k: dict(v) for k, v in self._collect.items()}
+        try:
+            self.db.save_setting(COLLECT_PENDING_KEY, snapshot, timeout=3.0)
+        except Exception as exc:
+            self.log(f"수집 retain 대기 목록 DB 저장 실패: {exc}", level="WARN")
+
+    def _collect_start(self, mac: str, payload: dict[str, Any], source: str, keep_existing: bool = False) -> None:
+        mac = normalize_mac(mac)
+        with self._collect_lock:
+            if keep_existing and mac in self._collect:
+                return
+            self._collect[mac] = {
+                "since": now_kst().isoformat(timespec="seconds"),
+                "packets": 0,
+                "source": str(source),
+                "payload": dict(payload),
+            }
+            self._collect_save_locked()
+        self.log(
+            f"S/{mac} 수집 retain: 센서 데이터 {COLLECT_CONFIRM_PACKETS}건 수신 시 자동 삭제({source})",
+            mac=mac,
+        )
+
+    def _collect_cancel(self, mac: str, reason: str) -> None:
+        mac = normalize_mac(mac)
+        with self._collect_lock:
+            if self._collect.pop(mac, None) is None:
+                return
+            self._collect_save_locked()
+        self.log(f"S/{mac} 수집 retain 삭제 대기 해제: {reason}", mac=mac)
+
+    def _collect_packet(self, mac: str) -> None:
+        mac = normalize_mac(mac)
+        with self._collect_lock:
+            item = self._collect.get(mac)
+            if item is None or mac in self._clearing:
+                return
+            item["packets"] = int(item.get("packets", 0)) + 1
+            self._collect_save_locked()
+            if item["packets"] < COLLECT_CONFIRM_PACKETS:
+                return
+            since = str(item.get("since", ""))
+            self._clearing.add(mac)
+        threading.Thread(
+            target=self._collect_clear_async,
+            args=(mac, since),
+            name=f"collect-clear-{mac}",
+            daemon=True,
+        ).start()
+
+    def _collect_clear_async(self, mac: str, since: str) -> None:
+        try:
+            self.clear_retain_many(
+                [mac],
+                label=f"수집 retain 자동 삭제(센서 데이터 {COLLECT_CONFIRM_PACKETS}건 확인)",
+                expected_since={mac: since},
+            )
+        except Exception as exc:
+            self.log(f"S/{mac} 수집 retain 자동 삭제 실패: {exc}", mac=mac, level="WARN")
+        finally:
+            with self._collect_lock:
+                self._clearing.discard(mac)
+
+    def collect_pending(self) -> dict[str, dict[str, Any]]:
+        with self._collect_lock:
+            return {
+                mac: {
+                    "since": item.get("since", ""),
+                    "packets": int(item.get("packets", 0)),
+                    "need": COLLECT_CONFIRM_PACKETS,
+                    "source": item.get("source", ""),
+                }
+                for mac, item in self._collect.items()
+            }
+
+    # ---------------- 다중 MAC 병렬 명령 전송 (최대 100대, 15초 마감) ----------------
+    def _require_client(self) -> mqtt.Client:
+        client = self.client
+        if client is None or not self.connected:
+            raise ValueError("먼저 MQTT에 연결하세요")
+        return client
+
+    def clear_retain_many(
+        self,
+        macs: list[str],
+        label: str = "retain 삭제(수동)",
+        expected_since: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        client = self._require_client()
+        norm_macs = normalize_command_macs(macs)
+
+        # 빈 메시지 송신 전 마지막 설정 스냅샷 확보
+        target_macs: list[str] = []
+        last_payloads: dict[str, dict[str, Any]] = {}
+        for mac in norm_macs:
+            with self._collect_lock:
+                pending = self._collect.get(mac)
+                if expected_since is not None:
+                    exp = expected_since.get(mac)
+                    if pending is None or pending.get("since") != exp:
+                        continue
+                payload = dict((pending or {}).get("payload") or {})
+            with self.lock:
+                payload = payload or dict(self.configs.get(mac) or {})
+            target_macs.append(mac)
+            last_payloads[mac] = payload
+
+        if not target_macs:
+            return []
+
+        deadline = time.monotonic() + self.settings.puback_deadline_s
+        results = publish_parallel_puback(
+            client,
+            target_macs,
+            b"",
+            qos=COMMAND_QOS,
+            retain=True,
+            wait_puback=True,
+            deadline_monotonic=deadline,
+        )
+
+        for res in results:
+            mac = res["mac"]
+            if res["ok"]:
+                with self._collect_lock:
+                    self._collect.pop(mac, None)
+                    self._collect_save_locked()
+                with self.lock:
+                    self.configs.pop(mac, None)
+                    self.config_times.pop(mac, None)
+                    self._set_retain_locked(mac, "deleted", label)
+                if last_payloads.get(mac):
+                    self.db.submit_sensor_config(mac, last_payloads[mac], f"{label} · 브로커 retain 없음")
+                self.log(f"{label} S/{mac} QoS={COMMAND_QOS} retain=True PUBACK 확인", mac=mac)
+            else:
+                self.log(f"{label} S/{mac} 실패: {res['error']}", mac=mac, level="ERROR")
+        return results
+
+    def publish_command_many(
+        self,
+        macs: list[str],
+        payload: dict[str, Any],
+        *,
+        label: str,
+        retain: bool = True,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        client = self._require_client()
+        norm_macs = normalize_command_macs(macs)
+        text = command_text(payload)
+        qos = COMMAND_QOS if retain else self.qos
+        deadline = time.monotonic() + self.settings.puback_deadline_s
+
+        results = publish_parallel_puback(
+            client,
+            norm_macs,
+            text.encode("utf-8"),
+            qos=qos,
+            retain=retain,
+            wait_puback=retain,
+            deadline_monotonic=deadline,
+        )
+
+        now_short = now_kst().strftime("%m-%d %H:%M:%S")
+        for res in results:
+            mac = res["mac"]
+            if res["ok"]:
+                ack = " PUBACK 확인" if retain else ""
+                self.log(f"{label} S/{mac} QoS={qos} retain={retain}{ack} {text}", mac=mac)
+                if retain:
+                    self.db.submit_sensor_config(mac, payload, label)
+                    with self.lock:
+                        self.configs[mac] = dict(payload)
+                        self.config_times[mac] = now_short
+                        self._set_retain_locked(mac, "present", f"{label} 전송")
+                    if is_collect_mode(payload):
+                        self._collect_start(mac, payload, label)
+                    else:
+                        self._collect_cancel(mac, f"{label} 전송")
+            else:
+                self.log(f"{label} S/{mac} 전송 실패: {res['error']}", mac=mac, level="ERROR")
+        return text, results
+
+    def stop_to_normal_many(
+        self,
+        macs: list[str],
+        normal_payload: dict[str, Any],
+        label: str = "STOP",
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """진동 STOP 3단계(STOP retain -> retain 삭제 -> normal retain) 병렬 실행 (단일 15초 마감)."""
+        client = self._require_client()
+        norm_macs = normalize_command_macs(macs)
+        stop_text = command_text({"COMMPATH": "0", "SENSORTYPE": "0"})
+        normal_text = command_text(normal_payload)
+        deadline = time.monotonic() + self.settings.puback_deadline_s
+
+        steps = (
+            ("STOP retained", stop_text.encode("utf-8")),
+            ("retained 삭제", b""),
+            ("normal retained", normal_text.encode("utf-8")),
+        )
+
+        final_results: dict[str, dict[str, Any]] = {m: {"mac": m, "ok": True, "error": ""} for m in norm_macs}
+        active_macs = list(norm_macs)
+
+        for step_name, body in steps:
+            if not active_macs:
+                break
+            step_results = publish_parallel_puback(
+                client,
+                active_macs,
+                body,
+                qos=COMMAND_QOS,
+                retain=True,
+                wait_puback=True,
+                deadline_monotonic=deadline,
+            )
+            next_active: list[str] = []
+            for res in step_results:
+                mac = res["mac"]
+                if res["ok"]:
+                    next_active.append(mac)
+                    self.log(f"{label} S/{mac} {step_name} PUBACK 확인", mac=mac)
+                else:
+                    final_results[mac] = {"mac": mac, "ok": False, "error": f"{step_name}: {res['error']}"}
+                    self.log(f"{label} S/{mac} {step_name} 실패: {res['error']}", mac=mac, level="ERROR")
+            active_macs = next_active
+
+        now_short = now_kst().strftime("%m-%d %H:%M:%S")
+        for mac in active_macs:
+            self.db.submit_sensor_config(mac, normal_payload, f"{label} -> normal")
+            with self.lock:
+                self.configs[mac] = dict(normal_payload)
+                self.config_times[mac] = now_short
+                self._set_retain_locked(mac, "present", f"{label} -> normal")
+
+        ordered = [final_results[m] for m in norm_macs]
+        return f"{stop_text}\n(retain 삭제)\n{normal_text}", ordered
+
+    def execute_command(self, body: dict[str, Any]) -> dict[str, Any]:
+        """내부 API POST /internal/ingestor/command 통합 진입점."""
+        action = str(body.get("action") or "").strip().lower()
+        macs = normalize_command_macs(body.get("macs"))
+        label = str(body.get("label") or "").strip()
+
+        # 1) Spring이 payload를 직접 구성해 전달한 경우
+        if "payload" in body and body["payload"] is not None:
+            payload_obj = body["payload"]
+            if action == "clear":
+                results = self.clear_retain_many(macs, label=label or "retain 삭제(수동)")
+                return {"ok": all(r["ok"] for r in results), "payload": "", "results": results}
+            if not isinstance(payload_obj, dict) or not payload_obj:
+                raise ValueError("payload는 비어 있지 않은 JSON 객체여야 합니다")
+            if action == "stop":
+                text, results = self.stop_to_normal_many(macs, payload_obj, label=label or "STOP")
+                return {"ok": all(r["ok"] for r in results), "payload": text, "results": results}
+            retain = bool(body.get("retain", action != "query"))
+            text, results = self.publish_command_many(
+                macs,
+                payload_obj,
+                label=label or action or "명령 전송",
+                retain=retain,
+            )
+            return {"ok": all(r["ok"] for r in results), "payload": text, "results": results}
+
+        # 2) 고수준 액션/파라미터 방식
+        if action == "clear":
+            results = self.clear_retain_many(macs, label=label or "retain 삭제(수동)")
+            return {"ok": all(r["ok"] for r in results), "payload": "", "results": results}
+
+        if action == "query":
+            text, results = self.publish_command_many(macs, {"CONFIG": "?"}, label=label or "현재 설정 조회", retain=False)
+            return {"ok": all(r["ok"] for r in results), "payload": text, "results": results}
+
+        if action == "raw":
+            raw_val = body.get("raw")
+            raw_payload = raw_val if isinstance(raw_val, dict) else json.loads(str(raw_val or ""))
+            if not isinstance(raw_payload, dict) or not raw_payload:
+                raise ValueError("raw는 비어 있지 않은 JSON 객체여야 합니다")
+            text, results = self.publish_command_many(macs, raw_payload, label=label or "JSON 직접 전송", retain=True)
+            return {"ok": all(r["ok"] for r in results), "payload": text, "results": results}
+
+        sensor = str(body.get("sensorType") or body.get("sensor") or "ADXL").strip().upper()
+        if sensor == "ULTRASONIC":
+            if action != "apply":
+                raise ValueError("초음파는 apply(MODE 명령), query, clear 액션만 지원합니다")
+            cfg = ultrasonic_config(body.get("ultra_mode"), body.get("ultra_commpath", "0"), body.get("ultra_period", "600"))
+            text, results = self.publish_command_many(macs, cfg, label=label or f"초음파 MODE {cfg['MODE']}", retain=True)
+            return {"ok": all(r["ok"] for r in results), "payload": text, "results": results}
+
+        period = body.get("period")
+        if period is None:
+            period = 1
+        labels = ADXL_PROFILE_LABELS if sensor == "ADXL" else PIEZO_PROFILE_LABELS
+        profile: str | tuple[str, str] = body.get("profile") or labels[-1]
+        if body.get("custom"):
+            profile = custom_profile(sensor, body.get("custom_rate"), body.get("custom_count"))
+        g_range = body.get("g_range") or "16"
+        piezo_gain = body.get("piezo_gain") if body.get("piezo_gain") is not None else "30"
+
+        if action == "stop":
+            normal = build_vibration_config(
+                sensor,
+                period,
+                profile,
+                sensor_type="1" if sensor == "PIEZO" else "2",
+                g_range=g_range,
+                piezo_gain=piezo_gain,
+            )
+            text, results = self.stop_to_normal_many(macs, normal, label=label or "STOP")
+            return {"ok": all(r["ok"] for r in results), "payload": text, "results": results}
+
+        if action in ("start", "apply"):
+            code = checked_sensor_type(sensor, body.get("sensor_type"))
+            cfg = build_vibration_config(
+                sensor,
+                period,
+                profile,
+                sensor_type=code,
+                g_range=g_range,
+                piezo_gain=piezo_gain,
+            )
+            text, results = self.publish_command_many(
+                macs,
+                cfg,
+                label=label or ("START" if action == "start" else "설정 적용"),
+                retain=True,
+            )
+            return {"ok": all(r["ok"] for r in results), "payload": text, "results": results}
+
+        raise ValueError("지원하지 않는 action입니다 (apply, start, stop, query, clear, raw)")
+
+    # ---------------- 상태 스냅샷 (초음파 numpy M·dB 계산 + 진동 최신 프레임 HEX) ----------------
+    def _build_ultrasonic_view(self, record: dict[str, Any]) -> dict[str, Any]:
+        y = record["y"]
+        x = record["x"]
+        index = envelope_index(y)
+        cfg = self._get_ultra_db_cfg()
+        level = ultrasonic_db.to_db_spl(x, y, cfg)
+        level_arr = np.asarray(level, dtype=np.float64)
+        db_y = (
+            [None if not np.isfinite(v) else round(float(v), 6) for v in level_arr[index]]
+            if level_arr.size
+            else []
+        )
+        return {
+            "kind": "ultrasonic",
+            "x": take(x, index, x_axis=True),
+            "y": take(y, index),
+            "db_y": db_y,
+            "x_label": "Frequency (kHz)",
+            "y_label": "FFT 크기 M (센서 원본)",
+            "db_label": ultrasonic_db.UNIT_LABEL,
+            "db_formula": ultrasonic_db.describe(cfg),
+            "received_at": record["received_at"],
+        }
+
+    def _build_vibration_frame(self, axes_map: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        frames = [dict(frame) for frame in axes_map.values()]
+        frames.sort(key=lambda f: ({"X": 0, "Y": 1, "Z": 2, "PIEZO": 3}.get(f.get("axis", ""), 9), f.get("axis", "")))
+        latest_at = max((str(f.get("received_at") or "") for f in frames), default="")
+        sensor_type = frames[0]["sensorType"] if frames else "ADXL"
+        return {
+            "kind": "vibration",
+            "sensorType": sensor_type,
+            "received_at": latest_at,
+            "frames": frames,
+        }
+
+    def health_ready(self) -> dict[str, Any]:
+        db_stats = self.db.stats()
+        db_ok = bool(db_stats["db_ok"])
+        if not db_ok:
+            db_ok = self.db.ping_db()
+        return {
+            "ok": db_ok,
+            "mqtt_connected": self.connected,
+            "mqtt_active": self.client is not None,
+            "db_ok": db_ok,
+            "spool_pending_files": db_stats["spool_pending_files"],
+            "csv_saved": self.csv.saved,
+            "csv_errors": self.csv.errors,
+            "queue_size": db_stats["queue_size"],
+            "packets_saved": db_stats["packets_saved"],
+            "packets_duplicates": db_stats["packets_duplicates"],
+            "packets_spooled": db_stats["packets_spooled"],
+            "spools_replayed": db_stats["spools_replayed"],
+        }
+
+    def state(self, device: str = "") -> dict[str, Any]:
+        req_device = normalize_mac(device) if device else ""
+        with self.lock:
+            graph_devices = list(dict.fromkeys(list(self.ultra_records.keys()) + list(self.vibe_records.keys())))
+            target = req_device if req_device in graph_devices else ""
+            if not target:
+                target = self.latest_device if self.latest_device in graph_devices else (graph_devices[-1] if graph_devices else "")
+
+            ultra_snap = dict(self.ultra_records[target]) if target and target in self.ultra_records else None
+            vibe_snap = (
+                {axis: dict(f) for axis, f in self.vibe_records[target].items()}
+                if target and target in self.vibe_records
+                else None
+            )
+            latest_kind = self.latest_kind_by_mac.get(target, "") if target else ""
+
+            payload: dict[str, Any] = {
+                "connected": self.connected,
+                "active": self.client is not None,
+                "mode": self.mode,
+                "origin": self.origin,
+                "host": self.host,
+                "port": self.port,
+                "topic": self.topic,
+                "qos": self.qos,
+                "connected_at": self.connected_at,
+                "messages": self.messages,
+                "devices": list(self.devices),
+                "arrivals": {k: dict(v) for k, v in self.device_stats.items()},
+                "graph_devices": graph_devices,
+                "latest_device": self.latest_device,
+                "target": target,
+                "configs": {k: dict(v) for k, v in self.configs.items()},
+                "config_times": dict(self.config_times),
+                "retain_state": {k: dict(v) for k, v in self.retain_state.items()},
+                "csv_enabled": self.csv.enabled,
+                "csv_dir": str(self.csv.session_dir or ""),
+                "csv_saved": self.csv.saved,
+                "csv_errors": self.csv.errors,
+                "profiles": {"ADXL": list(ADXL_PROFILE_LABELS), "PIEZO": list(PIEZO_PROFILE_LABELS)},
+            }
+
+        with self._log_lock:
+            payload["logs"] = list(self.logs)
+        payload["collect_pending"] = self.collect_pending()
+        payload["names"] = self.db.display_names()
+
+        db_stats = self.db.stats()
+        payload["db_ok"] = db_stats["db_ok"]
+        payload["spool_pending_files"] = db_stats["spool_pending_files"]
+
+        latest_ultra = self._build_ultrasonic_view(ultra_snap) if ultra_snap else None
+        latest_vibe = self._build_vibration_frame(vibe_snap) if vibe_snap else None
+        payload["latest_ultrasonic"] = latest_ultra
+        payload["latest_frame"] = latest_vibe
+        if latest_kind == "ultrasonic" and latest_ultra is not None:
+            payload["latest"] = latest_ultra
+        elif latest_kind == "vibration" and latest_vibe is not None:
+            payload["latest"] = latest_vibe
+        else:
+            payload["latest"] = latest_ultra or latest_vibe
+
+        return payload
