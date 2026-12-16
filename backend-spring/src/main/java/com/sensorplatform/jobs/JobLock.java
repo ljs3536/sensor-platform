@@ -1,0 +1,24 @@
+package com.sensorplatform.jobs;
+
+import java.util.Optional;
+import java.util.function.Supplier;
+
+/**
+ * 프로세스 간 작업 1건 실행 보장. 운영은 MariaDB 이름 잠금({@link JobDatabase#withNamedLock}),
+ * 단위 테스트는 메모리 구현을 쓴다. 잠금을 못 잡으면 작업을 실행하지 않고 빈 값을 돌려준다.
+ */
+@FunctionalInterface
+public interface JobLock {
+
+    <T> Optional<T> run(String name, Supplier<T> work);
+
+    /** 기다리지 않고 바로 포기하는 MariaDB 이름 잠금. */
+    static JobLock mariadb(JobDatabase db) {
+        return new JobLock() {
+            @Override
+            public <T> Optional<T> run(String name, Supplier<T> work) {
+                return db.withNamedLock(name, 0, work);
+            }
+        };
+    }
+}

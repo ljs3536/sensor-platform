@@ -69,13 +69,19 @@ def create_app(
     stats_worker = StatsWorker(cfg, database)
     # worker 또는 all 역할일 때만 백그라운드 폴링 워커를 인스턴스화한다(api 전용 Pod 중복 실행 차단).
     auto_infer_worker = AutoInferWorker(cfg, database, ai_service) if cfg.run_worker else None
-    site_watch_worker = SiteWatchWorker(cfg, database) if cfg.run_worker else None
-    retention_worker = RetentionWorker(cfg, database) if cfg.run_worker else None
+    # Phase B: 현장 감시·보관 삭제는 Spring이 기본 담당. compute 쪽은 되돌림(rollback)용으로 플래그를 켤 때만 돈다.
+    site_watch_worker = SiteWatchWorker(cfg, database) if cfg.run_worker and cfg.site_watch_enabled else None
+    retention_worker = RetentionWorker(cfg, database) if cfg.run_worker and cfg.retention_enabled else None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         """FastAPI 기동·종료 시 모델 시드 복사, 고아 정리, 워커 4종 및 AI 서브프로세스 풀을 순차 제어한다."""
-        logger.info("Starting sensor-compute-ai (COMPUTE_ROLE=%s)", cfg.compute_role)
+        logger.info(
+            "Starting sensor-compute-ai (COMPUTE_ROLE=%s, site_watch=%s, retention=%s)",
+            cfg.compute_role,
+            "on" if site_watch_worker is not None else "off(spring)",
+            "on" if retention_worker is not None else "off(spring)",
+        )
         # 고아 training 행·모델 파일 정리는 학습을 실제로 돌리는 역할(api/all)만 한다.
         # 웹/작업 분리 시 worker가 정리하면 api에서 진행 중인 학습을 failed로 바꾸고 파일을 지우는 경합이 생긴다.
         if cfg.run_api:

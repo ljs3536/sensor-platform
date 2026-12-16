@@ -1,5 +1,9 @@
 """일일 `packet` 보관 기한 초과 데이터 배치 삭제 워커.
 
+> Phase B 이후: 이 작업은 Spring(`com.sensorplatform.jobs`)이 담당한다. 이 워커는 기본 비활성이며
+> 되돌림용으로만 남아 있다(`SITE_WATCH_ENABLED`/`RETENTION_ENABLED`). Phase D4에서 삭제한다.
+> 판정 규칙을 바꾸면 Java도 같이 고치고 `tests/make_site_watch_golden.py`로 정답 파일을 다시 만든다.
+
 역할 및 책임:
 - 단일 워커 인스턴스(`COMPUTE_ROLE=worker|all`)에서 매일 지정 시각(기본 03:00 KST)에 1회 실행한다.
 - `app_setting.retention_days.days`(초기값 180일, `0`이면 보관 삭제 비활성화) 정책을 따른다.
@@ -22,6 +26,8 @@ from app.db import Database
 from app.workers.heartbeat import Heartbeat
 
 logger = logging.getLogger("sensor_compute_ai.retention_worker")
+# Spring RetentionJob.LOCK_NAME과 같은 이름(과도기 이중 실행 방지).
+LOCK_NAME = "job_retention"
 
 
 class RetentionWorker:
@@ -91,7 +97,12 @@ class RetentionWorker:
                 today = now.strftime("%Y-%m-%d")
                 if now.hour == self.settings.retention_run_hour and self._last_run_date != today:
                     self._last_run_date = today
-                    res = self.run_once()
+                    if not self.db.try_named_lock(LOCK_NAME, 0):
+                        continue  # 다른 프로세스(Spring 등)가 오늘 몫을 실행 중
+                    try:
+                        res = self.run_once()
+                    finally:
+                        self.db.release_named_lock(LOCK_NAME)
                     self.heartbeat.beat("ok", {"lastRun": today, "deleted": res.get("deleted", 0)}, force=True)
                 else:
                     self.heartbeat.beat("idle", {"lastRun": self._last_run_date})

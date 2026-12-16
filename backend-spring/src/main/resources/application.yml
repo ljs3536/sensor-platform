@@ -56,6 +56,16 @@ app:
   init-admin-display-name: ${INIT_ADMIN_DISPLAY_NAME:시스템 관리자}
   lockout-max-failures: 5
   lockout-minutes: 15
+  # Phase B 백그라운드 작업(통합-설계-보완사항 3.3·8장). compute-ai의 같은 플래그와 동시에 켜지 않는다.
+  jobs:
+    site-watch-enabled: ${SITE_WATCH_ENABLED:true}
+    site-watch-interval-s: ${SITE_WATCH_INTERVAL_S:60}
+    site-history-keep-days: ${SITE_HISTORY_KEEP_DAYS:180}
+    alert-webhook-url: ${ALERT_WEBHOOK_URL:}
+    retention-enabled: ${RETENTION_ENABLED:true}
+    retention-run-hour: ${RETENTION_RUN_HOUR:3}
+    retention-batch-size: ${RETENTION_BATCH_SIZE:1000}
+    db-pool-size: ${JOB_DB_POOL_SIZE:4}
 
 logging:
   level:

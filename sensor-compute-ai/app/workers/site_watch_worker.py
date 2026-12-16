@@ -1,5 +1,9 @@
 """통합 현장 센서 상태 감시(`site_watch`) 워커 및 외부 알람 통지 훅(`AlertNotifier`).
 
+> Phase B 이후: 이 작업은 Spring(`com.sensorplatform.jobs`)이 담당한다. 이 워커는 기본 비활성이며
+> 되돌림용으로만 남아 있다(`SITE_WATCH_ENABLED`/`RETENTION_ENABLED`). Phase D4에서 삭제한다.
+> 판정 규칙을 바꾸면 Java도 같이 고치고 `tests/make_site_watch_golden.py`로 정답 파일을 다시 만든다.
+
 역할 및 책임:
 - MQTT Ingestor 수신 연결(`/health/ready`)이 정상일 때 등록된 모든 현장 센서(`device`, `sensor_config`,
   `srss_limit`, 최신 `measurement`·`ai_infer`, 최근 패킷 시각)를 주기적으로 평가한다.
@@ -41,6 +45,8 @@ SAME_MEASURE_S = 2.0
 MIN_MEASURES = 3
 MIN_INTERVAL_S = 60.0
 AXIS_RANK = {"X": 0, "Y": 1, "Z": 2}
+# Spring SiteWatchJob.LOCK_NAME과 같은 이름: 과도기에 양쪽이 켜져 있어도 한 번에 한 곳만 점검한다.
+LOCK_NAME = "job_site_watch"
 
 
 class AlertNotifier(ABC):
@@ -365,8 +371,14 @@ class SiteWatchWorker:
         try:
             if not self.is_receiver_connected():
                 status = "receiver_down"
+            elif not self.db.try_named_lock(LOCK_NAME, 0):
+                # 다른 프로세스(Spring 등)가 점검 중: 그쪽이 신호를 남기므로 여기서는 건너뛴다.
+                return "skipped", {"reason": "locked"}
             else:
-                events = self.check_once(receiver_connected=True)
+                try:
+                    events = self.check_once(receiver_connected=True)
+                finally:
+                    self.db.release_named_lock(LOCK_NAME)
                 detail = {"events": len(events)}
         except Exception as exc:
             logger.warning("SiteWatchWorker error: %s", exc)

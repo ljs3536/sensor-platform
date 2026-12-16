@@ -275,7 +275,7 @@ export default function SitePage() {
       {watcher && !watcher.alive && (
         <div className="site-banner danger" role="alert">
           <b>현장 상태 감시 중단</b> — {watcher.lastCheckedAt ? `마지막 점검 ${fmtTime(watcher.lastCheckedAt)} (${ago(watcher.lastCheckedAt)})` : "점검 기록이 없습니다"}.
-          {" "}표시된 센서 상태·알림이 최신이 아닐 수 있습니다. 계산 서버(sensor-compute-ai) 상태를 확인하세요.
+          {" "}표시된 센서 상태·알림이 최신이 아닐 수 있습니다. 관리자는 서버(spring-api) 로그의 현장 감시 작업(SiteWatch)을 확인하세요.
         </div>
       )}
       {watcher && watcher.alive && watcher.status === "receiver_down" && receiver?.connected && (

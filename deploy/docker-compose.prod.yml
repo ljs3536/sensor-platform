@@ -76,6 +76,14 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       SESSION_TIMEOUT: ${SESSION_TIMEOUT:-8h}
       JAVA_OPTS: ${SPRING_JAVA_OPTS:--XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0}
+      # Phase B: 현장 감시·보관 삭제는 spring-api가 담당(compute-ai의 COMPUTE_*_ENABLED와 동시에 켜지 않음)
+      SITE_WATCH_ENABLED: ${SITE_WATCH_ENABLED:-true}
+      SITE_WATCH_INTERVAL_S: ${SITE_WATCH_INTERVAL_S:-60}
+      RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
+      RETENTION_RUN_HOUR: ${RETENTION_RUN_HOUR:-3}
+      RETENTION_BATCH_SIZE: ${RETENTION_BATCH_SIZE:-1000}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      JOB_DB_POOL_SIZE: ${JOB_DB_POOL_SIZE:-4}
     ports:
       # 유일한 외부 진입점. 현장 PC에서 접속하려면 SPRING_HOST_BIND=0.0.0.0
       - "${SPRING_HOST_BIND:-0.0.0.0}:${SPRING_HOST_PORT:-18083}:8083"
@@ -111,11 +119,10 @@ services:
     image: sensor-ingestor:${APP_TAG:-latest}
     container_name: sensor-ingestor
     restart: unless-stopped
+    # Phase B: spring-api를 기다리지 않는다. 스키마(Flyway) 적용 전 쓰기는 '테이블 없음(1146)' 일시 장애로
+    # 분류돼 스풀에 쌓였다가 적용 후 재적재된다(격리 아님). spring-api가 죽어 있어도 수집은 바로 시작한다.
     depends_on:
       mariadb:
-        condition: service_healthy
-      # 첫 기동 때 스키마(Flyway) 준비를 기다린다. Phase B에서 이 의존을 없앤다(보완사항 6장 기동 의존성 분리).
-      spring-api:
         condition: service_healthy
     environment:
       TZ: ${TZ:-Asia/Seoul}
@@ -173,6 +180,12 @@ services:
       FAST_INFER_WORKERS: ${FAST_INFER_WORKERS:-2}
       FAST_TRAIN_WORKERS: ${FAST_TRAIN_WORKERS:-1}
       AUTO_INFER_MAX_PER_SEC: ${AUTO_INFER_MAX_PER_SEC:-10.0}
+      # Phase B: 감시·보관은 spring-api 담당. 되돌릴 때만 true로 바꾸고 spring 쪽 SITE_WATCH_ENABLED/RETENTION_ENABLED를 false로.
+      SITE_WATCH_ENABLED: ${COMPUTE_SITE_WATCH_ENABLED:-false}
+      RETENTION_ENABLED: ${COMPUTE_RETENTION_ENABLED:-false}
+      SITE_WATCH_INTERVAL_S: ${SITE_WATCH_INTERVAL_S:-60}
+      RETENTION_RUN_HOUR: ${RETENTION_RUN_HOUR:-3}
+      RETENTION_BATCH_SIZE: ${RETENTION_BATCH_SIZE:-1000}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
       OMP_NUM_THREADS: "2"
       MKL_NUM_THREADS: "2"
@@ -191,8 +204,9 @@ services:
       - sensor-net
 
   # ── 웹/작업 분리(선택) ─────────────────────────────────────────────────────────
-  # AI 학습 부하가 현장 감시·통계를 방해하면, .env에 COMPUTE_ROLE=api 를 두고 아래 서비스 주석을 풀어
-  # 작업(감시·통계·보관·자동추론)을 별도 컨테이너로 돌린다. 두 컨테이너는 같은 models 폴더를 공유한다.
+  # AI 학습 부하가 통계·자동 추론을 방해하면, .env에 COMPUTE_ROLE=api 를 두고 아래 서비스 주석을 풀어
+  # 작업(통계·자동추론)을 별도 컨테이너로 돌린다. 두 컨테이너는 같은 models 폴더를 공유한다.
+  # 현장 감시·보관 삭제는 Phase B부터 spring-api가 하므로 AI 부하와 무관하다.
   # 통계 재집계·고아 학습 정리의 프로세스 간 경합은 DB 이름 잠금으로 막혀 있다(Phase A ③).
   #
   # compute-worker:

@@ -108,6 +108,16 @@ def _env_float(name: str, default: float, low: float = 0.0) -> float:
         return default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    """불리언 환경 변수(`1/true/yes/on` 참, `0/false/no/off` 거짓). 비었거나 모르는 값이면 `default`."""
+    raw = os.getenv(name, "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
 @dataclass(frozen=True)
 class Settings:
     """`sensor-compute-ai` 런타임 전역 설정 불변 객체.
@@ -140,6 +150,10 @@ class Settings:
     retention_batch_size: int
     alert_webhook_url: str
     use_mock_ai: bool
+    # Phase B: 현장 감시·보관 삭제는 Spring(SiteWatchScheduler·RetentionScheduler)이 맡는다.
+    # 되돌릴 때만 compute 쪽을 켜고 Spring 쪽(SITE_WATCH_ENABLED/RETENTION_ENABLED)을 끈다(과도기 이중 실행 방지).
+    site_watch_enabled: bool = False
+    retention_enabled: bool = False
 
     @property
     def run_api(self) -> bool:
@@ -184,6 +198,8 @@ class Settings:
             retention_batch_size=_env_int("RETENTION_BATCH_SIZE", 1000, 10, 10000),
             alert_webhook_url=os.getenv("ALERT_WEBHOOK_URL", "").strip(),
             use_mock_ai=os.getenv("USE_MOCK_AI", "false").strip().lower() in ("1", "true", "yes"),
+            site_watch_enabled=_env_bool("SITE_WATCH_ENABLED", False),
+            retention_enabled=_env_bool("RETENTION_ENABLED", False),
         )
 
 
