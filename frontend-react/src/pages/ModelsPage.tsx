@@ -1,12 +1,18 @@
 /**
- * 진단모델(초음파). 기존 model.html의 2-탭(데이터 확인 · 추론 테스트) + 모델 관리.
- * - 데이터 확인: 수신 패킷 + 자동 추론 결과, 패킷 M·dB 그래프와 추론 이력. 체크한 패킷으로 학습.
- * - 추론 테스트: 고른 모델로 선택 패킷 수동 추론(ai_infer source='manual'), 테스트 이력·삭제.
- * - 모델 관리: 목록·상세(학습 점수)·적용(자동 추론 모델)·이름·임계치·삭제. 학습 진행 표시·취소.
- * 학습·추론·적용은 ADMIN·OPERATOR(할당 MAC), 기본 모델 임계치는 ADMIN만.
+ * 초음파 AI 진단모델 페이지 (`/models`, 기존 `model.html` 2-탭 + 모델 관리 이식).
+ * - 담당 기능: 권한별 하위 탭(`models.data`, `models.infer`, `models.manage`) 가드,
+ *   1) 데이터 확인(`DataTab`): 패킷 기간·점수·판정 필터, 패킷별 M·dB 그래프 및 dB 보정 접이식 패널, 체크 패킷으로 학습 시작
+ *   2) 추론 테스트(`InferTab`): 준비된 모델로 1건 또는 최대 200건 일괄 수동 추론, 수동 테스트 이력 조회·삭제
+ *   3) 모델 관리(`ModelsTab`): 공용/전용 모델 목록, 자동 추론 모델 적용, 상세 모달(`ModelDetailModal`: 학습 점수 차트·이름/임계치/삭제)
+ *   4) 상단 AI 서버 헬스·자동 추론 상태 배지 및 학습 진행률 배너(`TrainingBanner`, 2초/15초 가변 폴링)
+ * - 주요 연동 API: `/api/models/status`, `/api/models`, `/api/models/{id}`, `/api/models/packets`,
+ *   `/api/models/train`, `/api/models/train/{id}/cancel`, `/api/models/infer`, `/api/models/history`,
+ *   `/api/devices/{mac}/active-model`.
+ * - 주요 하위 컴포넌트: `TrainingBanner`, `PacketFilterBar`, `LayoutBar`, `DataTab`, `PacketView`,
+ *   `TrainModal`, `InferTab`, `ModelsTab`, `ModelDetailModal`, `UltraDbEditor`.
  */
 import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, qs } from "../api/client";
 import type {
   AiModel,
@@ -20,6 +26,7 @@ import type {
 import { useAuth } from "../auth/AuthContext";
 import { AxisBar, GraphCard } from "../components/Graph";
 import { Empty, ErrorBox, Modal, Pager, useAction, useLoad, usePolling, useToast } from "../components/ui";
+import UltraDbEditor from "../components/UltraDbEditor";
 import { deviceLabel, fmtTime, num, today } from "../lib/format";
 import { isUltra, sensorKind, useDevices } from "../lib/devices";
 import { toPoints, type GraphChart } from "../lib/graph";
@@ -28,6 +35,10 @@ type Tab = "data" | "infer" | "models";
 
 const STATUS_LABEL: Record<string, string> = { training: "학습 중", ready: "사용 가능", failed: "실패", canceled: "취소됨" };
 
+/**
+ * 초음파 AI 진단모델 최상위 페이지 컴포넌트.
+ * 역할의 `allowedPages`에 따라 허용된 탭만 노출하고, 학습 작업 진행 중에는 2초 간격으로 상태를 폴링한다.
+ */
 export default function ModelsPage() {
   const { hasPage } = useAuth();
   const [params, setParams] = useSearchParams();
@@ -47,6 +58,9 @@ export default function ModelsPage() {
     [mac],
   );
   const [trainIds, setTrainIds] = useState<number[] | null>(null);
+  // 모델 상세의 '학습 데이터 보기'(레거시 train_of · model-goto) / '추론 테스트로 이동'
+  const trainOf = Number(params.get("trainOf") || 0);
+  const goModel = Number(params.get("model") || 0);
 
   useEffect(() => {
     if (!mac && ultra.length) setMac(ultra[0].mac);
@@ -117,9 +131,16 @@ export default function ModelsPage() {
           <Empty>초음파 센서를 고르세요.</Empty>
         </section>
       ) : tab === "data" ? (
-        <DataTab mac={mac} onTrain={(ids) => setTrainIds(ids)} limits={status.data?.limits} />
+        <DataTab
+          key={`${mac}|${trainOf}`}
+          mac={mac}
+          onTrain={(ids) => setTrainIds(ids)}
+          limits={status.data?.limits}
+          trainOf={trainOf ? { id: trainOf, name: models.data?.items.find((m) => m.id === trainOf)?.name || `#${trainOf}` } : null}
+          onClearTrainOf={() => setParams({ mac, tab: "data" })}
+        />
       ) : tab === "infer" ? (
-        <InferTab mac={mac} models={models.data?.items || []} />
+        <InferTab key={`${mac}|${goModel}`} mac={mac} models={models.data?.items || []} initialModel={goModel} limits={status.data?.limits} />
       ) : (
         <ModelsTab
           mac={mac}
@@ -144,15 +165,37 @@ export default function ModelsPage() {
   );
 }
 
+/**
+ * 진행 중인 AI 학습 작업의 경과 시간·예상 진행률 바 및 취소 버튼을 표시하는 상단 배너.
+ */
 function TrainingBanner({ job, onCanceled }: { job: AiModel; onCanceled: () => void }) {
   const { canOperate } = useAuth();
   const { busy, run } = useAction();
+  // 경과 시간 / 예상 시간 진행 막대(레거시 학습 진행률). 예상을 넘으면 99%에서 멈추고 '마무리 중'.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const started = new Date(String(job.createdAt).replace(" ", "T")).getTime();
+  const elapsed = Number.isFinite(started) ? Math.max(0, (now - started) / 1000) : 0;
+  const est = job.trainEstimate && job.trainEstimate > 0 ? job.trainEstimate : 0;
+  const pct = est ? Math.min(99, (elapsed / est) * 100) : 0;
+  const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   return (
     <div className="note row center">
       <b>학습 진행 중</b>
       <span>
         {job.name} · {job.mac} · {job.sampleCount}건 · {fmtTime(job.createdAt)} 시작
-        {job.trainEstimate ? ` · 예상 ${Math.round(job.trainEstimate)}초` : ""}
+      </span>
+      <span className="train-progress" title={est ? `예상 ${Math.round(est)}초 기준 추정 진행률` : "예상 시간 정보 없음"}>
+        <span className="train-bar">
+          <i className={est ? "" : "indeterminate"} style={est ? { width: `${pct}%` } : undefined} />
+        </span>
+        <span className="small mono">
+          {mmss(elapsed)}
+          {est ? ` / 약 ${mmss(est)} · ${elapsed > est ? "마무리 중" : `${Math.round(pct)}%`}` : ""}
+        </span>
       </span>
       <span className="spacer grow" />
       {canOperate && (
@@ -175,20 +218,43 @@ interface PacketFilter {
   end: string;
   analyzed: string;
   anomaly: string;
+  scoreMin: string;
+  scoreMax: string;
   page: number;
   size: number;
 }
 
+const initialFilter = (): PacketFilter => ({
+  start: `${today(-7)}T00:00`,
+  end: `${today()}T23:59`,
+  analyzed: "",
+  anomaly: "",
+  scoreMin: "",
+  scoreMax: "",
+  page: 1,
+  size: 20,
+});
+
+/** 조회 조건 → 쿼리 객체(점수 범위는 숫자일 때만). */
+function filterQuery(f: PacketFilter) {
+  const n = (v: string) => (v.trim() !== "" && Number.isFinite(Number(v)) ? v.trim() : undefined);
+  return { start: f.start, end: f.end, analyzed: f.analyzed, anomaly: f.anomaly, scoreMin: n(f.scoreMin), scoreMax: n(f.scoreMax), page: f.page, size: f.size };
+}
+
+/** 패킷 목록 조회용 필터 바(기간 시작/끝, 자동 추론 여부, 정상/이상 판정, 점수 최소/최대, 페이지 크기). */
 function PacketFilterBar({ f, onChange }: { f: PacketFilter; onChange: (f: PacketFilter) => void }) {
+  const [draft, setDraft] = useState({ scoreMin: f.scoreMin, scoreMax: f.scoreMax });
+  useEffect(() => setDraft({ scoreMin: f.scoreMin, scoreMax: f.scoreMax }), [f.scoreMin, f.scoreMax]);
+  const applyScore = () => onChange({ ...f, ...draft, page: 1 });
   return (
     <div className="row">
       <label className="field">
-        <span>시작일</span>
-        <input type="date" value={f.start} onChange={(e) => onChange({ ...f, start: e.target.value, page: 1 })} />
+        <span>시작</span>
+        <input type="datetime-local" step={1} value={f.start} onChange={(e) => onChange({ ...f, start: e.target.value, page: 1 })} />
       </label>
       <label className="field">
-        <span>종료일</span>
-        <input type="date" value={f.end} onChange={(e) => onChange({ ...f, end: e.target.value, page: 1 })} />
+        <span>끝</span>
+        <input type="datetime-local" step={1} value={f.end} onChange={(e) => onChange({ ...f, end: e.target.value, page: 1 })} />
       </label>
       <label className="field">
         <span>자동 추론</span>
@@ -207,6 +273,14 @@ function PacketFilterBar({ f, onChange }: { f: PacketFilter; onChange: (f: Packe
         </select>
       </label>
       <label className="field">
+        <span>점수 최소</span>
+        <input className="w-num" value={draft.scoreMin} inputMode="decimal" onChange={(e) => setDraft({ ...draft, scoreMin: e.target.value })} onBlur={applyScore} onKeyDown={(e) => e.key === "Enter" && applyScore()} />
+      </label>
+      <label className="field">
+        <span>점수 최대</span>
+        <input className="w-num" value={draft.scoreMax} inputMode="decimal" onChange={(e) => setDraft({ ...draft, scoreMax: e.target.value })} onBlur={applyScore} onKeyDown={(e) => e.key === "Enter" && applyScore()} />
+      </label>
+      <label className="field">
         <span>쪽 크기</span>
         <select value={f.size} onChange={(e) => onChange({ ...f, size: Number(e.target.value), page: 1 })}>
           {[10, 20, 50, 100].map((n) => (
@@ -220,28 +294,97 @@ function PacketFilterBar({ f, onChange }: { f: PacketFilter; onChange: (f: Packe
   );
 }
 
+// ---------------------------------------------------------------- 레이아웃(목록 좁게/넓게 · M/dB 접기 · 세로 확대), 브라우저에 기억
+interface ModelLayout {
+  narrow: boolean;
+  showM: boolean;
+  showDb: boolean;
+  tall: boolean;
+}
+const LAYOUT_KEY = "model-layout";
+
+/** 진단모델 좌/우 분할 레이아웃 설정(목록 좁게, M/dB 그래프 표시, 세로 확대)을 `localStorage`에 영속화하는 훅. */
+function useModelLayout() {
+  const [lay, setLay] = useState<ModelLayout>(() => {
+    try {
+      return { narrow: false, showM: true, showDb: true, tall: false, ...(JSON.parse(localStorage.getItem(LAYOUT_KEY) || "{}") as Partial<ModelLayout>) };
+    } catch {
+      return { narrow: false, showM: true, showDb: true, tall: false };
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(lay));
+    } catch {
+      /* 기억만 못 함 */
+    }
+  }, [lay]);
+  return [lay, setLay] as const;
+}
+
+/** 진단모델 우측 그래프 영역의 레이아웃(목록 폭·차트 표시·세로 확대)을 제어하는 도구 바. */
+function LayoutBar({ lay, setLay }: { lay: ModelLayout; setLay: (l: ModelLayout) => void }) {
+  return (
+    <div className="row center layout-bar">
+      <button type="button" className="ghost small" onClick={() => setLay({ ...lay, narrow: !lay.narrow })} title="왼쪽 목록 폭">
+        {lay.narrow ? "목록 넓게" : "목록 좁게"}
+      </button>
+      <label className="check">
+        <input type="checkbox" checked={lay.showM} onChange={(e) => setLay({ ...lay, showM: e.target.checked })} />
+        <span>M 그래프</span>
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={lay.showDb} onChange={(e) => setLay({ ...lay, showDb: e.target.checked })} />
+        <span>dB 그래프</span>
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={lay.tall} onChange={(e) => setLay({ ...lay, tall: e.target.checked })} />
+        <span>세로 확대</span>
+      </label>
+    </div>
+  );
+}
+
+/** 이상 판정 불리언(`true`=이상, `false`=정상, `null`=미판정)을 색상 텍스트로 렌더링한다. */
 function verdict(anomaly: boolean | null | undefined) {
   if (anomaly === null || anomaly === undefined) return <span className="muted">-</span>;
   return anomaly ? <span className="error-text">이상</span> : <span className="ok-text">정상</span>;
 }
 
 // ---------------------------------------------------------------- 데이터 확인
-function DataTab({ mac, onTrain, limits }: { mac: string; onTrain: (ids: number[]) => void; limits?: { minTrainPackets: number; maxTrainPackets: number } }) {
+/**
+ * '데이터 확인' 탭 컴포넌트.
+ * 초음파 패킷 목록과 자동 추론 점수를 조회하고, 조건 전체/개별 선택으로 신규 AI 모델 학습을 시작한다.
+ * 모델 상세에서 넘어온 `trainOf`가 있으면 해당 모델 학습에 쓰인 패킷만 필터링해 보여 준다.
+ */
+function DataTab({
+  mac,
+  onTrain,
+  limits,
+  trainOf,
+  onClearTrainOf,
+}: {
+  mac: string;
+  onTrain: (ids: number[]) => void;
+  limits?: { minTrainPackets: number; maxTrainPackets: number };
+  trainOf: { id: number; name: string } | null;
+  onClearTrainOf: () => void;
+}) {
   const { canOperate } = useAuth();
   const toast = useToast();
-  const [f, setF] = useState<PacketFilter>({ start: today(-7), end: today(), analyzed: "", anomaly: "", page: 1, size: 20 });
-  const list = useLoad(
-    (signal) => api.get<Paged<PacketRow>>(`/api/models/packets${qs({ mac, ...f })}`, { signal }),
-    [mac, f.start, f.end, f.analyzed, f.anomaly, f.page, f.size],
-  );
+  // 학습 데이터 보기: 기간 조건 없이 그 모델 학습 패킷만
+  const [f, setF] = useState<PacketFilter>(() => (trainOf ? { ...initialFilter(), start: "", end: "" } : initialFilter()));
+  const q = { mac, ...filterQuery(f), trainOf: trainOf?.id };
+  const list = useLoad((signal) => api.get<Paged<PacketRow>>(`/api/models/packets${qs(q)}`, { signal }), [JSON.stringify(q)]);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [packetId, setPacketId] = useState<number | null>(null);
+  const [lay, setLay] = useModelLayout();
 
   useEffect(() => setSelected(new Set()), [mac]);
 
   const selectAll = async () => {
     try {
-      const res = await api.get<{ total: number; limit: number; ids: [number, string][] }>(`/api/models/packets${qs({ mac, ...f, ids: 1 })}`);
+      const res = await api.get<{ total: number; limit: number; ids: [number, string][] }>(`/api/models/packets${qs({ ...q, ids: 1 })}`);
       setSelected(new Set(res.ids.map((r) => r[0])));
       if (res.total > res.limit) toast.info(`조건에 맞는 ${res.total}건 중 최근 ${res.limit}건만 골랐습니다.`);
     } catch (err) {
@@ -254,8 +397,17 @@ function DataTab({ mac, onTrain, limits }: { mac: string; onTrain: (ids: number[
   const min = limits?.minTrainPackets ?? 5;
 
   return (
-    <div className="model-two-col">
+    <div className={`model-two-col${lay.narrow ? " narrow" : ""}`}>
       <section className="card">
+        {trainOf && (
+          <div className="note row center">
+            <b>모델 '{trainOf.name}' 학습에 쓰인 패킷만 보는 중</b>
+            <span className="grow" />
+            <button type="button" className="ghost small" onClick={onClearTrainOf}>
+              전체 패킷 보기
+            </button>
+          </div>
+        )}
         <PacketFilterBar f={f} onChange={setF} />
         <ErrorBox error={list.error} onRetry={list.reload} />
         <div className="row center" style={{ margin: "8px 0" }}>
@@ -321,12 +473,18 @@ function DataTab({ mac, onTrain, limits }: { mac: string; onTrain: (ids: number[
         </div>
         <Pager page={list.data?.page || 1} pages={list.data?.pages || 1} onPage={(p) => setF({ ...f, page: p })} />
       </section>
-      <PacketView packetId={packetId} />
+      <div className="page" style={{ minWidth: 0 }}>
+        <LayoutBar lay={lay} setLay={setLay} />
+        <PacketView packetId={packetId} lay={lay} />
+      </div>
     </div>
   );
 }
 
-function PacketView({ packetId }: { packetId: number | null }) {
+/**
+ * 선택한 초음파 패킷 1건의 FFT 크기 M · 추정 dB SPL 차트, dB 환산 보정 접이식 패널, 추론 이력을 표시한다.
+ */
+function PacketView({ packetId, lay, showHistory = true }: { packetId: number | null; lay: ModelLayout; showHistory?: boolean }) {
   const detail = useLoad(
     (signal) => (packetId ? api.get<UltrasonicPacketDetail>(`/api/models/packets/${packetId}`, { signal }) : Promise.resolve(null)),
     [packetId],
@@ -334,11 +492,21 @@ function PacketView({ packetId }: { packetId: number | null }) {
   const [charts, setCharts] = useState<Record<string, GraphChart | null>>({});
   const register = (name: string) => (c: GraphChart | null) => setCharts((cur) => (cur[name] === c ? cur : { ...cur, [name]: c }));
   const d = detail.data;
+  const h = lay.tall ? 380 : 240;
+  const dbFold = (
+    <details className="fold">
+      <summary>dB 환산 보정 (오프셋 · 주파수별 보정표)</summary>
+      <UltraDbEditor compact onSaved={detail.reload} />
+    </details>
+  );
   if (!packetId) {
     return (
-      <section className="card">
-        <Empty>패킷을 누르면 FFT 크기 M과 추정 dB SPL, 추론 이력을 보입니다.</Empty>
-      </section>
+      <>
+        <section className="card">
+          <Empty>패킷을 누르면 FFT 크기 M과 추정 dB SPL, 추론 이력을 보입니다.</Empty>
+        </section>
+        {dbFold}
+      </>
     );
   }
   return (
@@ -349,17 +517,23 @@ function PacketView({ packetId }: { packetId: number | null }) {
           <div className="info-line">
             #{d.packetId} · {fmtTime(d.receivedAt)} · {d.info}
           </div>
-          <GraphCard title="FFT 크기 M (센서 원본)" series={[{ label: "M", points: toPoints(d.freqKhz, d.magnitude) }]} xLabel="주파수 (kHz)" yLabel="M" height={240} onChart={register("M")} />
-          <GraphCard
-            title="추정 dB SPL"
-            series={[{ label: "dB", points: toPoints(d.freqKhz, d.dbSpl), color: "#d62728" }]}
-            xLabel="주파수 (kHz)"
-            yLabel={d.dbLabel}
-            height={240}
-            onChart={register("dB")}
-            footer={d.dbFormula}
-          />
-          <AxisBar charts={charts} />
+          {lay.showM && (
+            <GraphCard title="FFT 크기 M (센서 원본)" series={[{ label: "M", points: toPoints(d.freqKhz, d.magnitude) }]} xLabel="주파수 (kHz)" yLabel="M" height={h} onChart={register("M")} />
+          )}
+          {lay.showDb && (
+            <GraphCard
+              title="추정 dB SPL"
+              series={[{ label: "dB", points: toPoints(d.freqKhz, d.dbSpl), color: "#d62728" }]}
+              xLabel="주파수 (kHz)"
+              yLabel={d.dbLabel}
+              height={h}
+              onChart={register("dB")}
+              footer={d.dbFormula}
+            />
+          )}
+          {(lay.showM || lay.showDb) && <AxisBar charts={{ ...(lay.showM ? { M: charts.M ?? null } : {}), ...(lay.showDb ? { dB: charts.dB ?? null } : {}) }} />}
+          {dbFold}
+          {showHistory && (
           <section className="card">
             <header className="card-head">
               <h2>이 패킷의 추론 이력</h2>
@@ -393,6 +567,7 @@ function PacketView({ packetId }: { packetId: number | null }) {
               <Empty>추론 이력이 없습니다.</Empty>
             )}
           </section>
+          )}
         </>
       )}
     </div>
@@ -400,6 +575,7 @@ function PacketView({ packetId }: { packetId: number | null }) {
 }
 
 // ---------------------------------------------------------------- 학습
+/** 체크한 정상 패킷 ID 목록과 하이퍼파라미터(epochs/lr/support/query/filters)로 AI 학습을 요청하는 모달. */
 function TrainModal({ mac, ids, onClose, onStarted }: { mac: string; ids: number[]; onClose: () => void; onStarted: () => void }) {
   const [name, setName] = useState("");
   const [p, setP] = useState({ epochs: "20", lr: "0.00005", support: "5", query: "8", filters: "20" });
@@ -465,17 +641,38 @@ function TrainModal({ mac, ids, onClose, onStarted }: { mac: string; ids: number
 }
 
 // ---------------------------------------------------------------- 추론 테스트
-function InferTab({ mac, models }: { mac: string; models: AiModel[] }) {
+const MAX_BATCH_INFER = 200;
+
+/**
+ * '추론 테스트' 탭 컴포넌트.
+ * 준비 완료(`ready`) 모델 중 하나를 골라 단건 또는 체크한 최대 200건에 대해 순차 수동 추론을 실행하고,
+ * 하단에 수동 추론 테스트 이력 조회 및 개별/일괄 삭제 기능을 제공한다.
+ */
+function InferTab({
+  mac,
+  models,
+  initialModel,
+  limits,
+}: {
+  mac: string;
+  models: AiModel[];
+  initialModel?: number;
+  limits?: { minTrainPackets: number; maxTrainPackets: number };
+}) {
   const { canOperate } = useAuth();
   const toast = useToast();
   const ready = models.filter((m) => m.status === "ready");
-  const [modelId, setModelId] = useState<number>(0);
-  const [f, setF] = useState<PacketFilter>({ start: today(-7), end: today(), analyzed: "", anomaly: "", page: 1, size: 20 });
+  const [modelId, setModelId] = useState<number>(initialModel || 0);
+  const [f, setF] = useState<PacketFilter>(initialFilter);
   const [tick, setTick] = useState(0);
+  const [packetId, setPacketId] = useState<number | null>(null);
+  const [lay, setLay] = useModelLayout();
+  const q = { mac, ...filterQuery(f) };
   const list = useLoad(
-    (signal) => api.get<Paged<PacketRow>>(`/api/models/packets${qs({ mac, ...f, manualModel: modelId || undefined })}`, { signal }),
-    [mac, f.start, f.end, f.analyzed, f.anomaly, f.page, f.size, modelId, tick],
+    (signal) => api.get<Paged<PacketRow>>(`/api/models/packets${qs({ ...q, manualModel: modelId || undefined })}`, { signal }),
+    [JSON.stringify(q), modelId, tick],
   );
+  void limits;
   const history = useLoad(
     (signal) => api.get<Paged<InferHistoryRow>>(`/api/models/history${qs({ mac, source: "manual", size: 50 })}`, { signal }),
     [mac, tick],
@@ -488,9 +685,24 @@ function InferTab({ mac, models }: { mac: string; models: AiModel[] }) {
   }, [ready, modelId]);
   useEffect(() => setSelected(new Set()), [mac]);
 
-  const runInfer = async () => {
-    const ids = [...selected];
+  const selectAll = async () => {
+    try {
+      const res = await api.get<{ total: number; limit: number; ids: [number, string][] }>(`/api/models/packets${qs({ ...q, ids: 1 })}`);
+      const picked = res.ids.slice(0, MAX_BATCH_INFER).map((r) => r[0]);
+      setSelected(new Set(picked));
+      if (res.total > picked.length) toast.info(`조건에 맞는 ${res.total}건 중 최근 ${picked.length}건만 골랐습니다(일괄 추론 최대 ${MAX_BATCH_INFER}건).`);
+    } catch (err) {
+      toast.error(err);
+    }
+  };
+
+  const runInfer = async (only?: number) => {
+    const ids = only ? [only] : [...selected];
     if (!modelId || !ids.length) return;
+    if (ids.length > MAX_BATCH_INFER) {
+      toast.error(new Error(`일괄 추론은 한 번에 최대 ${MAX_BATCH_INFER}건입니다.`));
+      return;
+    }
     setProgress({ done: 0, total: ids.length });
     let failed = 0;
     for (let i = 0; i < ids.length; i += 1) {
@@ -520,7 +732,7 @@ function InferTab({ mac, models }: { mac: string; models: AiModel[] }) {
 
   const rows = list.data?.rows || [];
   return (
-    <div className="model-two-col">
+    <div className={`model-two-col${lay.narrow ? " narrow" : ""}`}>
       <section className="card">
         <div className="row" style={{ marginBottom: 8 }}>
           <label className="field grow">
@@ -535,12 +747,29 @@ function InferTab({ mac, models }: { mac: string; models: AiModel[] }) {
             </select>
           </label>
           {canOperate && (
-            <button type="button" disabled={!!progress || !modelId || !selected.size} onClick={() => void runInfer()}>
-              {progress ? `추론 중 ${progress.done}/${progress.total}` : `선택 ${selected.size}건 추론`}
-            </button>
+            <>
+              <button type="button" className="ghost" disabled={!!progress || !modelId || !packetId} onClick={() => packetId && void runInfer(packetId)} title="목록에서 누른(그래프로 보는) 패킷 1건">
+                고른 데이터 1건 추론
+              </button>
+              <button type="button" disabled={!!progress || !modelId || !selected.size || selected.size > MAX_BATCH_INFER} onClick={() => void runInfer()}>
+                {progress ? `추론 중 ${progress.done}/${progress.total}` : `체크한 ${selected.size}건 일괄 추론`}
+              </button>
+            </>
           )}
         </div>
         <PacketFilterBar f={f} onChange={setF} />
+        <div className="row center" style={{ margin: "6px 0 0" }}>
+          <span className="muted small">
+            전체 {list.data?.total ?? 0}건 · 체크 {selected.size}건 (최대 {MAX_BATCH_INFER})
+          </span>
+          <span className="grow" />
+          <button type="button" className="small ghost" onClick={() => void selectAll()}>
+            조건 전체 선택
+          </button>
+          <button type="button" className="small ghost" disabled={!selected.size} onClick={() => setSelected(new Set())}>
+            선택 해제
+          </button>
+        </div>
         {progress && (
           <div className="progress" style={{ marginTop: 8 }}>
             <i style={{ width: `${(progress.done / progress.total) * 100}%` }} />
@@ -569,8 +798,8 @@ function InferTab({ mac, models }: { mac: string; models: AiModel[] }) {
             </thead>
             <tbody>
               {rows.map((r) => (
-                <tr key={r.id} className={selected.has(r.id) ? "sel" : ""}>
-                  <td>
+                <tr key={r.id} className={`click${packetId === r.id ? " sel" : ""}`} onClick={() => setPacketId(r.id)}>
+                  <td onClick={(e) => e.stopPropagation()}>
                     <input
                       type="checkbox"
                       checked={selected.has(r.id)}
@@ -594,6 +823,9 @@ function InferTab({ mac, models }: { mac: string; models: AiModel[] }) {
         </div>
         <Pager page={list.data?.page || 1} pages={list.data?.pages || 1} onPage={(p) => setF({ ...f, page: p })} />
       </section>
+      <div className="page" style={{ minWidth: 0 }}>
+      <LayoutBar lay={lay} setLay={setLay} />
+      <PacketView packetId={packetId} lay={lay} showHistory={false} />
       <section className="card">
         <header className="card-head">
           <h2>테스트 이력</h2>
@@ -606,7 +838,7 @@ function InferTab({ mac, models }: { mac: string; models: AiModel[] }) {
             </span>
           )}
         </header>
-        <div className="table-wrap" style={{ maxHeight: 640 }}>
+        <div className="table-wrap" style={{ maxHeight: 360 }}>
           <table className="data">
             <thead>
               <tr>
@@ -643,11 +875,16 @@ function InferTab({ mac, models }: { mac: string; models: AiModel[] }) {
           {!history.data?.rows.length && <Empty>수동 테스트 이력이 없습니다.</Empty>}
         </div>
       </section>
+      </div>
     </div>
   );
 }
 
 // ---------------------------------------------------------------- 모델 관리
+/**
+ * '모델 관리' 탭 컴포넌트(진단모델 페이지와 `SettingsPage`의 '진단모델' 탭에서 공용으로 사용).
+ * 공용 기본 모델과 선택 센서 전용 모델 목록을 표시하고, 실시간 자동 추론 적용 및 상세 모달 열기를 제공한다.
+ */
 export function ModelsTab({
   mac,
   models,
@@ -719,6 +956,7 @@ export function ModelsTab({
       {detailId && (
         <ModelDetailModal
           id={detailId}
+          mac={mac}
           canEdit={canOperate}
           isAdmin={isAdmin}
           onClose={() => setDetailId(null)}
@@ -729,19 +967,26 @@ export function ModelsTab({
   );
 }
 
+/**
+ * 단일 AI 모델의 메타데이터·학습 점수 분포 그래프·적용 센서 목록을 확인하고,
+ * 이름 변경·임계치 조정·모델 삭제 및 학습 데이터/추론 테스트 바로가기를 제공하는 상세 모달.
+ */
 function ModelDetailModal({
   id,
+  mac,
   canEdit,
   isAdmin,
   onClose,
   onChanged,
 }: {
   id: number;
+  mac: string;
   canEdit: boolean;
   isAdmin: boolean;
   onClose: () => void;
   onChanged: () => void;
 }) {
+  const navigate = useNavigate();
   const detail = useLoad((signal) => api.get<AiModelDetail>(`/api/models/${id}`, { signal }), [id]);
   const [name, setName] = useState("");
   const [threshold, setThreshold] = useState("");
@@ -821,6 +1066,22 @@ function ModelDetailModal({
             <dd>{m.appliedDevices.length ? m.appliedDevices.map((d) => d.displayName || d.mac).join(", ") : "없음"}</dd>
           </dl>
           {scores.length > 0 && <GraphCard title="학습 데이터 점수" series={scores} xLabel="샘플" yLabel="이상 점수" height={220} />}
+          <div className="row">
+            {!m.isDefault && m.mac !== "*" && (
+              <button type="button" className="ghost small" onClick={() => (onClose(), navigate(`/models?mac=${encodeURIComponent(m.mac)}&tab=data&trainOf=${m.id}`))}>
+                학습 데이터 보기
+              </button>
+            )}
+            {m.status === "ready" && (
+              <button
+                type="button"
+                className="ghost small"
+                onClick={() => (onClose(), navigate(`/models?mac=${encodeURIComponent(m.mac === "*" ? mac : m.mac)}&tab=infer&model=${m.id}`))}
+              >
+                추론 테스트로 이동
+              </button>
+            )}
+          </div>
           {canEdit && (
             <div className="row">
               {!m.isDefault && (

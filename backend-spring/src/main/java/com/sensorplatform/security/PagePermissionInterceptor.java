@@ -10,31 +10,49 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 /**
- * 역할의 허용 페이지/탭(app_role.allowed_pages)을 백엔드 API 경로에도 강제한다.
- * 화면 메뉴만 숨겨도 URL/API 직접 호출로 우회되지 않도록 차단한다.
+ * 역할의 허용 페이지/탭({@code app_role.allowed_pages})을 백엔드 {@code /api/**} 경로에 강제하는 MVC 인터셉터.
+ * <p>
+ * 프론트엔드 메뉴를 숨기는 것만으로 끝내지 않고, URL·API 직접 호출로 권한 없는 기능에 접근하려는 우회를
+ * 컨트롤러 실행 전에 403({@code FORBIDDEN_ROLE})으로 차단한다.
  */
 @Component
 public class PagePermissionInterceptor implements HandlerInterceptor {
 
     private final RoleService roleService;
 
+    /**
+     * 페이지 권한 인터셉터를 초기화한다.
+     *
+     * @param roleService 역할별 허용 페이지·권한 조회 서비스
+     */
     public PagePermissionInterceptor(RoleService roleService) {
         this.roleService = roleService;
     }
 
+    /**
+     * 요청 URI와 인증 사용자의 역할 허용 페이지 목록을 대조해 접근 가능 여부를 검증한다.
+     *
+     * @param req     HTTP 요청
+     * @param res     HTTP 응답
+     * @param handler 매핑된 핸들러
+     * @return 접근 허용 시 {@code true} (거부 시 {@link ApiException} 발생)
+     */
     @Override
     public boolean preHandle(HttpServletRequest req, HttpServletResponse res, Object handler) {
         String uri = req.getRequestURI();
         if (uri == null || !uri.startsWith("/api/")) return true;
 
+        // 미인증 요청은 Spring Security 필터가 처리하므로 여기서는 통과시킨다.
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth == null || !(auth.getPrincipal() instanceof AppUserPrincipal user)) {
             return true;
         }
+        // 관리자 역할(ADMIN 또는 is_admin=1)은 모든 페이지 API 접근을 허용한다.
         if (roleService.isAdmin(user)) {
             return true;
         }
 
+        // API 경로 접두어별 필요 페이지/탭 키 매핑 검사 (구체 경로를 일반 경로보다 먼저 판별)
         if (uri.startsWith("/api/monitor")) {
             requireAny(user, "monitor");
         } else if (uri.equals("/api/analysis/ultrasonic-db")) {
@@ -42,7 +60,7 @@ public class PagePermissionInterceptor implements HandlerInterceptor {
         } else if (uri.equals("/api/analysis/mems-correction")) {
             requireAny(user, "analysis", "settings.mems");
         } else if (uri.equals("/api/analysis/defaults")) {
-            requireAny(user, "analysis", "settings.stat", "settings.mems", "settings.ultradb");
+            requireAny(user, "analysis", "monitor", "settings.stat", "settings.mems", "settings.ultradb");
         } else if (uri.startsWith("/api/analysis")) {
             requireAny(user, "analysis");
         } else if (uri.startsWith("/api/models")) {
@@ -61,6 +79,12 @@ public class PagePermissionInterceptor implements HandlerInterceptor {
         return true;
     }
 
+    /**
+     * 사용자가 지정된 페이지 키 중 하나 이상을 보유하지 않으면 403 예외를 발생시킨다.
+     *
+     * @param user 인증 사용자
+     * @param keys 허용 페이지 키 후보(OR 조건)
+     */
     private void requireAny(AppUserPrincipal user, String... keys) {
         if (!roleService.hasAnyPage(user, keys)) {
             throw ApiException.forbidden("FORBIDDEN_ROLE", "해당 화면 또는 기능에 대한 접근 권한이 없습니다.");

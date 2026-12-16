@@ -1,9 +1,15 @@
-"""커서(worker_cursor) + inserted_at 3초 안정구간 기반 속도 제한 순차 자동 추론 워커.
+"""커서(`worker_cursor`) + `inserted_at` 안정구간 기반 속도 제한 순차 초음파 자동 추론 워커.
 
-아키텍처 1.2 · 4.1 · 보완사항 1.3:
-- id > cursor AND inserted_at < NOW(3) - 3초 조건으로 커밋 역전 누락을 원천 차단한다.
-- AI 재시작·다운타임 중 밀린 패킷도 건너뛰지 않고 전부 순차 추론하되,
-  AUTO_INFER_MAX_PER_SEC 속도 제한을 걸어 실시간·수동 API 요청을 보호한다.
+역할 및 책임:
+- `id > cursor AND inserted_at < NOW(3) - stable_window_s` 조건으로 패킷을 조회해
+  동시 트랜잭션 커밋 순서 역전으로 인한 패킷 누락을 차단한다.
+- AI 재시작·다운타임 중 적체된 패킷도 건너뛰지 않고 순차 처리하되,
+  `AUTO_INFER_MAX_PER_SEC` 속도 제한을 걸어 실시간 수동 API 요청 지연을 방지한다.
+- 영구 디코드 불가 패킷(`ValueError`)은 경고 후 커서를 진행하고, AI/DB 일시 장애 시에는
+  커서를 멈추어 다음 주기에 재시도함으로써 이상 판정 누락을 방지한다.
+
+주요 연동 대상:
+- `app.db.Database`(`worker_cursor`, `packet`, `app_setting`), `app.ai.ai_service.AiService`, `app.main`.
 """
 
 from __future__ import annotations
@@ -23,7 +29,10 @@ CURSOR_KEY = "auto_infer"
 
 
 class AutoInferWorker:
+    """초음파 패킷을 커서 기반으로 순차 자동 추론하는 데몬 워커."""
+
     def __init__(self, settings: Settings, db: Database, ai_service: AiService) -> None:
+        """폴링·안정구간·속도제한 설정, DB, AI 서비스와 누적 카운터를 초기화한다."""
         self.settings = settings
         self.db = db
         self.ai = ai_service
@@ -34,6 +43,7 @@ class AutoInferWorker:
         self.total_skipped = 0
 
     def start(self) -> None:
+        """자동 추론 데몬 스레드(`worker-auto-infer`)를 시작한다(이미 실행 중이면 무시)."""
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
@@ -47,18 +57,21 @@ class AutoInferWorker:
         )
 
     def stop(self, timeout: float = 5.0) -> None:
+        """중지 이벤트를 설정하고 데몬 스레드 종료를 최대 `timeout`초 대기한다."""
         self._stop.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
         self._thread = None
 
     def _is_globally_enabled(self) -> bool:
+        """`app_setting.auto_infer.enabled` 전역 자동 추론 스위치 값을 조회한다(미설정 시 True)."""
         setting = self.db.get_setting("auto_infer")
         if isinstance(setting, dict):
             return bool(setting.get("enabled", True))
         return True
 
     def _wait_rate_limit(self) -> None:
+        """초당 최대 추론 횟수(`auto_infer_rate_limit_hz`)를 넘지 않도록 최소 간격만큼 대기한다."""
         min_gap = 1.0 / max(0.1, self.settings.auto_infer_rate_limit_hz)
         now = time.monotonic()
         wait = (self._last_infer_ts + min_gap) - now
@@ -67,7 +80,7 @@ class AutoInferWorker:
         self._last_infer_ts = time.monotonic()
 
     def run_once(self) -> dict[str, Any]:
-        """안정구간을 통과한 다음 배치(최대 batch_size건)를 순차 처리한다."""
+        """안정구간을 통과한 다음 배치(최대 `auto_infer_batch_size`건)를 순차 처리하고 커서를 전진시킨다."""
         cursor_id = self.db.get_cursor(CURSOR_KEY)
         rows = self.db.fetch_stable_packets_after(
             cursor_id=cursor_id,
@@ -86,6 +99,7 @@ class AutoInferWorker:
             if self._stop.is_set():
                 break
             pid = int(row["id"])
+            # 전역 자동 추론 OFF이거나 초음파 이외 센서 패킷은 추론 없이 커서만 전진한다.
             if not enabled or str(row.get("sensor_type") or "").upper() != "ULTRASONIC":
                 last_processed_id = pid
                 skipped += 1
@@ -118,6 +132,7 @@ class AutoInferWorker:
         return {"fetched": len(rows), "inferred": inferred, "skipped": skipped, "cursor": last_processed_id}
 
     def _loop(self) -> None:
+        """중지 신호 전까지 배치를 반복 처리한다(밀린 배치가 가득 차면 대기 없이 즉시 이어서 처리)."""
         while not self._stop.is_set():
             try:
                 res = self.run_once()

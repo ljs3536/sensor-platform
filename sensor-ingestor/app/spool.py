@@ -1,4 +1,14 @@
-"""MariaDB 장애 시 패킷·설정을 디스크(/data/spool/*.jsonl)에 안전하게 적재하고 복구 후 재적재하는 스풀 저장소."""
+"""크래시 안전 디스크 JSONL 스풀(`spool/*.jsonl`) 및 불량 레코드 격리(`quarantine/*.jsonl`) 저장소 모듈.
+
+역할 및 책임:
+- MariaDB 연결 장애·일시 오류·쓰기 큐 포화·종료 시 미처리 작업 발생 시 패킷과 설정을
+  `fsync` 기반으로 로컬 디스크에 영구 기록해 유실 0건을 보장한다.
+- DB 복구 후 가장 오래된 파일부터 시간순으로 안전하게 재적재(활성 파일 회전/분리)하고,
+  DB 제약 위반 등 데이터 자체 오류 레코드는 재시도 루프를 막지 않도록 `quarantine/`으로 격리 보존한다.
+
+주요 연동 대상:
+- 로컬 파일 스토리지(`/data/spool`, `/data/spool/quarantine`), `app.config`(KST), `app.db_writer`, `app.main`.
+"""
 
 from __future__ import annotations
 
@@ -26,6 +36,15 @@ class SpoolStore:
     """
 
     def __init__(self, spool_dir: Path, max_records_per_file: int = 500) -> None:
+        """스풀 디렉터리를 초기화하고 활성 파일 회전 기준 레코드 수를 설정한다.
+
+        Args:
+            spool_dir: 스풀 JSONL 파일이 저장될 루트 디렉터리 경로.
+            max_records_per_file: 단일 스풀 파일에 기록할 최대 레코드 수(도달 시 자동 회전).
+
+        Side Effects:
+            `spool_dir` 디렉터리가 없으면 생성한다.
+        """
         self.spool_dir = Path(spool_dir)
         self.spool_dir.mkdir(parents=True, exist_ok=True)
         self.max_records_per_file = max(1, int(max_records_per_file))
@@ -37,12 +56,24 @@ class SpoolStore:
         self._quarantined = 0
 
     def _new_file_path(self) -> Path:
+        """시간순 정렬이 보장되는 새 스풀 파일 경로(`spool_YYYYMMDD_HHMMSS_ffffff_PID_SEQ.jsonl`)를 생성한다."""
         self._seq += 1
         stamp = datetime.now(KST).strftime("%Y%m%d_%H%M%S_%f")
         return self.spool_dir / f"spool_{stamp}_{os.getpid()}_{self._seq:06d}.jsonl"
 
     def append(self, op: str, data: dict[str, Any]) -> Path:
-        """스풀에 레코드 1건을 기록하고 fsync까지 완료한다."""
+        """스풀 파일에 작업 레코드 1건을 기록하고 `flush` + `os.fsync`까지 완료한다.
+
+        Args:
+            op: 작업 종류(`'packet'`, `'sensor_config'`, `'app_setting'` 등).
+            data: 직렬화할 페이로드 dict.
+
+        Returns:
+            레코드가 기록된 스풀 파일의 `Path`.
+
+        Side Effects:
+            디스크에 JSONL 1줄을 추가하고 파일 디스크립터를 fsync한다.
+        """
         record = {
             "op": op,
             "spooled_at": time.time(),
@@ -51,6 +82,7 @@ class SpoolStore:
         line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
         with self._lock:
             self.spool_dir.mkdir(parents=True, exist_ok=True)
+            # 활성 파일이 없거나 파일당 최대 레코드 수에 도달하면 새 파일로 회전
             if self._active_path is None or self._active_count >= self.max_records_per_file:
                 self._active_path = self._new_file_path()
                 self._active_count = 0
@@ -58,12 +90,15 @@ class SpoolStore:
             with open(path, "a", encoding="utf-8") as fp:
                 fp.write(line)
                 fp.flush()
-                os.fsync(fp.fileno())
+                os.fsync(fp.fileno())  # OS 페이지 캐시까지 디스크 반영(SIGKILL 유실 방지)
             self._active_count += 1
             return path
 
     def rotate(self) -> None:
-        """현재 활성 스풀 파일을 닫아 재적재 대상으로 확정한다."""
+        """현재 활성 스풀 파일 포인터를 해제(freeze)해 재적재 가능한 완료 파일로 확정한다.
+
+        이후 들어오는 새 `append()` 호출은 별도의 새 파일에 기록되어 재적재/삭제 경합을 피한다.
+        """
         with self._lock:
             self._active_path = None
             self._active_count = 0
@@ -71,7 +106,12 @@ class SpoolStore:
     def list_pending_files(self, include_active: bool = True) -> list[Path]:
         """재적재 대기 중인 스풀 파일 목록을 시간순(파일명 오름차순)으로 반환한다.
 
-        include_active=False 이면 현재 append 중인 활성 파일을 제외한다(재적재 경합 방지).
+        Args:
+            include_active: False이면 현재 `append()` 중인 활성 파일을 제외해
+                재적재 후 파일 삭제 시 신규 레코드가 함께 삭제되는 경합을 방지한다.
+
+        Returns:
+            비어 있지 않은 대기 `.jsonl` 파일 경로 리스트.
         """
         with self._lock:
             if not self.spool_dir.exists():
@@ -90,10 +130,20 @@ class SpoolStore:
             )
 
     def pending_count(self) -> int:
+        """현재 디스크에 대기 중인 스풀 파일 개수를 반환한다."""
         return len(self.list_pending_files())
 
     def iter_records(self, path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
-        """스풀 파일의 JSONL 레코드를 순회한다. 깨진 꼬리 줄(SIGKILL 중반 쓰기 등)은 건너뛴다."""
+        """스풀 파일의 JSONL 레코드를 줄 번호와 함께 순회한다.
+
+        비정상 종료(SIGKILL 등)로 마지막 줄이 잘린 경우 해당 깨진 줄만 건너뛰고 정상 줄은 모두 복구한다.
+
+        Args:
+            path: 읽을 스풀 파일 경로.
+
+        Yields:
+            `(lineno, record_dict)` 튜플.
+        """
         with open(path, "r", encoding="utf-8") as fp:
             for lineno, raw in enumerate(fp, 1):
                 line = raw.strip()
@@ -102,12 +152,27 @@ class SpoolStore:
                 try:
                     obj = json.loads(line)
                 except json.JSONDecodeError:
+                    # 크래시 도중 반쯤 써진 손상 라인은 무시하고 다음 라인 진행
                     continue
                 if isinstance(obj, dict) and "op" in obj and isinstance(obj.get("data"), dict):
                     yield lineno, obj
 
     def quarantine(self, op: str, data: dict[str, Any], error: str) -> Path:
-        """DB가 데이터 오류로 거부한 레코드를 quarantine/*.jsonl 에 fsync 보존한다(재적재·삭제 대상 아님)."""
+        """DB가 데이터 오류(CHECK 위반 등)로 거부한 레코드를 `quarantine/`에 fsync 보존한다.
+
+        격리 파일은 자동 재적재·삭제 대상에서 제외되어 사후 원인 분석 및 수동 복구에 사용된다.
+
+        Args:
+            op: 원래 작업 종류(`'packet'`, `'csv_packet'`, `'sensor_config'`, `'app_setting'` 등).
+            data: 거부된 원본 페이로드 dict.
+            error: DB가 반환한 오류 메시지.
+
+        Returns:
+            기록된 일별 격리 파일(`quarantine_YYYYMMDD.jsonl`)의 `Path`.
+
+        Side Effects:
+            `quarantine/` 디렉터리를 생성하고 일별 JSONL 파일에 레코드를 fsync 기록한다.
+        """
         record = {
             "op": op,
             "error": str(error),
@@ -126,12 +191,19 @@ class SpoolStore:
             return path
 
     def quarantined_count(self) -> int:
-        """이번 기동 이후 격리된 레코드 수."""
+        """이번 프로세스 기동 이후 `quarantine/`에 격리된 누적 레코드 수를 반환한다."""
         with self._lock:
             return self._quarantined
 
     def remove(self, path: Path) -> None:
-        """재적재 완료된 스풀 파일을 삭제한다."""
+        """DB 커밋이 완료된 스풀 파일을 디스크에서 삭제한다.
+
+        Args:
+            path: 삭제할 스풀 파일 경로.
+
+        Side Effects:
+            파일이 활성 경로와 같으면 활성 포인터를 초기화하고 디스크에서 파일을 제거한다.
+        """
         with self._lock:
             if self._active_path == path:
                 self._active_path = None

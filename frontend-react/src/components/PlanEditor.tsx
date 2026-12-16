@@ -1,8 +1,9 @@
 /**
- * 설정 > 평면도 배치 탭 (기존 web_db / web_ultrasonic settings.html#plan + site.js 편집 모드 이식).
- * - 평면도 추가 / 이미지 교체 / 이름·순서 변경 / 삭제
- * - 오른쪽 센서 팔레트에서 드래그해 평면도 위 배치, 배치된 마커 드래그 이동·× 삭제
- * - '배치 저장'으로 PUT /api/site/placements 단일 트랜잭션 저장
+ * 설정 > 평면도 배치 편집기 컴포넌트 (ADMIN 전용, 기존 settings.html#plan + site.js 편집 모드 이식).
+ * - 담당 기능: 평면도 이미지 등록/교체/이름·정렬순서 수정/삭제, 센서 드래그 앤 드롭 배치, 배치 마커 이동·해제, 일괄 저장.
+ * - 주요 연동 API: `GET/POST /api/site/plans`, `PATCH/DELETE /api/site/plans/{id}`,
+ *   `PUT /api/site/plans/{id}/image`, `PUT /api/site/placements`, `GET /api/devices?named=true`.
+ * - 주요 하위 컴포넌트: `PlanUploadModal`, `PlanRenameModal`, `PlanImageModal`, `SensorKindSvg`.
  */
 import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as RPointerEvent } from "react";
 import { api } from "../api/client";
@@ -12,10 +13,14 @@ import { Empty, ErrorBox, Modal, useAction, useLoad, useToast } from "./ui";
 import { deviceLabel } from "../lib/format";
 import { sensorKind } from "../lib/devices";
 
+/**
+ * 평면도 목록과 이름 지정 센서를 불러와 드래그 기반 센서 위치 배치를 편집하는 메인 컴포넌트.
+ */
 export default function PlanEditor() {
   const toast = useToast();
   const plans = useLoad((signal) => api.get<{ plans: FloorPlan[]; placements: Placement[] }>("/api/site/plans", { signal }), []);
   const devices = useLoad((signal) => api.get<{ items: Device[] }>("/api/devices?named=true", { signal }), []);
+  // 현재 선택된 평면도 ID, 미저장 배치 초안(draft), 변경 여부(dirty), 활성 모달 상태
   const [selectedId, setSelectedId] = useState<number>(0);
   const [draft, setDraft] = useState<Placement[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -29,6 +34,7 @@ export default function PlanEditor() {
   const devList = devices.data?.items || [];
   const byDev = useMemo(() => new Map(devList.map((d) => [d.mac, d])), [devList]);
 
+  // 서버에서 평면도/배치 데이터를 다시 받으면 편집 초안을 서버 상태와 동기화한다.
   useEffect(() => {
     if (plans.data) {
       setDraft(plans.data.placements.map((p) => ({ ...p })));
@@ -36,6 +42,7 @@ export default function PlanEditor() {
     }
   }, [plans.data]);
 
+  // 선택 중인 평면도가 삭제되었거나 초기 상태이면 첫 번째 평면도를 자동 선택한다.
   useEffect(() => {
     if (planList.length && !planList.some((p) => p.id === selectedId)) {
       setSelectedId(planList[0].id);
@@ -47,6 +54,7 @@ export default function PlanEditor() {
   const placementByMac = useMemo(() => new Map(draft.map((p) => [p.mac, p])), [draft]);
   const planNameById = useMemo(() => new Map(planList.map((p) => [p.id, p.name])), [planList]);
 
+  // 화면 포인터 좌표를 도면 크기 기준 0~1 정규화 비율(소수 4자리)로 변환한다.
   const clamp01 = (v: number) => Math.max(0, Math.min(1, Math.round(v * 10000) / 10000));
   const posFromEvent = (clientX: number, clientY: number) => {
     const r = stageRef.current?.getBoundingClientRect();
@@ -54,17 +62,20 @@ export default function PlanEditor() {
     return { x: clamp01((clientX - r.left) / r.width), y: clamp01((clientY - r.top) / r.height) };
   };
 
+  // 지정 MAC을 현재 평면도의 (x, y) 좌표에 배치하거나 기존 좌표를 갱신한다(다른 평면도에 있던 MAC은 이동됨).
   const placeMac = (mac: string, x: number, y: number) => {
     if (!current) return;
     setDraft((cur) => [...cur.filter((p) => p.mac !== mac), { mac, planId: current.id, x, y }]);
     setDirty(true);
   };
 
+  // 지정 MAC의 배치를 초안에서 제거한다.
   const removeMac = (mac: string) => {
     setDraft((cur) => cur.filter((p) => p.mac !== mac));
     setDirty(true);
   };
 
+  // 우측 센서 목록에서 도면 위로 드롭했을 때 MAC을 해당 위치에 배치한다.
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     const mac = e.dataTransfer.getData("text/plain");
@@ -72,6 +83,7 @@ export default function PlanEditor() {
     if (mac && pos) placeMac(mac, pos.x, pos.y);
   };
 
+  // 배치된 마커 포인터 드래그 시작/이동/종료 핸들러(삭제 × 버튼 클릭은 제외)
   const onMarkerDown = (mac: string, e: RPointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest(".marker-remove")) return;
     e.stopPropagation();
@@ -89,6 +101,7 @@ export default function PlanEditor() {
     if (dragging.current === mac) dragging.current = null;
   };
 
+  // 전체 평면도의 센서 배치 초안을 단일 PUT 트랜잭션으로 서버에 저장한다.
   const saveAll = () =>
     run(
       () =>
@@ -100,6 +113,7 @@ export default function PlanEditor() {
       if (r !== undefined) plans.reload();
     });
 
+  // 현재 선택된 평면도와 그 위 배치 정보를 서버에서 삭제한다.
   const deleteCurrent = () => {
     if (!current) return;
     if (!window.confirm(`평면도 '${current.name}'와 해당 배치 정보를 삭제할까요?`)) return;
@@ -308,6 +322,7 @@ export default function PlanEditor() {
   );
 }
 
+/** 새 평면도 이름·정렬 순서·이미지 파일을 업로드하는 모달(`POST /api/site/plans`). */
 function PlanUploadModal({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState("");
   const [sortOrder, setSortOrder] = useState("0");
@@ -360,6 +375,7 @@ function PlanUploadModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
   );
 }
 
+/** 기존 평면도의 표시 이름과 정렬 순서를 수정하는 모달(`PATCH /api/site/plans/{id}`). */
 function PlanRenameModal({ plan, onClose, onSaved }: { plan: FloorPlan; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState(plan.name);
   const [sortOrder, setSortOrder] = useState(String(plan.sortOrder));
@@ -400,6 +416,7 @@ function PlanRenameModal({ plan, onClose, onSaved }: { plan: FloorPlan; onClose:
   );
 }
 
+/** 기존 평면도의 배경 이미지 파일만 교체하는 모달(`PUT /api/site/plans/{id}/image`). */
 function PlanImageModal({ plan, onClose, onSaved }: { plan: FloorPlan; onClose: () => void; onSaved: () => void }) {
   const [file, setFile] = useState<File | null>(null);
   const { busy, run } = useAction();
@@ -439,6 +456,7 @@ function PlanImageModal({ plan, onClose, onSaved }: { plan: FloorPlan; onClose: 
   );
 }
 
+/** 업로드 전 브라우저에서 이미지의 원본 가로·세로 픽셀 크기(비율 계산용)를 비동기로 읽는다. */
 function readImageSize(file: File): Promise<{ width: number; height: number }> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);

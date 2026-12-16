@@ -1,7 +1,17 @@
-/** spring-api 응답 타입(통합-API-상세명세서 Part 1, 실제 응답 기준). */
+/**
+ * spring-api 백엔드 REST 응답·요청 DTO 타입 정의 모음(통합-API-상세명세서 Part 1, 실제 응답 기준).
+ * - 담당 영역: 인증·역할·페이지 권한, 센서 현황·평면도·이벤트, 장치·사용자·그룹·감사로그,
+ *   초음파 AI 진단모델·추론 이력, 진동·초음파 분석(FFT/PSD/속도 이력/내보내기),
+ *   실시간 수신 모니터, 진동·초음파 통계, 통계 기준 프로파일, CSV 가져오기 상태.
+ * - 주요 사용처: `api/client.ts`, `auth/AuthContext.tsx`, 모든 페이지 및 데이터 시각화 컴포넌트.
+ */
 
+// ---------------------------------------------------------------- 인증 · 역할 · 권한
+
+/** 역할 코드(기본 시스템 역할 ADMIN/OPERATOR/VIEWER 및 사용자 정의 역할 코드). */
 export type Role = string;
 
+/** 동적 역할 정의 DTO(`GET /api/admin/roles`). */
 export interface RoleDef {
   code: string;
   name: string;
@@ -13,6 +23,7 @@ export interface RoleDef {
   userCount?: number;
 }
 
+/** 역할 권한 매트릭스에 표시되는 메뉴·하위 탭 카탈로그 항목. */
 export interface PageCatalogItem {
   key: string;
   group: string;
@@ -21,6 +32,7 @@ export interface PageCatalogItem {
   adminOnly: boolean;
 }
 
+/** 현재 로그인한 사용자 프로필 및 유효 권한 정보(`GET /api/auth/me`, `POST /api/auth/login`). */
 export interface Me {
   id: number;
   username: string;
@@ -34,8 +46,12 @@ export interface Me {
   allMacs: boolean;
 }
 
+// ---------------------------------------------------------------- 센서 현황 · 평면도 · 알림 이벤트
+
+/** 센서 현황 판정 상태 코드(심각도 순: alarm > lost > warn > late > caution > good > ok > idle). */
 export type SiteStateName = "alarm" | "lost" | "warn" | "late" | "caution" | "good" | "ok" | "idle";
 
+/** 센서 현황 대시보드용 단일 센서 상태 요약 DTO(`GET /api/site/status`). */
 export interface SiteSensor {
   mac: string;
   displayName: string;
@@ -70,12 +86,14 @@ export interface SiteSensor {
   aiModelName: string | null;
 }
 
+/** 센서 현황 전체 응답(센서 목록, 상태별 건수, 실시간 수집기 연결 상태). */
 export interface SiteStatus {
   sensors: SiteSensor[];
   counts: { total: number; state?: Record<string, number> };
   receiver: { connected: boolean; active: boolean; dbOk: boolean };
 }
 
+/** 평면도 메타 정보(`GET /api/site/plans`). */
 export interface FloorPlan {
   id: number;
   name: string;
@@ -86,6 +104,7 @@ export interface FloorPlan {
   createdAt: string;
 }
 
+/** 평면도 위 센서 마커 배치 좌표(0~1 정규화 비율 좌표 `x`, `y`). */
 export interface Placement {
   mac: string;
   planId: number;
@@ -94,6 +113,7 @@ export interface Placement {
   updatedAt?: string;
 }
 
+/** 센서 상태 전이 알림 이벤트 및 확인(ack) 기록(`GET /api/site/events`). */
 export interface SiteEvent {
   id: number;
   mac: string;
@@ -108,6 +128,9 @@ export interface SiteEvent {
   ackNote: string;
 }
 
+// ---------------------------------------------------------------- 장치 · 관리자(사용자·그룹·감사로그)
+
+/** 장치 마스터 및 최신 수신 메타·평가 구간·자동 추론 설정 DTO(`GET /api/devices`). */
 export interface Device {
   mac: string;
   displayName: string;
@@ -133,6 +156,7 @@ export interface Device {
   configUpdatedAt?: string | null;
 }
 
+/** 관리자 화면용 사용자 계정 정보 DTO(`GET /api/admin/users`). */
 export interface AdminUser {
   id: number;
   username: string;
@@ -147,6 +171,7 @@ export interface AdminUser {
   locked: boolean;
 }
 
+/** 계층형 센서 접근 권한 그룹 DTO(`GET /api/admin/groups`). */
 export interface Group {
   id: number;
   parentId: number | null;
@@ -157,6 +182,7 @@ export interface Group {
   userCount: number;
 }
 
+/** 시스템 보안·설정 변경 감사 로그 한 건 DTO(`GET /api/admin/audit-logs`). */
 export interface AuditLog {
   id: number;
   userId: number | null;
@@ -168,6 +194,7 @@ export interface AuditLog {
   createdAt: string;
 }
 
+/** Spring 스타일 0-기반 페이지네이션 응답 래퍼(`items` 기반). */
 export interface Page<T> {
   items: T[];
   total: number;
@@ -175,6 +202,9 @@ export interface Page<T> {
   size: number;
 }
 
+// ---------------------------------------------------------------- 초음파 AI 진단모델 · 추론 이력
+
+/** 초음파 이상 탐지 AI 모델 목록 항목 DTO(`GET /api/models`). */
 export interface AiModel {
   id: number;
   name: string;
@@ -200,6 +230,7 @@ export interface AiModel {
   isActive?: boolean;
 }
 
+/** AI 모델 상세 정보(학습 점수 배열, 적용 장치 목록, 누적 추론 통계 포함, `GET /api/models/{id}`). */
 export interface AiModelDetail extends AiModel {
   trainScores: number[];
   packetCount: number;
@@ -214,6 +245,7 @@ export interface AiModelDetail extends AiModel {
   };
 }
 
+/** AI 서버 헬스, 전역 자동 추론 스위치, 진행 중 학습 작업, 학습 건수 제한 정보(`GET /api/models/status`). */
 export interface ModelStatus {
   aiServer: {
     ok: boolean;
@@ -228,6 +260,7 @@ export interface ModelStatus {
   limits: { minTrainPackets: number; maxTrainPackets: number };
 }
 
+/** 진단모델 데이터 확인/추론 테스트 탭의 초음파 패킷 행 DTO(자동 추론 결과 및 수동 테스트 점수 포함). */
 export interface PacketRow {
   id: number;
   receivedAt: string;
@@ -242,6 +275,7 @@ export interface PacketRow {
   tAt: string | null;
 }
 
+/** 1-기반 페이지네이션 응답 래퍼(`rows` 기반, 모델 패킷/이력 조회용). */
 export interface Paged<T> {
   total: number;
   page: number;
@@ -250,6 +284,7 @@ export interface Paged<T> {
   rows: T[];
 }
 
+/** AI 추론 실행 이력 한 건 DTO(자동/수동 추론 공통, `GET /api/models/history`). */
 export interface InferHistoryRow {
   id: number;
   packetId: number | null;
@@ -268,6 +303,9 @@ export interface InferHistoryRow {
   packetReceivedAt: string | null;
 }
 
+// ---------------------------------------------------------------- 데이터 분석(초음파 · 진동 FFT/PSD · 속도 이력)
+
+/** 초음파 단일 패킷 스펙트럼 계산 결과(주파수 kHz, FFT 크기 M, 추정 dB SPL). */
 export interface UltrasonicItem {
   packetId: number;
   mac: string;
@@ -280,6 +318,7 @@ export interface UltrasonicItem {
   info: string;
 }
 
+/** 초음파 패킷 상세 스펙트럼 + 해당 패킷의 자동/수동 추론 이력(`GET /api/models/packets/{id}`). */
 export interface UltrasonicPacketDetail extends UltrasonicItem {
   id: number;
   history: {
@@ -294,6 +333,38 @@ export interface UltrasonicPacketDetail extends UltrasonicItem {
   }[];
 }
 
+/** 진동 Welch PSD 연산 요약 및 장치 SRSS 한계값 판정 결과. */
+export interface PsdSummary {
+  on: boolean;
+  unit: string;
+  level?: number | null;
+  limit_value?: number | null;
+  axis_rms?: Record<string, number>;
+  srss?: string;
+  limit?: string;
+  judgement?: string;
+  state?: "none" | "ok" | "over";
+  steps?: string;
+  title?: string;
+  warnings?: string[];
+  segments?: Record<string, number>;
+  target?: number;
+  error?: string;
+}
+
+/** FFT/PSD 차트에 덧붙이는 합성 곡선(gN) 또는 가로 기준선(SRSS, 한계값) 트레이스. */
+export interface Trace {
+  ok: boolean;
+  f: number[];
+  y: number[];
+  text?: string;
+  unit?: string;
+  level?: number | null;
+  value?: number | null;
+  device?: string;
+}
+
+/** 진동(PIEZO/ADXL) RAW·FFT/PSD 계산 응답 DTO(`POST /api/analysis/vibration`). */
 export interface VibrationResult {
   kind: string;
   sensorType: string;
@@ -303,18 +374,63 @@ export interface VibrationResult {
   fft_label: string;
   series: Record<string, { t: number[]; y: number[] }>;
   fft: Record<string, { f: number[]; y: number[] }>;
-  psd?: { on: boolean; unit: string; level?: number | null; limit_value?: number | null; axis_rms?: Record<string, number> };
-  gn?: { ok: boolean; f: number[]; y: number[]; text?: string };
+  psd?: PsdSummary;
+  gn?: Trace;
   window_correction?: string;
-  srss?: { ok: boolean; level?: number; unit?: string; text?: string; f?: number[]; y?: number[] };
-  srss_limit?: { ok: boolean; value: number; device: string };
+  window_factor?: string;
+  srss?: Trace;
+  srss_limit?: Trace;
   info: string;
+  formula?: string;
+  rotation?: string;
+  avg_status?: string;
+  fft_avg?: { on: boolean; count: string };
   fft_log_x?: boolean;
   fft_log_y?: boolean;
   packetIds?: number[];
   mac?: string;
 }
 
+/** 속도 RMS 시간 이력의 세트/패킷 1건 계산 결과 행. */
+export interface VelocityRow {
+  set: number;
+  packet_no: string;
+  received_at: string;
+  t: number;
+  x?: number;
+  y?: number;
+  z?: number;
+  srss?: number;
+  vrms?: number;
+  over: boolean;
+  segments: Record<string, number>;
+  packetIds: number[];
+}
+
+/** 다중 세트/패킷의 속도 RMS 시간 이력 응답 DTO(`POST /api/analysis/vibration/history`). */
+export interface VelocityHistory {
+  sensor: "ADXL" | "PIEZO";
+  rows: VelocityRow[];
+  skipped: string[];
+  limit: number | null;
+  device: string;
+  mac: string;
+  count: number;
+  settings: { segment: string; overlap: number; target: number };
+}
+
+/** 진동 분석 데이터 CSV·JSON ZIP 내보내기 응답 DTO(`POST /api/analysis/vibration/export`). */
+export interface ExportResult {
+  good: number;
+  requested: number;
+  skipped: string[];
+  files: string[];
+  filename: string;
+  contentBase64: string;
+  size: number;
+}
+
+/** MEMS(ADXL) 3축(X/Y/Z) 패킷 묶음 세트 요약 항목. */
 export interface AdxlSet {
   setKey: string;
   setNo: number;
@@ -331,6 +447,7 @@ export interface AdxlSet {
   complete: boolean;
 }
 
+/** PIEZO 또는 초음파 단일 패킷 요약 항목. */
 export interface PacketBrief {
   id: number;
   receivedAt: string;
@@ -345,6 +462,7 @@ export interface PacketBrief {
   intervalHz?: number;
 }
 
+/** 분석 대상 패킷/세트 목록 조회 응답 DTO(`GET /api/analysis/sets`). */
 export interface SetsResponse {
   mac: string;
   sensorType: string;
@@ -352,6 +470,9 @@ export interface SetsResponse {
   packets?: PacketBrief[];
 }
 
+// ---------------------------------------------------------------- 실시간 센서 수신 모니터
+
+/** 실시간 수집기 구조화 로그 한 줄. */
 export interface MonitorLog {
   at: string;
   mac: string;
@@ -359,6 +480,7 @@ export interface MonitorLog {
   text: string;
 }
 
+/** 모니터 화면용 최신 초음파 스펙트럼 스냅샷. */
 export interface UltraView {
   kind: "ultrasonic";
   x: number[];
@@ -371,6 +493,7 @@ export interface UltraView {
   received_at: string;
 }
 
+/** 모니터 화면용 최신 진동 원시 프레임 스냅샷. */
 export interface VibeFrameView {
   kind: "vibration";
   sensorType: string;
@@ -387,6 +510,7 @@ export interface VibeFrameView {
   }[];
 }
 
+/** 실시간 수신 모니터 전체 스냅샷 DTO(`GET /api/monitor/state`). */
 export interface MonitorState {
   connected: boolean;
   active: boolean;
@@ -411,7 +535,7 @@ export interface MonitorState {
   csv_errors: number;
   profiles: Record<string, string[]>;
   logs: MonitorLog[];
-  collect_pending: Record<string, unknown>;
+  collect_pending: Record<string, { since: string; packets: number; need: number; source: string }>;
   names: Record<string, string>;
   db_ok: boolean;
   spool_pending_files: number;
@@ -421,12 +545,16 @@ export interface MonitorState {
   latest_vibration_computed?: VibrationResult;
 }
 
+/** MQTT retain 센서 명령 전송 결과 DTO(`POST /api/monitor/command`). */
 export interface CommandResult {
   ok: boolean;
   payload: string;
   results: { mac: string; ok: boolean; error: string }[];
 }
 
+// ---------------------------------------------------------------- 통합 통계(진동 SRSS · 초음파 dB/ΔdB · 기준 프로파일 · CSV)
+
+/** 진동 ISO 20816-3 평가 구간 경계(양호 상한, 주의 상한, 위험 기준, 센서별 커스텀 여부). */
 export interface VibZones {
   good: number;
   caution: number;
@@ -434,6 +562,7 @@ export interface VibZones {
   custom: boolean;
 }
 
+/** 진동 통계 센서별 요약 및 시계열 버킷 항목. */
 export interface VibStatsItem {
   mac: string;
   display_name: string;
@@ -464,6 +593,7 @@ export interface VibStatsItem {
   }[];
 }
 
+/** 진동 통계 대시보드 응답 DTO(`GET /api/stats/vibration`). */
 export interface VibStats {
   updated_at: string | null;
   period: string;
@@ -473,6 +603,7 @@ export interface VibStats {
   profile?: { id: number; summary?: string; note?: string };
 }
 
+/** 초음파 주파수 대역 메타 정의. */
 export interface UltraBand {
   key: string;
   label: string;
@@ -481,6 +612,7 @@ export interface UltraBand {
   max_khz: number;
 }
 
+/** 초음파 기간/버킷 단위 통계 요약(피크 Leq·L10·L90, 바닥 잡음, 돌출도, 기준 대비 ΔdB, 대역별 값). */
 export interface UltraSummary {
   packet_count: number;
   peak_db: number | null;
@@ -499,6 +631,7 @@ export interface UltraSummary {
   [band: string]: unknown;
 }
 
+/** 초음파 센서별 기준 기간(baseline), 최근 1시간 요약, 기간 요약 및 시계열 항목. */
 export interface UltraSensorStats {
   mac: string;
   name: string;
@@ -520,6 +653,7 @@ export interface UltraSensorStats {
   series: (UltraSummary & { bucket: string; label: string })[];
 }
 
+/** 초음파 통계 대시보드 응답 DTO(`GET /api/stats/ultrasonic`). */
 export interface UltraStats {
   period: string;
   bucket: string;
@@ -531,6 +665,7 @@ export interface UltraStats {
   sensors: UltraSensorStats[];
 }
 
+/** 매시간 진동 통계 계산 기준 프로파일 버전 DTO(`GET /api/stats/vibration/profiles`). */
 export interface StatProfile {
   id: number;
   settings: Record<string, unknown>;
@@ -540,6 +675,7 @@ export interface StatProfile {
   active: boolean;
 }
 
+/** 진동·초음파 통계 마지막 집계 시각 및 백그라운드 재집계 진행 상태(`GET /api/stats/status`). */
 export interface StatsStatus {
   vibrationUpdatedAt: string | null;
   ultrasonicUpdatedAt: string | null;
@@ -549,6 +685,7 @@ export interface StatsStatus {
   computeAvailable: boolean;
 }
 
+/** 누적 CSV 폴더 일괄 가져오기 진행 상태 DTO(`GET /api/import/csv/status`). */
 export interface CsvStatus {
   running: boolean;
   phase: string;

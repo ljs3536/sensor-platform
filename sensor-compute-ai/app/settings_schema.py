@@ -1,13 +1,20 @@
-"""Spring이 저장하는 계산 설정의 기본값 조회·검증 (단일 출처).
+"""Spring이 저장하는 계산 설정의 기본값 조회·검증 단일 출처(Single Source of Truth) 모듈.
 
-Spring(`/api/analysis/*`, `/api/stats/vibration/profiles`)은 이 값들을 `app_setting` / `stat_profile`에
-저장하지만, 기본값과 검증 규칙은 계산 코드와 함께 Python에 있다. Java에 같은 규칙을 다시 쓰면
-두 곳이 어긋나므로 Spring은 저장 전에 `POST /internal/compute/validate`로 정리된 값을 받아 저장한다.
+역할 및 책임:
+- Spring(`/api/analysis/*`, `/api/stats/vibration/profiles`)이 `app_setting` / `stat_profile`에
+  설정을 저장하기 전에 `POST /internal/compute/validate`로 호출하는 정규화·검증 규칙을 관리한다.
+- 분석 화면 및 설정 화면 초기화에 필요한 현재 DB 반영 기본값·공장 기본값·옵션 목록을
+  `GET /internal/compute/defaults` 응답 형태로 조합한다.
 
-- mems_correction : MEMS 주파수·감도 보정 (mems.validate_mems_correction)
-- mems_lsb_scale  : {"g_per_lsb": 0 < x <= 10}
-- ultrasonic_db   : 초음파 dB SPL 환산 보정 (ultrasonic_db.clean_config)
-- stat_profile    : 진동 통계 계산 기준 (web_db stat_profile.validate 이식)
+지원 설정 종류(`KINDS`):
+- `mems_correction` : MEMS 주파수·감도 보정 (`mems.validate_mems_correction`)
+- `mems_lsb_scale`  : `{"g_per_lsb": 0 < x <= 10}`
+- `ultrasonic_db`   : 초음파 dB SPL 환산 보정 (`ultrasonic_db.clean_config`)
+- `stat_profile`    : 진동 매시간 통계 계산 기준 (필터·창함수·PSD·PIEZO·MEMS 보정)
+
+주요 연동 대상:
+- Spring 백엔드(`/internal/compute/defaults`, `/internal/compute/validate`),
+  MariaDB(`app_setting`), `app.mems`, `app.ultrasonic_db`, `app.signal_proc`, `app.vibration_service`.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ KINDS = ("mems_correction", "mems_lsb_scale", "ultrasonic_db", "stat_profile")
 
 
 def _number(value: Any, name: str, low: float | None = None, high: float | None = None, low_open: bool = False) -> float:
+    """유한한 실수 여부 및 하한(`low`, 개구간 옵션 `low_open`)·상한(`high`) 범위를 검증한다."""
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -43,8 +51,20 @@ def _number(value: Any, name: str, low: float | None = None, high: float | None 
 
 
 def validate_stat_profile(raw: Any, db: Any | None = None) -> dict[str, Any]:
-    """진동 통계 기준 검사. 빠진 칸은 기본값으로 채운다. 잘못되면 ValueError."""
+    """진동 통계 프로파일 설정을 검증하고 누락된 항목은 현재 기본값으로 채워 반환한다.
+
+    Args:
+        raw: 사용자가 제출한 통계 기준 JSON 딕셔너리.
+        db: 현재 저장된 MEMS 스케일·보정 기본값을 참조할 `Database` 인스턴스(선택).
+
+    Returns:
+        `piezo`, `g_per_lsb`, `correction`, `filters`, `window`, `psd`가 정규화된 딕셔너리.
+
+    Raises:
+        ValueError: HPF >= LPF, 지원하지 않는 창함수/PSD 구간, 범위 초과 파라미터 등일 때.
+    """
     raw = raw if isinstance(raw, dict) else {}
+    # 1) HPF / LPF / Notch 주파수 영역 필터 기준 검증
     filters_in = raw.get("filters") if isinstance(raw.get("filters"), dict) else {}
     filters: dict[str, Any] = {}
     for key, base in DEFAULT_STAT_FILTERS.items():
@@ -60,6 +80,7 @@ def validate_stat_profile(raw: Any, db: Any | None = None) -> dict[str, Any]:
     if filters["hpf"]["on"] and filters["lpf"]["on"] and filters["hpf"]["hz"] >= filters["lpf"]["hz"]:
         raise ValueError("HPF 주파수는 LPF 주파수보다 작아야 합니다")
 
+    # 2) FFT/PSD 창 함수 및 Welch PSD 파라미터 검증
     window = raw.get("window") if isinstance(raw.get("window"), dict) else {}
     name = str(window.get("name") or "Blackman").strip()
     if name not in sp.FFT_WINDOWS:
@@ -73,6 +94,7 @@ def validate_stat_profile(raw: Any, db: Any | None = None) -> dict[str, Any]:
     psd["overlap"] = _number(psd.get("overlap"), "Overlap", 0, 95)
     psd["target"] = int(_number(psd.get("target"), "평균 목표 구간", 1, 100000))
 
+    # 3) PIEZO 환산 상수 및 MEMS g/LSB·주파수/감도 보정 설정 검증
     piezo = dict(DEFAULT_STAT_PIEZO)
     piezo.update(raw.get("piezo") if isinstance(raw.get("piezo"), dict) else {})
     piezo = {
@@ -93,7 +115,7 @@ def validate_stat_profile(raw: Any, db: Any | None = None) -> dict[str, Any]:
 
 
 def stat_profile_summary(settings: dict[str, Any]) -> str:
-    """'HPF 10Hz · LPF 1000Hz · 보정 주파수·감도 · …' 형태의 짧은 설명."""
+    """통계 프로파일 JSON을 UI 목록용 한 줄 요약 문자열('HPF 10Hz · LPF 1000Hz · …')로 변환한다."""
     try:
         f = settings["filters"]
         parts = [

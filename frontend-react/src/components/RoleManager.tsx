@@ -1,11 +1,20 @@
 /**
- * 역할 생성 · 삭제 및 메뉴·하위 탭별 접근 권한 설정 컴포넌트 (/admin > 역할·페이지 권한).
+ * 동적 역할 생성·수정·삭제 및 메뉴·하위 탭별 접근 권한 설정 컴포넌트 (`/admin` > 역할·페이지 권한 탭).
+ * - 담당 기능: 시스템 기본 역할과 사용자 정의 역할 관리, 조작 권한(`canOperate`) 토글,
+ *   그룹별 메뉴·탭 권한 체크박스 매트릭스 편집, 즉시 권한 반영 저장.
+ * - 주요 연동 API: `POST /api/admin/roles`, `PATCH /api/admin/roles/{code}`, `DELETE /api/admin/roles/{code}`.
  */
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { PageCatalogItem, RoleDef } from "../api/types";
 import { Empty, ErrorBox, useAction } from "./ui";
 
+/**
+ * 역할 목록과 권한 편집기를 2단 분할 레이아웃으로 제공하는 컴포넌트.
+ * - `roles`: 현재 등록된 전체 역할 정의 목록
+ * - `catalog`: 서버에서 내려준 메뉴·하위 탭 권한 키 카탈로그
+ * - `onChanged`: 생성/수정/삭제 후 상위 `AdminPage`의 역할 목록을 재조회하는 콜백
+ */
 export default function RoleManager({
   roles,
   catalog,
@@ -17,6 +26,7 @@ export default function RoleManager({
   error: unknown;
   onChanged: () => void;
 }) {
+  // 현재 선택된 역할 코드, 신규 생성 모드 여부, 우측 편집 폼 상태
   const [selected, setSelected] = useState<string>("VIEWER");
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({
@@ -30,12 +40,14 @@ export default function RoleManager({
 
   const current = roles.find((r) => r.code === selected) || null;
 
+  // 선택된 역할이 목록에서 사라지면 첫 번째 역할을 기본 선택한다.
   useEffect(() => {
     if (!creating && !current && roles.length) {
       setSelected(roles[0].code);
     }
   }, [creating, current, roles]);
 
+  // 기존 역할 선택 시 해당 역할의 이름·설명·조작 여부·허용 페이지를 편집 폼에 반영한다.
   useEffect(() => {
     if (creating || !current) return;
     setForm({
@@ -47,6 +59,7 @@ export default function RoleManager({
     });
   }, [creating, current]);
 
+  // 페이지 카탈로그를 메뉴 그룹(`group`)별로 묶어 매트릭스 카드로 표시할 구조를 생성한다.
   const groups = useMemo(() => {
     const map = new Map<string, { group: string; label: string; items: PageCatalogItem[] }>();
     for (const item of catalog) {
@@ -57,8 +70,10 @@ export default function RoleManager({
     return [...map.values()];
   }, [catalog]);
 
+  // 최고 관리자(ADMIN) 역할은 전체 권한이 고정되어 있어 이름·설명만 수정 가능하다.
   const isLockedAdmin = !creating && !!current?.isAdmin;
 
+  // 개별 페이지/탭 권한 키 체크 토글
   const toggleKey = (key: string) => {
     if (isLockedAdmin) return;
     setForm((f) => {
@@ -69,6 +84,7 @@ export default function RoleManager({
     });
   };
 
+  // 특정 메뉴 그룹 내 편집 가능한(adminOnly 제외) 모든 탭 권한을 일괄 선택/해제한다.
   const toggleGroup = (items: PageCatalogItem[]) => {
     if (isLockedAdmin) return;
     const editable = items.filter((i) => !i.adminOnly);
@@ -84,6 +100,7 @@ export default function RoleManager({
     });
   };
 
+  // 신규 사용자 정의 역할 생성 폼 초기화(최소 기본 페이지: 센서 현황 + 내 계정)
   const startCreate = () => {
     setCreating(true);
     setForm({
@@ -95,6 +112,7 @@ export default function RoleManager({
     });
   };
 
+  // 생성 모드면 POST로 새 역할을 만들고, 편집 모드면 PATCH로 역할 권한을 저장한다.
   const save = () =>
     run(
       async () => {
@@ -123,6 +141,7 @@ export default function RoleManager({
       creating ? "새 역할을 생성했습니다." : "역할 권한을 저장했습니다. 해당 역할 사용자에게 즉시 적용됩니다.",
     );
 
+  // 시스템 기본 역할이 아니고 소속 사용자가 없는 사용자 정의 역할을 삭제한다.
   const remove = () => {
     if (!current || current.isSystem) return;
     if (!window.confirm(`역할 '${current.name} (${current.code})'을 삭제할까요?`)) return;

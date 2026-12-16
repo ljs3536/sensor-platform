@@ -1,8 +1,12 @@
 /**
- * 사용자·그룹·감사 로그(ADMIN 전용).
- * - 사용자: 생성·이름/역할/활성/잠금 해제/소속 그룹 변경·비밀번호 초기화(역할·활성 변경 시 기존 세션 즉시 종료)
- * - 그룹: 계층형(상위 그룹 소속 사용자는 하위 그룹 센서도 본다)·센서 MAC 일괄 배정(미배정 신규 MAC 동선)
- * - 감사 로그: 사용자·MAC·작업·기간 필터
+ * 관리자 전용 사용자·센서 그룹·동적 역할·감사 로그 관리 페이지 (`/admin`, ADMIN 전용).
+ * - 담당 기능:
+ *   1) 사용자 탭: 계정 생성, 이름·역할·활성·소속 그룹 수정, 잠금 해제, 비밀번호 초기화(권한 변경 시 기존 세션 즉시 무효화)
+ *   2) 센서 그룹 탭: 계층형 트리 그룹 생성·수정·삭제 및 소속 센서 MAC 일괄 배정(미배정 신규 MAC 포함)
+ *   3) 역할·페이지 권한 탭: `RoleManager`를 통한 동적 역할 생성·권한 매트릭스 편집
+ *   4) 감사 로그 탭: 작업·MAC·기간 필터 기반 페이징 조회 및 상세 JSON 모달
+ * - 주요 연동 API: `/api/admin/users`, `/api/admin/groups`, `/api/admin/roles`, `/api/admin/audit-logs`, `/api/devices`.
+ * - 주요 하위 컴포넌트: `RoleManager`, `UsersTab`, `UserModal`, `GroupsTab`, `GroupModal`, `GroupDevices`, `AuditTab`.
  */
 import { useEffect, useMemo, useState } from "react";
 import { api, qs } from "../api/client";
@@ -14,6 +18,10 @@ import { fmtTime, ROLE_LABEL } from "../lib/format";
 
 type Tab = "users" | "groups" | "roles" | "audit";
 
+/**
+ * 4개 관리 탭(사용자 · 센서 그룹 · 역할/페이지 권한 · 감사 로그)을 전환하는 최상위 관리 페이지 컴포넌트.
+ * 그룹 목록과 역할 목록은 상위에서 공유 로드해 탭 간 데이터 일관성을 유지한다.
+ */
 export default function AdminPage() {
   const [tab, setTab] = useState<Tab>("users");
   const groups = useLoad((signal) => api.get<{ items: Group[] }>("/api/admin/groups", { signal }), []);
@@ -53,6 +61,7 @@ export default function AdminPage() {
 }
 
 // ---------------------------------------------------------------- 그룹 트리 도우미
+/** 특정 그룹 ID로부터 최상위 부모까지 역추적해 `"상위 › 중위 › 하위"` 형태의 계층 경로 문자열을 생성한다. */
 function groupPath(groups: Group[], id: number): string {
   const byId = new Map(groups.map((g) => [g.id, g]));
   const names: string[] = [];
@@ -66,6 +75,7 @@ function groupPath(groups: Group[], id: number): string {
   return names.join(" › ");
 }
 
+/** 평면 그룹 배열을 부모-자식 깊이 우선(DFS) 순서와 들여쓰기 깊이(`depth`) 목록으로 정렬한다. */
 function orderedTree(groups: Group[]): { group: Group; depth: number }[] {
   const children = new Map<number | null, Group[]>();
   groups.forEach((g) => {
@@ -83,6 +93,7 @@ function orderedTree(groups: Group[]): { group: Group; depth: number }[] {
   return out;
 }
 
+/** 계층형 들여쓰기 체크박스 트리로 사용자의 소속 그룹 다중 선택 UI를 렌더링한다. */
 function GroupChecks({ groups, value, onChange }: { groups: Group[]; value: number[]; onChange: (ids: number[]) => void }) {
   return (
     <div className="group-tree" style={{ maxHeight: 200, overflow: "auto", border: "1px solid var(--card-border)", borderRadius: 6, padding: 4 }}>
@@ -102,6 +113,7 @@ function GroupChecks({ groups, value, onChange }: { groups: Group[]; value: numb
 }
 
 // ---------------------------------------------------------------- 사용자
+/** 사용자 계정 목록 표와 생성/편집 모달을 관리하는 탭 컴포넌트. */
 function UsersTab({ groups, roles }: { groups: Group[]; roles: RoleDef[] }) {
   const { me } = useAuth();
   const users = useLoad((signal) => api.get<{ items: AdminUser[] }>("/api/admin/users", { signal }), []);
@@ -166,6 +178,7 @@ function UsersTab({ groups, roles }: { groups: Group[]; roles: RoleDef[] }) {
   );
 }
 
+/** 사용자 신규 생성 및 기존 계정 정보·소속 그룹·잠금 해제·비밀번호 초기화 모달 컴포넌트. */
 function UserModal({ user, groups, roles, onClose, onSaved }: { user: AdminUser | null; groups: Group[]; roles: RoleDef[]; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState({
     username: user?.username || "",
@@ -307,6 +320,7 @@ function UserModal({ user, groups, roles, onClose, onSaved }: { user: AdminUser 
 }
 
 // ---------------------------------------------------------------- 그룹
+/** 좌측 계층형 그룹 트리와 우측 선택 그룹 소속 센서 배정 패널을 구성하는 탭 컴포넌트. */
 function GroupsTab({ groups, onChanged, error }: { groups: Group[]; onChanged: () => void; error: unknown }) {
   const [sel, setSel] = useState<number | null>(null);
   const [edit, setEdit] = useState<Group | "new" | null>(null);
@@ -362,6 +376,7 @@ function GroupsTab({ groups, onChanged, error }: { groups: Group[]; onChanged: (
   );
 }
 
+/** 그룹 생성·수정·삭제 모달 컴포넌트(자기 자신 및 하위 그룹을 상위로 선택할 수 없도록 순환 참조 차단). */
 function GroupModal({
   group,
   groups,
@@ -464,6 +479,10 @@ function GroupModal({
   );
 }
 
+/**
+ * 선택된 그룹의 소속 센서 MAC 목록을 듀얼 리스트로 편집·일괄 저장(`PUT /api/admin/groups/{id}/devices`)하는 패널.
+ * 아직 패킷을 수신하지 않은 신규 센서 MAC도 수동으로 선배정할 수 있다.
+ */
 function GroupDevices({ group, groups, onEdit, onChanged }: { group: Group; groups: Group[]; onEdit: () => void; onChanged: () => void }) {
   const data = useLoad((signal) => api.get<{ assignedMacs: string[]; unassignedMacs: string[] }>(`/api/admin/groups/${group.id}/devices`, { signal }), [group.id]);
   const devices = useLoad((signal) => api.get<{ items: Device[] }>("/api/devices", { signal }), []);
@@ -598,6 +617,7 @@ function GroupDevices({ group, groups, onEdit, onChanged }: { group: Group; grou
 }
 
 // ---------------------------------------------------------------- 감사 로그
+/** 감사 로그 필터 드롭다운에 노출되는 전체 감사 액션 코드 목록. */
 const ACTIONS = [
   "LOGIN",
   "LOGIN_FAILED",
@@ -644,6 +664,7 @@ const ACTIONS = [
   "CSV_IMPORT_START",
 ];
 
+/** 작업 유형·대상 MAC·날짜 범위 필터로 감사 로그를 페이징 조회하고 상세 JSON을 확인하는 탭 컴포넌트. */
 function AuditTab() {
   const [f, setF] = useState({ action: "", mac: "", start: "", end: "", page: 0 });
   const [applied, setApplied] = useState(f);

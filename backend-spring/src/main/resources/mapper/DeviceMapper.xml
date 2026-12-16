@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 장치(device), 진동 임계값(srss_limit), 진단모델 적용 설정 관련 MyBatis SQL 매퍼 -->
 <mapper namespace="com.sensorplatform.mapper.DeviceMapper">
 
+    <!-- 장치 목록 조회: 이름 유무·센서종류·미배정 여부 및 비관리자 허용 MAC 스코프 동적 필터링 -->
     <select id="selectDevices" resultType="java.util.LinkedHashMap">
         SELECT d.mac, d.display_name AS displayName, d.location, d.visible, d.kind_view AS kindView,
                d.auto_infer_enabled AS autoInferEnabled, d.active_model_id AS activeModelId,
@@ -33,6 +35,7 @@
         ORDER BY (TRIM(d.display_name) = '') ASC, d.display_name ASC, d.mac ASC
     </select>
 
+    <!-- 단일 장치 상세 조회: 활성 모델·SRSS 임계값·최근 MQTT 설정(sensor_config) 조인 -->
     <select id="findDeviceDetail" resultType="java.util.LinkedHashMap">
         SELECT d.mac, d.display_name AS displayName, d.location, d.visible, d.kind_view AS kindView,
                d.auto_infer_enabled AS autoInferEnabled, d.active_model_id AS activeModelId,
@@ -48,63 +51,78 @@
         WHERE d.mac = #{mac}
     </select>
 
+    <!-- 특정 MAC의 누적 패킷 수 조회 (0건일 때만 장치 완전 삭제 허용) -->
     <select id="countPacketsByMac" resultType="long">
         SELECT COUNT(*) FROM packet WHERE mac = #{mac}
     </select>
 
+    <!-- 장치 행이 없으면 기본 레코드를 생성하는 멱등 삽입 (중복 키 시 무변경) -->
     <insert id="ensureDevice">
         INSERT INTO device (mac) VALUES (#{mac})
         ON DUPLICATE KEY UPDATE mac = mac
     </insert>
 
+    <!-- 장치 표시 이름 갱신 -->
     <update id="updateDisplayName">
         UPDATE device SET display_name = #{displayName} WHERE mac = #{mac}
     </update>
 
+    <!-- 장치 설치 위치 갱신 -->
     <update id="updateLocation">
         UPDATE device SET location = #{location} WHERE mac = #{mac}
     </update>
 
+    <!-- 장치 확장 메타데이터(JSON) 갱신 -->
     <update id="updateMeta">
         UPDATE device SET meta = #{meta} WHERE mac = #{mac}
     </update>
 
+    <!-- 장치에 등록된 설치 사진 파일명 조회 -->
     <select id="findPhotoFile" resultType="java.lang.String">
         SELECT photo_file FROM device WHERE mac = #{mac}
     </select>
 
+    <!-- 장치 설치 사진 파일명 갱신 -->
     <update id="updatePhotoFile">
         UPDATE device SET photo_file = #{photoFile} WHERE mac = #{mac}
     </update>
 
+    <!-- 장치 완전 삭제 전 평면도 배치 행 삭제 -->
     <delete id="deletePlacementByMac">
         DELETE FROM sensor_placement WHERE mac = #{mac}
     </delete>
 
+    <!-- 장치 완전 삭제 전 현장 상태 행 삭제 -->
     <delete id="deleteSiteStateByMac">
         DELETE FROM site_state WHERE mac = #{mac}
     </delete>
 
+    <!-- 장치 완전 삭제 전 진동 SRSS 임계값 행 삭제 -->
     <delete id="deleteSrssLimitByMac">
         DELETE FROM srss_limit WHERE mac = #{mac}
     </delete>
 
+    <!-- 장치 완전 삭제 전 그룹 매핑 행 삭제 -->
     <delete id="deleteGroupDeviceByMac">
         DELETE FROM group_device WHERE mac = #{mac}
     </delete>
 
+    <!-- device 테이블에서 장치 행 삭제 -->
     <delete id="deleteDevice">
         DELETE FROM device WHERE mac = #{mac}
     </delete>
 
+    <!-- 대시보드·현황 화면 표시 여부(visible) 갱신 -->
     <update id="updateVisible">
         UPDATE device SET visible = #{visible} WHERE mac = #{mac}
     </update>
 
+    <!-- 센서 종류별 통계 노출 설정(kind_view JSON) 갱신 -->
     <update id="updateKindView">
         UPDATE device SET kind_view = #{kindView} WHERE mac = #{mac}
     </update>
 
+    <!-- 장치별 진동 SRSS 임계값(위험·양호·주의) UPSERT -->
     <insert id="upsertSrssLimit">
         INSERT INTO srss_limit (mac, limit_mm_s, good_mm_s, caution_mm_s)
         VALUES (#{mac}, #{limitMmS}, #{goodMmS}, #{cautionMmS})
@@ -114,10 +132,12 @@
             caution_mm_s = VALUES(caution_mm_s)
     </insert>
 
+    <!-- 장치 모델 적용 전 대상 ai_model의 MAC 소유 및 ready 상태 확인용 최소 조회 -->
     <select id="findModelBasicById" resultType="java.util.LinkedHashMap">
         SELECT id, mac, status FROM ai_model WHERE id = #{id}
     </select>
 
+    <!-- 장치의 자동 AI 추론 스위치 및 적용 진단모델 ID 갱신 -->
     <update id="updateActiveModel">
         UPDATE device
         SET auto_infer_enabled = #{autoInferEnabled},
@@ -125,10 +145,12 @@
         WHERE mac = #{mac}
     </update>
 
+    <!-- 장치의 최근 수신 센서 종류 조회 (데이터 분석 기본 sensorType 추론용) -->
     <select id="findLastSensorByMac" resultType="java.lang.String">
         SELECT last_sensor FROM device WHERE mac = #{mac}
     </select>
 
+    <!-- 장치에 현재 적용된 진단모델 ID 조회 -->
     <select id="findActiveModelIdByMac" resultType="java.lang.Long">
         SELECT active_model_id FROM device WHERE mac = #{mac}
     </select>

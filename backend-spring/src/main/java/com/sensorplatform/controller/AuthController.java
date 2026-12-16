@@ -30,6 +30,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * 인증·세션·CSRF 토큰·비밀번호 변경 API 컨트롤러({@code /api/auth}).
+ * <p>
+ * {@code app_user} 테이블과 BCrypt 해시로 직접 로그인을 처리하며,
+ * 타이밍 공격 방어(더미 BCrypt 비교), 연속 실패 계정 잠금, 세션 고정 방지, 다중 세션 정리를 수행한다.
+ */
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
@@ -63,10 +69,12 @@ public class AuthController {
         this.dummyHash = passwordEncoder.encode(java.util.UUID.randomUUID().toString());
     }
 
+    /** 계정 잠금 시 반환할 안내 메시지를 설정 프로퍼티 기준으로 생성한다. */
     private String lockMessage() {
         return "로그인 " + props.getLockoutMaxFailures() + "회 연속 실패로 계정이 " + props.getLockoutMinutes() + "분간 잠겼습니다.";
     }
 
+    /** SPA 클라이언트가 요청 헤더({@code X-XSRF-TOKEN})에 실을 CSRF 토큰 값을 반환한다. */
     @GetMapping("/csrf")
     public Map<String, Object> csrf(CsrfToken token) {
         return Map.of(
@@ -75,6 +83,11 @@ public class AuthController {
         );
     }
 
+    /**
+     * 아이디·비밀번호를 검증해 세션을 발급하고 현재 사용자 프로필·권한 페이로드를 반환한다.
+     * <p>
+     * 비활성화·잠금·비밀번호 불일치 등 모든 인증 이벤트는 {@code audit_log}에 기록된다.
+     */
     @PostMapping("/login")
     public Map<String, Object> login(
             @RequestBody Map<String, Object> body,
@@ -151,6 +164,7 @@ public class AuthController {
         return buildMePayload(principal);
     }
 
+    /** 현재 HTTP 세션을 무효화하고 {@code SecurityContext}를 비워 로그아웃 처리한다. */
     @PostMapping("/logout")
     public Map<String, Object> logout(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -164,6 +178,7 @@ public class AuthController {
         return Map.of("ok", true);
     }
 
+    /** 현재 로그인한 사용자의 역할·허용 페이지·소속 그룹 정보를 반환한다. */
     @GetMapping("/me")
     public Map<String, Object> me(@AuthenticationPrincipal AppUserPrincipal user) {
         if (user == null) {
@@ -172,6 +187,7 @@ public class AuthController {
         return buildMePayload(user);
     }
 
+    /** 현재 비밀번호를 확인한 뒤 새 비밀번호로 변경하고 다른 기기/브라우저의 세션을 모두 종료한다. */
     @PostMapping("/password")
     public Map<String, Object> changePassword(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -195,6 +211,7 @@ public class AuthController {
         return Map.of("ok", true);
     }
 
+    /** 프론트엔드 전역 인증 상태에 필요한 사용자·역할·허용 페이지·소속 그룹 페이로드를 조합한다. */
     private Map<String, Object> buildMePayload(AppUserPrincipal user) {
         List<Map<String, Object>> groups = userGroupMapper.selectUserGroups(user.getId());
         RoleService.RoleInfo roleInfo = roleService.getRole(user.getRole());
@@ -217,6 +234,7 @@ public class AuthController {
         return out;
     }
 
+    /** JDBC 결과의 {@code locked_until} 값을 {@link Timestamp}로 안전 변환한다. */
     private static Timestamp toTimestamp(Object val) {
         if (val instanceof Timestamp ts) return ts;
         if (val instanceof java.time.LocalDateTime ldt) return Timestamp.valueOf(ldt);

@@ -17,12 +17,24 @@ import java.util.TreeMap;
  */
 public final class UltraStatMath {
 
+    /** 히스토그램 계급 간격(0.5 dB). */
     public static final double HIST_STEP_DB = 0.5;
+    /** 에너지 가중 평균(Leq) 합산 대상 dB 지표 컬럼 키 목록. */
     public static final String[] LEQ_KEYS = {"overall_db", "peak_db", "floor_db", "band_low_db", "band_mid_db", "band_high_db"};
 
     private UltraStatMath() {}
 
-    /** 두 Leq 값을 패킷 수 가중 에너지 평균으로 합친다. */
+    /**
+     * 두 Leq 값을 패킷 수 가중 에너지 평균으로 합친다.
+     * <p>
+     * 로그-합-지수(log-sum-exp) 트릭으로 {@code top = max(v1, v2)}를 빼 오버플로/언더플로를 방지한다.
+     *
+     * @param v1 첫 번째 구간 Leq(dB)
+     * @param n1 첫 번째 구간 패킷 수
+     * @param v2 두 번째 구간 Leq(dB)
+     * @param n2 두 번째 구간 패킷 수
+     * @return 합산된 Leq(dB)
+     */
     public static Double leqMerge(Double v1, long n1, Double v2, long n2) {
         if (v1 == null) return v2;
         if (v2 == null) return v1;
@@ -32,6 +44,7 @@ public final class UltraStatMath {
         return top + 10.0 * Math.log10(power);
     }
 
+    /** 피크 돌출도(prominence_db) 등 차이 지표에 사용하는 패킷 수 기반 산술 가중 평균을 계산한다. */
     public static Double weightedAvg(Double v1, long n1, Double v2, long n2) {
         if (v1 == null) return v2;
         if (v2 == null) return v1;
@@ -55,6 +68,7 @@ public final class UltraStatMath {
         return out;
     }
 
+    /** 두 피크 dB 히스토그램의 동일 계급(bin) 빈도를 합산하여 새 정렬 맵을 반환한다. */
     public static TreeMap<Integer, Long> histMerge(TreeMap<Integer, Long> a, TreeMap<Integer, Long> b) {
         TreeMap<Integer, Long> out = new TreeMap<>(a);
         b.forEach((k, v) -> out.merge(k, v, Long::sum));
@@ -88,6 +102,7 @@ public final class UltraStatMath {
         public LocalDateTime lastAt;
         public LocalDateTime hour;
 
+        /** DB {@code ultra_stat} 조회 행과 파싱된 {@code peak_hist} 객체로부터 {@link Row}를 생성한다. */
         public static Row fromDb(Map<String, Object> r, Object parsedHist) {
             Row row = new Row();
             row.packetCount = Values.toLongOr(r.get("packet_count"), 0);
@@ -103,6 +118,7 @@ public final class UltraStatMath {
             return row;
         }
 
+        /** 현재 {@link Row}의 깊은 복사본을 생성한다. */
         public Row copy() {
             Row c = new Row();
             c.packetCount = packetCount;
@@ -145,6 +161,7 @@ public final class UltraStatMath {
         return out;
     }
 
+    /** 여러 {@code ultra_stat} 행을 순서대로 모두 병합해 단일 요약 {@link Row}를 만든다. */
     public static Row mergeAll(List<Row> rows) {
         Row merged = null;
         for (Row r : rows) merged = merge(merged, r);
@@ -170,6 +187,7 @@ public final class UltraStatMath {
         return v;
     }
 
+    /** 현재 측정값과 기준 기간 값의 차이(ΔdB = value - base)를 소수 둘째 자리로 반올림해 반환한다. */
     public static Double delta(Object value, Object base) {
         Double a = Values.toDouble(value);
         Double b = Values.toDouble(base);
@@ -177,24 +195,28 @@ public final class UltraStatMath {
         return round(a - b, 2);
     }
 
+    /** 유한한 실수를 지정한 소수 자릿수로 반올림한다({@code null}/NaN/무한대는 {@code null}). */
     public static Double round(Double v, int digits) {
         if (v == null || !Double.isFinite(v)) return null;
         double f = Math.pow(10, digits);
         return Math.round(v * f) / f;
     }
 
+    /** 두 nullable {@link Double} 중 최댓값을 반환한다. */
     private static Double maxOf(Double a, Double b) {
         if (a == null) return b;
         if (b == null) return a;
         return Math.max(a, b);
     }
 
+    /** 두 nullable {@link LocalDateTime} 중 더 이른 시각을 반환한다. */
     private static LocalDateTime minOf(LocalDateTime a, LocalDateTime b) {
         if (a == null) return b;
         if (b == null) return a;
         return a.isBefore(b) ? a : b;
     }
 
+    /** 두 nullable {@link LocalDateTime} 중 더 늦은 시각을 반환한다. */
     private static LocalDateTime maxOf(LocalDateTime a, LocalDateTime b) {
         if (a == null) return b;
         if (b == null) return a;

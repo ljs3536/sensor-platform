@@ -1,11 +1,17 @@
-"""영향 버킷 전체 재계산 방식 진동(measurement) · 초음파(ultra_stat) 매시간 통계 워커.
+"""영향 버킷 전체 재계산 방식 진동(`measurement`) · 초음파(`ultra_stat`) 매시간 통계 워커.
 
-아키텍처 4.1 · 보완사항 1.3 · 1.4:
-1. worker_cursor(vibe_stat:all, ultra_stat:all) 이후 inserted_at 3초 안정구간을 지난 신규 패킷에서
-   영향받은 (mac, sensor_type, hour) 버킷 목록만 추출한다.
-2. 각 (mac, hour) 버킷은 해당 시간대의 **전체 패킷**을 다시 조회해 처음부터 계산한 뒤 UPSERT한다.
-   (스풀 재적재·CSV 가져오기로 과거 received_at 패킷이 늦게 들어와도 통계가 덮어써지지 않음!)
-3. 진동 통계 갱신 시 device.last_measurement_id 캐시도 함께 최신 measurement.id로 갱신한다.
+역할 및 책임:
+1. `worker_cursor`(`vibe_stat:all`, `ultra_stat:all`) 이후 `inserted_at` 안정구간(기본 3초)을 지난 신규 패킷에서
+   영향받은 `(mac, sensor_type, hour)` 또는 `(mac, hour)` 버킷 목록만 추출한다.
+2. 각 버킷은 해당 정각 1시간 구간(`[HH:00:00, HH+1:00:00)`)의 **전체 패킷**을 다시 조회해 처음부터 재계산 후 UPSERT한다.
+   (스풀 재적재·CSV 가져오기로 과거 `received_at` 패킷이 늦게 유입돼도 기존 통계를 덮어쓰지 않고 정확히 합산한다.)
+3. 초음파 dB 보정 설정 해시(`config_hash`) 변경을 감지하면 자동으로 `ultra_stat` 전체 재집계를 수행한다.
+4. 진동 통계 갱신 후 영향받은 장치의 `device.last_measurement_id` 캐시를 최신 `measurement.id`로 동기화한다.
+5. `POST /internal/stats/rebuild` 요청을 받아 비동기 전체 재집계를 단일 실행으로 조율한다.
+
+주요 연동 대상:
+- MariaDB(`packet`, `measurement`, `ultra_stat`, `stat_profile`, `stat_meta`, `ultra_stat_meta`, `worker_cursor`, `device`),
+  `app.vibration_service`, `app.ultrasonic_db`, `app.decode`, `app.main`, NumPy.
 """
 
 from __future__ import annotations
@@ -42,11 +48,13 @@ VIBE_CURSOR_KEY = "vibe_stat:all"
 
 
 def _ultra_config_hash(db_config: dict[str, Any]) -> str:
+    """초음파 통계 스키마 버전과 dB SPL 보정 설정의 SHA-1 앞 16자 해시를 계산한다(설정 변경 감지용)."""
     raw = json.dumps({"v": ULTRA_STAT_VERSION, "db": db_config}, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha1(raw).hexdigest()[:16]
 
 
 def _band_db(values: np.ndarray) -> float | None:
+    """주파수 대역 내 dB 값들을 에너지 합산(`10·log10(Σ 10^(L_i/10))`)으로 합성한다(오버플로 방지 log-sum-exp 적용)."""
     arr = np.asarray(values, dtype=np.float64)
     finite = arr[np.isfinite(arr)]
     if finite.size == 0:
@@ -59,6 +67,7 @@ def _band_db(values: np.ndarray) -> float | None:
 
 
 def _leq_list(values: list[float | None]) -> float | None:
+    """패킷별 dB 값 목록의 등가연속음압레벨(`Leq = 10·log10(mean(10^(L_i/10)))`)을 계산한다."""
     valid = [float(v) for v in values if v is not None and np.isfinite(float(v))]
     if not valid:
         return None
@@ -71,12 +80,18 @@ def _leq_list(values: list[float | None]) -> float | None:
 
 
 def compute_ultrasonic_packet_metrics(sensor_data_hex: str, db_config: dict[str, Any]) -> dict[str, Any] | None:
+    """초음파 패킷 1건에서 전체/대역별 dB SPL, 피크 주파수·dB, 노이즈 플로어, 돌출도, 히스토그램 빈을 계산한다.
+
+    대역 구분: 저대역(25~35 kHz), 중대역(35~50 kHz), 고대역(50 kHz 이상).
+    히스토그램 빈은 `HIST_STEP_DB`(0.5 dB) 단위 정수 인덱스이다.
+    """
     try:
         amp, freq, _meta = decode_ultrasonic_hex(sensor_data_hex)
     except Exception:
         return None
     level = ultrasonic_db.to_db_spl(freq, amp, db_config)
     offset = float(db_config.get("offset_db", ultrasonic_db.DEFAULT_OFFSET_DB))
+    # 노이즈 플로어와 피크 돌출도(prominence)는 주파수 보정 전 원시 dB 기준으로 산출한다.
     with np.errstate(divide="ignore", invalid="ignore"):
         raw = np.where(amp > 0, 20.0 * np.log10(amp), np.nan) + offset
 
@@ -232,6 +247,7 @@ def aggregate_vibration_hour_bucket(
 
 
 def _hour_range(hour_str: str) -> tuple[str, str]:
+    """정각 버킷 문자열로부터 반개구간 `[해당 정각, +1시간)` MariaDB `DATETIME(3)` 범위를 반환한다."""
     dt = parse_dt_naive_kst(hour_str)
     assert dt is not None
     start = dt.replace(minute=0, second=0, microsecond=0)
@@ -243,6 +259,7 @@ class StatsWorker:
     """진동/초음파 통합 매시간 통계 워커 + 비동기 재집계 관리자."""
 
     def __init__(self, settings: Settings, db: Database) -> None:
+        """스케줄 폴링 설정, DB, 통계 연산 직렬화 락(`_compute_lock`) 및 재집계 상태 락을 초기화한다."""
         self.settings = settings
         self.db = db
         self._stop = threading.Event()
@@ -253,6 +270,7 @@ class StatsWorker:
         self._rebuild_target = ""
 
     def status(self) -> dict[str, Any]:
+        """현재 비동기 재집계 진행 여부와 진동·초음파 최근 통계 갱신 시각을 반환한다."""
         vibe_meta = self.db.get_stat_meta("stat_meta", "updated_at")
         ultra_meta = self.db.get_stat_meta("ultra_stat_meta", "updated_at")
         return {
@@ -263,6 +281,7 @@ class StatsWorker:
         }
 
     def start(self) -> None:
+        """매시간 통계 스케줄러 데몬 스레드(`worker-stats`)를 시작한다."""
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
@@ -271,12 +290,14 @@ class StatsWorker:
         logger.info("StatsWorker started (poll=%.1fs)", self.settings.stats_poll_s)
 
     def stop(self, timeout: float = 5.0) -> None:
+        """중지 이벤트를 설정하고 데몬 스레드 종료를 최대 `timeout`초 대기한다."""
         self._stop.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
         self._thread = None
 
     def _ensure_stat_profile(self) -> tuple[int, dict[str, Any]]:
+        """활성 진동 통계 프로파일 `(profile_id, settings)`를 조회하고 없으면 기본 프로파일을 생성한다."""
         row = self.db.get_active_stat_profile()
         if row is not None:
             raw = row["settings"]
@@ -288,6 +309,11 @@ class StatsWorker:
 
     # ---------------- 초음파 버킷 재계산 ----------------
     def update_ultrasonic(self, full_rebuild: bool = False) -> dict[str, Any]:
+        """신규 안정구간 초음파 패킷이 속한 `(mac, hour)` 버킷을 전체 재계산해 `ultra_stat`에 UPSERT한다.
+
+        `ultrasonic_db` 설정 해시가 변경되었거나 `full_rebuild=True`이면 기존 `ultra_stat`과 커서를 초기화하고
+        전체 이력을 다시 집계한다.
+        """
         with self._compute_lock:
             db_cfg = ultrasonic_db.load_config(self.db)
             cfg_hash = _ultra_config_hash(db_cfg)
@@ -406,6 +432,10 @@ class StatsWorker:
 
     # ---------------- 진동 버킷 재계산 ----------------
     def update_vibration(self, full_rebuild: bool = False) -> dict[str, Any]:
+        """활성 `stat_profile` 기준으로 영향받은 `(mac, sensor_type, hour)` 진동 버킷을 재계산해 `measurement`에 UPSERT한다.
+
+        갱신된 장치의 `device.last_measurement_id` 캐시도 최신 `measurement.id`로 함께 동기화한다.
+        """
         with self._compute_lock:
             profile_id, profile_settings = self._ensure_stat_profile()
             if full_rebuild:
@@ -538,6 +568,10 @@ class StatsWorker:
             }
 
     def trigger_rebuild_async(self, target: str = "all") -> bool:
+        """지정 대상(`vibration`/`ultrasonic`/`all`)의 전체 재집계를 백그라운드 스레드로 1건 시작한다.
+
+        이미 다른 재집계가 실행 중이면 `False`를 반환한다(API에서 HTTP 409 변환).
+        """
         t = str(target or "all").strip().lower()
         if t not in ("vibration", "ultrasonic", "all"):
             raise ValueError("target은 vibration, ultrasonic, all 중 하나여야 합니다")
@@ -564,6 +598,7 @@ class StatsWorker:
         return True
 
     def _loop(self) -> None:
+        """기동 시 초기 증분 집계 후 `stats_poll_s` 주기로 정각 경과 및 초음파 설정 변경을 감시한다."""
         # 기동 시 초기 증분(또는 설정 변경 시 자동 재계산) 1회 수행
         try:
             self.update_vibration(full_rebuild=False)

@@ -55,6 +55,7 @@ public class DeviceController {
         this.mapper = mapper;
     }
 
+    /** 장치 목록을 이름 유무·센서종류·미배정 여부 및 사용자 MAC 권한 스코프에 따라 조회한다({@code unassigned=true}는 ADMIN 전용). */
     @GetMapping
     public Map<String, Object> listDevices(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -78,6 +79,7 @@ public class DeviceController {
         return Map.of("items", rows);
     }
 
+    /** 단일 MAC 장치의 상세 프로필·임계값·현장 상태·최근 설정·누적 패킷 수를 조회한다. */
     @GetMapping("/{mac}")
     public Map<String, Object> getDevice(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -94,8 +96,10 @@ public class DeviceController {
         return row;
     }
 
+    /** 장치 프로필(표시 이름·설치 위치·확장 메타) 수정 요청 바디 레코드. */
     public record DevicePatchReq(String displayName, String location, Map<String, Object> meta) {}
 
+    /** 장치 표시 이름·설치 위치·메타데이터를 수정한다(ADMIN 전용, 미등록 MAC은 자동 생성). */
     @PatchMapping("/{mac}")
     public Map<String, Object> patchDevice(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -124,6 +128,12 @@ public class DeviceController {
         return getDevice(user, norm);
     }
 
+    /**
+     * 장치 이름을 삭제한다(ADMIN 전용).
+     * <p>
+     * 수신된 원본 패킷이 0건이면 연관 배치·상태·임계값·그룹 매핑·사진까지 완전 삭제(purge)하고,
+     * 패킷 이력이 있으면 데이터 보존을 위해 {@code display_name}만 비운다.
+     */
     @DeleteMapping("/{mac}/name")
     @Transactional
     public Map<String, Object> deleteDeviceName(
@@ -152,8 +162,10 @@ public class DeviceController {
         return Map.of("ok", true, "mac", norm, "purged", purged);
     }
 
+    /** 대시보드/현황 표시 여부 변경 요청 바디 레코드. */
     public record VisibleReq(boolean visible) {}
 
+    /** 장치의 대시보드·현황 표시 여부({@code visible})를 변경한다(ADMIN 전용). */
     @PatchMapping("/{mac}/visible")
     public Map<String, Object> patchVisible(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -168,8 +180,10 @@ public class DeviceController {
         return Map.of("ok", true, "mac", norm, "visible", body.visible());
     }
 
+    /** 센서 종류별(ADXL/PIEZO/ULTRASONIC) 통계 노출 설정 요청 바디 레코드. */
     public record KindViewReq(Map<String, Object> kindView) {}
 
+    /** 장치의 센서 종류별 통계 노출 설정({@code kind_view} JSON)을 변경한다(ADMIN 전용). */
     @PatchMapping("/{mac}/kind-view")
     public Map<String, Object> patchKindView(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -185,8 +199,10 @@ public class DeviceController {
         return Map.of("ok", true, "mac", norm);
     }
 
+    /** 진동 SRSS 임계값(위험·양호·주의) 설정 요청 바디 레코드. */
     public record SrssLimitReq(Double limitMmS, Double goodMmS, Double cautionMmS) {}
 
+    /** 장치별 진동 SRSS 평가 구간({@code good < caution < limit})을 검증 후 UPSERT한다(ADMIN 전용). */
     @PutMapping("/{mac}/srss-limit")
     public Map<String, Object> putSrssLimit(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -219,8 +235,14 @@ public class DeviceController {
         return Map.of("ok", true, "mac", norm, "limitMmS", body.limitMmS());
     }
 
+    /** 장치별 초음파 자동 AI 추론 활성화 및 적용 모델 변경 요청 바디 레코드. */
     public record ActiveModelReq(Boolean autoInferEnabled, Long activeModelId) {}
 
+    /**
+     * 장치의 자동 AI 추론 활성화 여부와 적용할 진단모델을 설정한다(운영자 이상 + 해당 MAC 권한 필요).
+     * <p>
+     * 공용 모델({@code mac='*'}) 또는 해당 MAC 전용이면서 {@code ready} 상태인 모델만 적용을 허용한다.
+     */
     @PutMapping("/{mac}/active-model")
     public Map<String, Object> putActiveModel(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -254,6 +276,7 @@ public class DeviceController {
         return Map.of("ok", true, "mac", norm, "autoInferEnabled", enabled, "activeModelId", modelId == null ? 0 : modelId);
     }
 
+    /** 장치에 등록된 설치 사진 바이너리를 권한 검증 후 반환한다({@code X-Content-Type-Options: nosniff}). */
     @GetMapping("/{mac}/photo")
     public ResponseEntity<byte[]> getPhoto(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -271,6 +294,7 @@ public class DeviceController {
         return new ResponseEntity<>(sf.bytes(), headers, HttpStatus.OK);
     }
 
+    /** 멀티파트로 업로드된 장치 설치 사진을 저장하고 기존 사진 파일이 다르면 정리한다(ADMIN 전용). */
     @PutMapping(value = "/{mac}/photo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Map<String, Object> uploadPhoto(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -291,6 +315,7 @@ public class DeviceController {
         return Map.of("ok", true, "mac", norm, "photoFile", stored);
     }
 
+    /** 장치의 설치 사진 파일과 DB 참조({@code photo_file})를 삭제한다(ADMIN 전용). */
     @DeleteMapping("/{mac}/photo")
     public Map<String, Object> deletePhoto(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -306,6 +331,7 @@ public class DeviceController {
         return Map.of("ok", true, "mac", norm);
     }
 
+    /** 결과 행의 JSON 문자열 필드를 객체로 역직렬화한다. */
     private void parseJson(Map<String, Object> row, String key) {
         Object v = row.get(key);
         if (v instanceof String s && !s.isBlank()) {

@@ -55,26 +55,33 @@ public class SiteController {
         this.storage = storage;
     }
 
+    /** 사용자가 열람 가능한 평면도 목록과 센서 배치 좌표를 조회한다. */
     @GetMapping("/plans")
     public Map<String, Object> listPlans(@AuthenticationPrincipal AppUserPrincipal user) {
         return siteService.listPlansAndPlacements(user);
     }
 
+    /** 현장 현황 화면의 수신기 연결 배지, 센서별 실시간 상태, 상태별 카운트를 조회한다. */
     @GetMapping("/status")
     public Map<String, Object> siteStatus(@AuthenticationPrincipal AppUserPrincipal user) {
         return siteService.buildStatus(user);
     }
 
+    /** 현장 알림 이벤트 목록을 권한 스코프 내에서 조회한다({@code mac} 지정 시 해당 센서 이력). */
     @GetMapping("/events")
     public Map<String, Object> siteEvents(
             @AuthenticationPrincipal AppUserPrincipal user,
             @RequestParam(defaultValue = "false") boolean includeAcked,
-            @RequestParam(defaultValue = "100") int limit) {
-        return Map.of("items", siteService.listEvents(user, includeAcked, limit));
+            @RequestParam(defaultValue = "100") int limit,
+            @RequestParam(defaultValue = "") String mac) {
+        // mac: 플로팅 센서 카드의 개별 센서 최근 상태 이력(레거시 card-history)
+        return Map.of("items", siteService.listEvents(user, includeAcked, limit, mac));
     }
 
+    /** 알림 확인(ack) 요청 바디 레코드. */
     public record AckReq(List<Long> ids, Boolean all, String note) {}
 
+    /** 선택 또는 전체 미확인 현장 알림을 확인(ack) 처리하고 감사 로그를 남긴다(운영자 이상). */
     @PostMapping("/events/ack")
     public Map<String, Object> ackEvents(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -88,6 +95,11 @@ public class SiteController {
         return Map.of("ok", true, "updated", updated);
     }
 
+    /**
+     * 멀티파트 이미지 업로드로 새 평면도를 등록한다(ADMIN 전용).
+     * <p>
+     * DB 행을 먼저 삽입해 ID를 발급받은 뒤 파일을 저장하며, 파일 검증·저장 실패 시 DB 행을 보상 삭제한다.
+     */
     @PostMapping(value = "/plans", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Map<String, Object>> createPlan(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -125,6 +137,11 @@ public class SiteController {
         }
     }
 
+    /**
+     * 평면도 이미지 바이너리를 접근 권한 검증 후 반환한다.
+     * <p>
+     * SVG 업로드 시 XSS 스크립트 실행을 막기 위해 {@code Content-Security-Policy: default-src 'none'; sandbox}를 강제한다.
+     */
     @GetMapping("/plans/{id}/image")
     public ResponseEntity<byte[]> servePlanImage(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -144,6 +161,7 @@ public class SiteController {
         return new ResponseEntity<>(sf.bytes(), headers, HttpStatus.OK);
     }
 
+    /** 기존 평면도의 이미지 파일과 해상도(width/height)를 교체한다(ADMIN 전용, 이전 확장자 파일 정리). */
     @PutMapping(value = "/plans/{id}/image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Map<String, Object> replacePlanImage(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -166,8 +184,10 @@ public class SiteController {
         return Map.of("ok", true, "id", id, "file", stored);
     }
 
+    /** 평면도 메타데이터(이름·정렬 순서) 수정 요청 바디 레코드. */
     public record PlanPatchReq(String name, Integer sortOrder) {}
 
+    /** 평면도 이름 또는 정렬 순서를 수정한다(ADMIN 전용). */
     @PatchMapping("/plans/{id}")
     public Map<String, Object> patchPlan(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -188,6 +208,7 @@ public class SiteController {
         return Map.of("ok", true, "id", id);
     }
 
+    /** 평면도 메타데이터와 로컬 스토리지 이미지 파일을 삭제한다(ADMIN 전용). */
     @DeleteMapping("/plans/{id}")
     public Map<String, Object> deletePlan(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -202,9 +223,12 @@ public class SiteController {
         return Map.of("ok", true);
     }
 
+    /** 단일 센서의 평면도 정규화 좌표(0~1) 배치 항목 레코드. */
     public record PlacementItem(String mac, Long planId, Double x, Double y) {}
+    /** 평면도 센서 배치 일괄 저장 요청 바디 레코드. */
     public record PlacementsReq(List<PlacementItem> placements) {}
 
+    /** 전체 평면도의 센서 배치 좌표를 중복·범위(0~1) 검증 후 트랜잭션으로 일괄 교체한다(ADMIN 전용). */
     @PutMapping("/placements")
     @Transactional
     public Map<String, Object> savePlacements(

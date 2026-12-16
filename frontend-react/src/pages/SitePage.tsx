@@ -1,20 +1,24 @@
 /**
- * 센서 현황 (기존 web_db / web_ultrasonic site.html + site.css + site.js 이식).
- * - 상단: 진동 / 초음파 묶음 한 줄 요약 카드(총 개수 · 상태 칩 · 수신 칩) + live-dot + 새로고침/편집/목록 토글
- * - 좌측: 평면도 탭(문제 배지) + 휠 줌/드래그 패닝 + 배율 무관 고정 크기 SVG 마커 + 하단 범례(ⓘ 판정 기준)
- * - 우측: 접이식 패널(센서 / 최근 알림 탭, 실시간 검색, 확인 처리)
- * - 클릭: 플로팅 정보 카드(센서 사진 · 알림 배너 · 상세 정보 · 바로가기)
- * - 평면도/배치 편집은 설정 > 평면도 배치(/settings?tab=plan)에서 수행
+ * 현장 센서 현황 대시보드 페이지 (`/site`, 기존 `site.html` + `site.css` + `site.js` 이식).
+ * - 담당 기능:
+ *   1) 상단 요약 카드(`SummaryGroupCard`): 진동/초음파별 상태 칩·수신 칩 카운트 및 원클릭 필터 토글, 수집기 라이브 도트
+ *   2) 좌측 평면도 뷰어: 평면도 탭(문제 건수 배지), 휠 줌(1~4배)/드래그 패닝, 배율 무관 고정 크기 SVG 센서 마커, 범례
+ *   3) 우측 접이식 패널: 센서 실시간 검색 목록 / 최근 상태 전이 알림(`SiteEventsList`, 확인 ack 처리)
+ *   4) 센서 클릭 플로팅 카드(`FloatingSensorCard`): 설치 사진, 경보 배너, 최근 상태 이력, 빠른 진동 통계(`VibDetail` 포털)
+ * - 주요 연동 API: `GET /api/site/status`, `GET /api/site/plans`, `GET /api/site/events`, `POST /api/site/events/ack`.
+ * - 주요 하위 컴포넌트: `SummaryGroupCard`, `SiteEventsList`, `FloatingSensorCard`, `VibDetail`, `SensorKindSvg`, `BatteryBadge`.
  */
 import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type WheelEvent } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
-import type { FloorPlan, Placement, SiteEvent, SiteSensor, SiteStatus } from "../api/types";
+import type { FloorPlan, Placement, SiteEvent, SiteSensor, SiteStatus, VibStatsItem } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { BatteryBadge, isLowBattery, SensorKindSvg } from "../components/SensorIcons";
 import { ErrorBox, useAction, useLoad, usePolling, useToast } from "../components/ui";
 import { isUltra, sensorKind } from "../lib/devices";
 import { ago, fmtTime, num, STATE_LABEL } from "../lib/format";
+import { VibDetail } from "./StatsPage";
 
 type GroupFilter = "" | "vib" | "ultra";
 type SideTab = "sensors" | "events";
@@ -26,6 +30,7 @@ const RULE_TOOLTIP =
   "• 진동: ISO 20816-3 SRSS mm/s RMS 구간 판정\n" +
   "• 초음파: 실시간 AI 추론 점수 ≥ 임계치 시 위험";
 
+/** 센서 종류에 따라 목록·마커 툴팁에 표시할 대표 지표 텍스트(초음파 AI 점수 또는 진동 SRSS mm/s)를 포맷한다. */
 function metricText(s: SiteSensor): string {
   if (isUltra(s.lastSensor)) {
     if (s.aiScore === null || s.aiScore === undefined) return "추론 없음";
@@ -35,9 +40,14 @@ function metricText(s: SiteSensor): string {
   return `${num(s.vibeSrssMms, 2)} mm/s`;
 }
 
+/**
+ * 현장 센서 현황 최상위 페이지 컴포넌트.
+ * 10초 주기로 센서 상태와 알림 이벤트를 폴링하며, 평면도 줌·패닝과 상태 필터링을 통합 관리한다.
+ */
 export default function SitePage() {
   const { isAdmin, canOperate } = useAuth();
   const toast = useToast();
+  // 센서 현황 스냅샷, 평면도·배치 정보, 최근 알림 이벤트(확인 포함 토글) 로드
   const status = useLoad((signal) => api.get<SiteStatus>("/api/site/status", { signal }), []);
   const plans = useLoad((signal) => api.get<{ plans: FloorPlan[]; placements: Placement[] }>("/api/site/plans", { signal }), []);
   const [includeAcked, setIncludeAcked] = useState(false);
@@ -46,6 +56,7 @@ export default function SitePage() {
     [includeAcked],
   );
 
+  // 필터(진동/초음파 · 상태 코드), 활성 평면도, 우측 탭, 검색어, 목록 펼침 여부(localStorage 기억), 플로팅 카드 대상
   const [groupFilter, setGroupFilter] = useState<GroupFilter>("");
   const [stateFilter, setStateFilter] = useState<string>("");
   const [selectedPlanId, setSelectedPlanId] = useState<number>(0);
@@ -55,12 +66,13 @@ export default function SitePage() {
   const [updatedAt, setUpdatedAt] = useState<string>("");
   const [selected, setSelected] = useState<{ mac: string; x: number; y: number } | null>(null);
 
-  // 평면도 줌·패닝
+  // 평면도 줌·패닝 상태(배율 1~4, 오프셋 좌표, 드래그 중 여부)
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [panning, setPanning] = useState(false);
   const panStart = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
 
+  // 센서 상태와 알림 목록을 병렬 재조회하고 상단 갱신 시각을 기록한다.
   const refreshAll = async () => {
     const [s, e] = await Promise.all([
       api.get<SiteStatus>("/api/site/status"),
@@ -144,6 +156,7 @@ export default function SitePage() {
     [events.data],
   );
 
+  // 센서 마커나 목록 항목 클릭 시 해당 센서가 배치된 평면도로 자동 전환하고 화면 경계 내에 플로팅 카드를 배치한다.
   const openSensorCard = (mac: string, clientX?: number, clientY?: number) => {
     const pl = placementByMac.get(mac);
     if (pl && pl.planId !== selectedPlanId) {
@@ -508,6 +521,10 @@ export default function SitePage() {
   );
 }
 
+/**
+ * 상단 진동/초음파 묶음 요약 카드 컴포넌트.
+ * 상태 칩과 수신 상태 칩별 센서 수를 집계하고, 클릭 시 평면도·목록 필터를 토글한다.
+ */
 function SummaryGroupCard({
   title,
   subtitle,
@@ -591,6 +608,10 @@ function SummaryGroupCard({
   );
 }
 
+/**
+ * 우측 패널 '최근 알림' 탭 컴포넌트.
+ * 상태 전이 이벤트 목록 표시, 확인된 항목 포함 토글, 조치 메모 입력 및 단건/일괄 확인(`POST /api/site/events/ack`)을 처리한다.
+ */
 function SiteEventsList({
   items,
   includeAcked,
@@ -673,6 +694,10 @@ function SiteEventsList({
   );
 }
 
+/**
+ * 마커·목록·알림 클릭 시 화면 위에 띄우는 센서 상세 플로팅 정보 카드.
+ * 설치 사진, 경보 배너, 최근 상태 이력 펼치기, 분석/통계/진단모델/모니터 바로가기 및 빠른 진동 통계 모달(`createPortal`)을 제공한다.
+ */
 function FloatingSensorCard({
   sensor,
   x,
@@ -688,6 +713,28 @@ function FloatingSensorCard({
 }) {
   const ultra = isUltra(sensor.lastSensor);
   const kind = sensorKind(sensor);
+  const [statOpen, setStatOpen] = useState(false);
+  const [histOpen, setHistOpen] = useState(false);
+  // 이 센서의 최근 상태 변화(레거시 card-history): 확인한 것까지 최근 8건
+  const history = useLoad(
+    (signal) =>
+      histOpen
+        ? api.get<{ items: SiteEvent[] }>(`/api/site/events?includeAcked=true&limit=8&mac=${encodeURIComponent(sensor.mac)}`, { signal })
+        : Promise.resolve({ items: [] as SiteEvent[] }),
+    [sensor.mac, histOpen, sensor.state],
+  );
+  const statBase: VibStatsItem = {
+    mac: sensor.mac,
+    display_name: sensor.displayName,
+    location: sensor.location,
+    sensor_type: (sensor.vibeSensorType || kind || "ADXL").toUpperCase(),
+    limit: sensor.limitMmS ?? 4.5,
+    zones: { good: sensor.goodMmS ?? 1.4, caution: sensor.cautionMmS ?? 2.8, limit: sensor.limitMmS ?? 4.5, custom: false },
+    has_stats: false,
+    latest_srss_mms: null,
+    latest_at: null,
+    series: [],
+  };
   return (
     <div className={`site-card state-c-${sensor.state}`} style={{ left: x, top: y }}>
       <div className="sc-card-head">
@@ -750,7 +797,28 @@ function FloatingSensorCard({
           </>
         )}
       </dl>
+      <details className="card-history" open={histOpen} onToggle={(e) => setHistOpen((e.target as HTMLDetailsElement).open)}>
+        <summary>최근 상태 이력</summary>
+        {history.loading && histOpen && <div className="muted small">불러오는 중…</div>}
+        <ul>
+          {(history.data?.items || []).map((ev) => (
+            <li key={ev.id}>
+              <span className="muted small">{fmtTime(ev.changedAt)}</span>
+              <span>
+                {STATE_LABEL[ev.prevState] || ev.prevState} → <b className={`state-c-${ev.state}`}>{STATE_LABEL[ev.state] || ev.state}</b>
+              </span>
+              {ev.ackedAt && <span className="muted small" title={ev.ackNote || ""}>확인{ev.ackNote ? " · 메모" : ""}</span>}
+            </li>
+          ))}
+          {histOpen && !history.loading && !history.data?.items.length && <li className="muted small">기록된 상태 변화가 없습니다.</li>}
+        </ul>
+      </details>
       <div className="card-links">
+        {!ultra && (
+          <button type="button" className="link-btn" onClick={() => setStatOpen(true)} title="페이지 이동 없이 24시간·7일·30일 진동 통계">
+            빠른 통계
+          </button>
+        )}
         <Link className="card-analyze" to={`/analysis?mac=${encodeURIComponent(sensor.mac)}`}>
           자세히 보기
         </Link>
@@ -758,6 +826,12 @@ function FloatingSensorCard({
         {ultra && <Link to={`/models?mac=${encodeURIComponent(sensor.mac)}`}>진단모델</Link>}
         {canOperate && <Link to="/monitor">모니터</Link>}
       </div>
+      {statOpen && createPortal(
+          <div className="site-stat-layer">
+            <VibDetail item={statBase} initialPeriod="24h" onClose={() => setStatOpen(false)} />
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

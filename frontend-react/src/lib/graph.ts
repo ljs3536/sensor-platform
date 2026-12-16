@@ -1,5 +1,7 @@
 /**
+ * 진동(RAW·FFT·PSD)·초음파(M·dB)·통계 추이용 Chart.js 인터랙티브 그래프 엔진.
  * 기존 web_ultrasonic·web_db `static/graph.js`(GraphView)의 TypeScript 이식.
+ * - 주요 연동 모듈: `components/Graph.tsx`(`GraphCard`, `AxisBar`), `lib/theme.tsx`(`repaintCharts`).
  *
  * 조작(기존과 같음):
  * - 휠: X·Y 함께 확대/축소(커서 기준). 왼쪽 버튼을 누른 채 휠: X만, 오른쪽 버튼을 누른 채 휠: Y만.
@@ -33,6 +35,7 @@ import {
   type TooltipItem,
 } from "chart.js";
 
+// Chart.js 트리쉐이킹 등록: 선·막대·선형/로그/카테고리 축 및 툴팁·범례 플러그인
 Chart.register(
   LineController,
   LineElement,
@@ -47,27 +50,38 @@ Chart.register(
   Legend,
 );
 
+/** 차트 캔버스 텍스트 렌더링에 사용하는 공통 폰트 패밀리. */
 export const FONT = '"Malgun Gothic", "Segoe UI", sans-serif';
 
+/** 고정 커서(Pin) 위치 정보: 데이터셋 라벨과 X좌표로 식별해 데이터 갱신 후에도 유지된다. */
 export interface Pin {
   label: string;
   x: number;
 }
 
-/** GraphView가 차트 객체에 붙이는 상태. */
+/** GraphView가 Chart.js 인스턴스에 직접 부착해 관리하는 확장 상태 필드. */
 export interface GraphState {
+  /** 현재 고정된 커서 정보(없으면 null) */
   $pin?: Pin | null;
+  /** X축 범위 고정(잠금) 여부 */
   $lockX?: boolean;
+  /** Y축 범위 고정(잠금) 여부 */
   $lockY?: boolean;
+  /** 포인터 드래그 패닝 진행 상태(시작 좌표 및 드래그 시작 시점의 축 범위) */
   $drag?: { id: number; x: number; y: number; xMin: number; xMax: number; yMin: number; yMax: number } | null;
+  /** 마우스 버튼+휠 조합으로 단일 축 확대/축소 중일 때 드래그 패닝을 일시 차단 */
   $axisLock?: boolean;
+  /** X축이 시각(ms)일 때 고정 커서·툴팁에 눈금 콜백 문자열을 사용할지 여부 */
   $pinTickText?: boolean;
+  /** 차트 파괴 시 이벤트 리스너를 정리하는 해제 함수 */
   $dispose?: () => void;
 }
 
+/** 선형 XY 포인트 데이터와 커스텀 인터랙션 상태가 결합된 차트 타입. */
 export type GraphChart = Chart<"line", { x: number; y: number }[]> & GraphState;
 
 // ---------------------------------------------------------------- 테마 색
+/** 현재 활성 CSS 테마(`--chart-*`)에서 추출한 차트 색상 팔레트. */
 export interface ChartColors {
   text: string;
   title: string;
@@ -81,6 +95,7 @@ export interface ChartColors {
   dark: boolean;
 }
 
+/** 루트 요소의 계산된 CSS 변수(`--chart-*`)를 읽어 테마별 차트 색상을 반환한다. */
 export function chartColors(): ChartColors {
   const css = getComputedStyle(document.documentElement);
   const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
@@ -113,6 +128,7 @@ export const SERIES_COLORS = [
   "#7f7f7f",
 ];
 
+/** 고정 커서(Pin) 기준선 및 강조 점 기본 색상. */
 export const PIN_COLOR = "#ff8c00";
 
 // ---------------------------------------------------------------- 숫자 글자
@@ -152,17 +168,20 @@ export function xText(label: string | undefined | null): string {
   return text || "X";
 }
 
+/** Y축 표시 문구 정규화(빈 값이면 fallback 반환). */
 export function yText(label: string | undefined | null, fallback = "값"): string {
   const text = String(label || "").trim();
   return text || fallback;
 }
 
+/** 축 제목의 괄호 안 단위(예: `"주파수 (kHz)"` → `"kHz"`)를 추출한다. */
 function unitOf(name: string): string {
   const found = /\(([^()]*)\)\s*$/.exec(name);
   return found ? found[1] : name;
 }
 
 // ---------------------------------------------------------------- 축·플러그인
+/** Chart.js 축 제목 설정 객체를 생성한다. */
 function axisTitle(text: string, colors: ChartColors) {
   return {
     display: true,
@@ -173,6 +192,7 @@ function axisTitle(text: string, colors: ChartColors) {
   };
 }
 
+/** 선형/로그 축 공통 스케일 옵션 객체를 생성한다. */
 function scaleOptions(text: string, colors: ChartColors, type: "linear" | "logarithmic" = "linear") {
   return {
     type,
@@ -183,6 +203,10 @@ function scaleOptions(text: string, colors: ChartColors, type: "linear" | "logar
   } as unknown as ScaleOptionsByType<"linear">;
 }
 
+/**
+ * X축 주요 눈금 사이의 정중앙에 보조 세로 점선을 그리는 Chart.js 플러그인.
+ * 선형 X축에서만 동작하며, 파형·스펙트럼의 간격 판독성을 높인다.
+ */
 const midGrid: Plugin<"line"> = {
   id: "midGrid",
   afterDraw(plot) {
@@ -222,6 +246,7 @@ function axisName(plot: GraphChart, axis: "x" | "y"): string {
   return title && title.display && title.text ? String(title.text) : "";
 }
 
+/** 클릭 지점 `(px, py)`에서 반경 `radius` 픽셀 이내의 가장 가까운 표시 데이터 점을 탐색한다. */
 function nearestPoint(plot: GraphChart, px: number, py: number, radius = 35) {
   const sx = plot.scales.x;
   const sy = plot.scales.y;
@@ -248,6 +273,7 @@ function datasetColor(dataset: ChartDataset<"line">): string {
   return typeof color === "string" ? color : PIN_COLOR;
 }
 
+/** 고정 커서(`pin`)가 가리키는 데이터셋에서 `pin.x`와 가장 가까운 실제 (x, y) 점을 찾는다. */
 function pinnedValue(plot: GraphChart, pin: Pin) {
   const datasetIndex = plot.data.datasets.findIndex((d) => String(d.label || "") === pin.label);
   if (datasetIndex < 0 || !plot.isDatasetVisible(datasetIndex)) return null;
@@ -272,6 +298,7 @@ interface PinRow {
   pinned: boolean;
 }
 
+/** 다중 시리즈가 표시 중일 때 기준 X값(`x`) 근처(표시 폭의 2% 이내)에 있는 모든 표시 선의 값을 Y 내림차순으로 수집한다. */
 function valuesAt(plot: GraphChart, x: number, pinLabel: string): PinRow[] {
   const sx = plot.scales.x;
   const range = sx && Number.isFinite(sx.max - sx.min) ? Math.abs(sx.max - sx.min) : Infinity;
@@ -293,6 +320,7 @@ function valuesAt(plot: GraphChart, x: number, pinLabel: string): PinRow[] {
   return rows.sort((a, b) => b.y - a.y);
 }
 
+/** 우상단에 고정 커서 정보 박스를 그리고 좌표와 테마 색상을 반환한다. */
 function drawBox(plot: GraphChart, width: number, height: number) {
   const area = plot.chartArea;
   const colors = chartColors();
@@ -307,6 +335,7 @@ function drawBox(plot: GraphChart, width: number, height: number) {
   return { left, top, colors };
 }
 
+/** 표시 중인 선이 2개 이상일 때 고정 X 위치의 세로 점선·각 선의 점 마커·비교 값 테이블 박스를 캔버스에 그린다. */
 function drawMultiPin(plot: GraphChart, rows: PinRow[], xLabel: string, xUnit: string, yUnit: string) {
   const area = plot.chartArea;
   const colors = chartColors();
@@ -375,6 +404,10 @@ function drawMultiPin(plot: GraphChart, rows: PinRow[], xLabel: string, xUnit: s
   ctx.restore();
 }
 
+/**
+ * 고정 커서(Pin) 렌더링 Chart.js 플러그인.
+ * 데이터셋 렌더링 직후 세로 기준선, 강조 마커, 단일/다중 시리즈 수치 박스를 캔버스에 덧그린다.
+ */
 const pinCursor: Plugin<"line"> = {
   id: "pinCursor",
   afterDatasetsDraw(chart) {
@@ -448,8 +481,10 @@ const pinCursor: Plugin<"line"> = {
 };
 
 // ---------------------------------------------------------------- 키보드 커서 이동
+/** 마지막으로 커서를 고정한 차트(키보드 ←/→/Home/End 입력 대상). */
 let keyPlot: GraphChart | null = null;
 
+/** 고정 커서가 속한 데이터셋의 유효 X값 목록을 오름차순으로 추출한다. */
 function pinXs(plot: GraphChart, pin: Pin): number[] {
   const dataset = plot.data.datasets.find((d, i) => String(d.label || "") === pin.label && plot.isDatasetVisible(i));
   if (!dataset) return [];
@@ -461,6 +496,10 @@ function pinXs(plot: GraphChart, pin: Pin): number[] {
   return xs.sort((a, b) => a - b);
 }
 
+/**
+ * 고정 커서를 이웃 데이터 점(`step`) 또는 보이는 구간 양 끝(`home`/`end`)으로 이동한다.
+ * X축 고정이 꺼져 있고 새 위치가 현재 보이는 범위를 벗어나면 X축 창을 자동으로 따라 이동시킨다.
+ */
 function movePin(plot: GraphChart, step: number, edge?: "home" | "end"): boolean {
   const pin = plot.$pin;
   if (!pin) return false;
@@ -494,6 +533,7 @@ function movePin(plot: GraphChart, step: number, edge?: "home" | "end"): boolean
   return true;
 }
 
+/** 문서 전역 키보드(커서 이동·Esc 메뉴 닫기) 및 외부 클릭 메뉴 닫기 리스너를 한 번만 등록한다. */
 let globalBound = false;
 function bindGlobal() {
   if (globalBound) return;
@@ -519,6 +559,7 @@ function bindGlobal() {
   });
 }
 
+/** 캔버스 클릭 시 가장 가까운 점에 커서를 고정하거나, 빈 공간 클릭 시 고정 커서를 해제한다. */
 function clickPin(plot: GraphChart, event: PointerEvent) {
   const rect = plot.canvas.getBoundingClientRect();
   const px = event.clientX - rect.left;
@@ -534,6 +575,7 @@ function clickPin(plot: GraphChart, event: PointerEvent) {
   plot.update("none");
 }
 
+/** 지정된 차트의 고정 커서를 해제하고 화면을 갱신한다. */
 export function clearPin(plot: GraphChart | null | undefined) {
   if (!plot || !plot.$pin) return;
   plot.$pin = null;
@@ -542,18 +584,21 @@ export function clearPin(plot: GraphChart | null | undefined) {
 }
 
 // ---------------------------------------------------------------- 확대·이동
+/** 지정 축의 수동 최소/최대 범위를 차트 옵션에 기록한다. */
 function setRange(plot: GraphChart, axis: "x" | "y", min: number, max: number) {
   const scale = plot.options.scales![axis] as { min?: number; max?: number };
   scale.min = min;
   scale.max = max;
 }
 
+/** 지정 축의 수동 최소/최대 범위를 제거해 Chart.js 자동 눈금으로 되돌린다. */
 function clearRange(plot: GraphChart, axis: "x" | "y") {
   const scale = plot.options.scales![axis] as { min?: number; max?: number };
   delete scale.min;
   delete scale.max;
 }
 
+/** 커서 좌표(`cursor`)를 기준점으로 선형 또는 로그 스케일의 새 `[min, max]` 범위를 계산한다. */
 function span(current: { min: number; max: number; type: string } | undefined, cursor: number, factor: number) {
   if (!current || !Number.isFinite(cursor) || !Number.isFinite(current.min) || !Number.isFinite(current.max)) return null;
   let min = current.min;
@@ -570,6 +615,7 @@ function span(current: { min: number; max: number; type: string } | undefined, c
   return { min, max };
 }
 
+/** 축 잠금(`$lockX`/`$lockY`)을 존중하며 지정된 축(`"x"`, `"y"`, `"xy"`)에 확대/축소를 적용한다. */
 function applyZoom(plot: GraphChart, axes: string, cursors: { x?: number; y?: number }, factor: number) {
   let active = axes;
   if (plot.$lockX) active = active.replace("x", "");
@@ -600,10 +646,12 @@ export function resetZoom(plot: GraphChart) {
   plot.canvas.dispatchEvent(new CustomEvent("graph-axis-change"));
 }
 
+/** 열려 있는 우클릭 컨텍스트 메뉴를 모두 DOM에서 제거한다. */
 function closeMenu() {
   document.querySelectorAll(".graph-menu").forEach((node) => node.remove());
 }
 
+/** 우클릭 위치에 X축 확대/축소 · 전체 보기 · 커서 해제 컨텍스트 메뉴를 띄운다. */
 function openMenu(plot: GraphChart, x: number, y: number) {
   closeMenu();
   const menu = document.createElement("div");
@@ -634,6 +682,10 @@ function openMenu(plot: GraphChart, x: number, y: number) {
   if (box.bottom > window.innerHeight) menu.style.top = `${Math.max(8, y - box.height)}px`;
 }
 
+/**
+ * 캔버스에 포인터 드래그 패닝, 클릭 커서 고정, 휠 줌(양축/단축), 우클릭 메뉴 이벤트를 바인딩한다.
+ * 반환된 cleanup 함수는 차트 파괴(`destroyChart`) 시 모든 리스너를 안전하게 해제한다.
+ */
 function bind(plot: GraphChart): () => void {
   bindGlobal();
   const canvas = plot.canvas;
@@ -753,19 +805,26 @@ function bind(plot: GraphChart): () => void {
 }
 
 // ---------------------------------------------------------------- 차트 생성·축 고정
+/** 테마 변경 시 일괄 재도색(`repaintCharts`) 대상이 되는 활성 차트 레지스트리. */
 const liveCharts = new Set<GraphChart>();
 
+/** `createChart` 생성 옵션. */
 export interface CreateOptions {
   /** 그래프 안 범례를 보일지(카드 제목 줄 범례를 쓰면 false). */
   legend?: boolean;
+  /** X축 로그 스케일 사용 여부 */
   logX?: boolean;
+  /** Y축 로그 스케일 사용 여부 */
   logY?: boolean;
+  /** X축 초기 제목 */
   xLabel?: string;
+  /** Y축 초기 제목 */
   yLabel?: string;
-  /** 범례 항목이 바뀔 때(카드 제목 줄 범례). */
+  /** 범례 항목이 바뀔 때 호출되는 콜백(카드 제목 줄 커스텀 범례 동기화용). */
   onLegend?: (items: LegendEntry[]) => void;
 }
 
+/** 카드 헤더 커스텀 범례 렌더링용 항목 메타데이터. */
 export interface LegendEntry {
   index: number;
   text: string;
@@ -774,6 +833,7 @@ export interface LegendEntry {
   dashed: boolean;
 }
 
+/** 차트 업데이트 후 데이터셋 목록·표시 상태 변화를 감지해 `onLegend` 콜백으로 전달하는 플러그인. */
 function legendPlugin(onLegend: (items: LegendEntry[]) => void): Plugin<"line"> {
   let last = "";
   return {
@@ -794,6 +854,9 @@ function legendPlugin(onLegend: (items: LegendEntry[]) => void): Plugin<"line"> 
   };
 }
 
+/**
+ * 캔버스 요소에 인터랙티브 Chart.js 선 그래프 인스턴스를 생성하고 이벤트 및 활성 레지스트리에 등록한다.
+ */
 export function createChart(canvas: HTMLCanvasElement, opts: CreateOptions = {}): GraphChart {
   const colors = chartColors();
   const plugins: Plugin<"line">[] = [midGrid, pinCursor];
@@ -847,6 +910,7 @@ export function createChart(canvas: HTMLCanvasElement, opts: CreateOptions = {})
   return chart;
 }
 
+/** 차트 이벤트 리스너를 해제하고 활성 레지스트리에서 제거한 뒤 Chart.js 인스턴스를 파괴한다. */
 export function destroyChart(chart: GraphChart | null | undefined) {
   if (!chart) return;
   chart.$dispose?.();
@@ -894,10 +958,12 @@ export function repaintCharts() {
   });
 }
 
+/** 지정 축의 잠금(고정) 여부를 반환한다. */
 export function isLocked(chart: GraphChart, axis: "x" | "y"): boolean {
   return axis === "x" ? !!chart.$lockX : !!chart.$lockY;
 }
 
+/** 지정 축에 수동으로 고정된 `{ min, max }` 범위를 반환한다. */
 export function getRange(chart: GraphChart, axis: "x" | "y"): { min?: number; max?: number } {
   const scale = chart.options.scales![axis] as { min?: number; max?: number };
   return { min: scale.min, max: scale.max };
@@ -949,6 +1015,7 @@ export function toPoints(xs: ArrayLike<number> | undefined | null, ys: ArrayLike
   return out;
 }
 
+/** `setSeries`에 전달하는 단일 곡선 시리즈 명세. */
 export interface SeriesSpec {
   label: string;
   points: { x: number; y: number }[];
@@ -1038,6 +1105,7 @@ export function setTimeAxis(chart: GraphChart, on: boolean, withHour = true) {
   scale.ticks.maxTicksLimit = 10;
 }
 
+/** 지정 인덱스의 데이터셋 표시/숨김 상태를 토글하고 즉시 다시 그린다(카드 범례 클릭용). */
 export function toggleDataset(chart: GraphChart, index: number) {
   chart.setDatasetVisibility(index, !chart.isDatasetVisible(index));
   chart.update("none");

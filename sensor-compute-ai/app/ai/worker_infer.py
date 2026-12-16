@@ -1,4 +1,16 @@
-"""초음파 AI 추론 서브프로세스 워커 (--stdin JSONL 입출력, 파일 mtime 기반 LRU 캐시)."""
+"""초음파 AI 추론 서브프로세스 워커 (`--stdin` JSONL 프로토콜, 파일 `mtime_ns` 기반 LRU 모델 캐시).
+
+역할 및 책임:
+- `WorkerPool`이 스폰한 독립 파이썬 서브프로세스로 상주하며, 표준입력(`stdin`)으로 한 줄씩 JSON 요청
+  (`{location, sensorData, url}`)을 받아 초음파 320빈 스펙트럼의 이상 점수(프로토타입과의 L2 거리)를 계산한다.
+- 최대 `MAX_MODEL_CACHE`(32)개 모델을 파일 수정 시각(`st_mtime_ns`)과 함께 LRU 캐싱하여
+  반복 추론 지연을 줄이면서도 재학습으로 파일이 교체되면 즉시 자동 리로드한다.
+- CPU 스레드 경합 방지를 위해 `OMP_NUM_THREADS`(기본 2)로 PyTorch 스레드 수를 제한한다.
+
+주요 연동 대상:
+- `app.ai.worker_pool.WorkerPool`, `app.ai.model_io`, `app.ai.model_ultrasonic_cnn.Classifier`,
+  로컬/PVC 모델 저장소(`/data/models`), PyTorch, NumPy.
+"""
 
 from __future__ import annotations
 
@@ -25,6 +37,7 @@ MAX_MODEL_CACHE = 32
 
 
 def normalize_state_dict(state_dict: dict) -> dict:
+    """PyTorch Lightning 체크포인트 키 접두어(`model.`)를 제거해 `Classifier` state_dict와 맞춘다."""
     return {
         (k[len("model.") :] if k.startswith("model.") else k): v
         for k, v in state_dict.items()
@@ -32,7 +45,18 @@ def normalize_state_dict(state_dict: dict) -> dict:
 
 
 def load_cached_model(cache: OrderedDict, ckpt_path: str, proto_path: str):
+    """`(ckpt_path, proto_path)` 모델을 파일 `mtime_ns` 검증 기반 LRU 캐시에서 조회하거나 새로 로드한다.
+
+    Args:
+        cache: `{(ckpt_path, proto_path): (stamp, model, proto)}` 형태의 `OrderedDict`.
+        ckpt_path: 체크포인트(`.ckpt`) 절대 경로.
+        proto_path: 프로토타입(`_prototype.npy`) 절대 경로.
+
+    Returns:
+        `(eval 모드의 Classifier 모델, 1D float32 prototype 텐서)` 튜플.
+    """
     key = (ckpt_path, proto_path)
+    # 체크포인트·프로토타입 두 파일의 나노초 수정 시각을 비교해 파일 교체 시 캐시를 무효화한다.
     stamp = (os.stat(ckpt_path).st_mtime_ns, os.stat(proto_path).st_mtime_ns)
     hit = cache.get(key)
     if hit is not None and hit[0] == stamp:
@@ -52,6 +76,7 @@ def load_cached_model(cache: OrderedDict, ckpt_path: str, proto_path: str):
     if proto.ndim == 2:
         proto = proto.squeeze(0)
 
+    # 캐시 용량(MAX_MODEL_CACHE=32)을 초과하면 가장 오래 사용하지 않은 모델부터 퇴출한다.
     cache[key] = (stamp, model, proto)
     cache.move_to_end(key)
     while len(cache) > MAX_MODEL_CACHE:
@@ -60,6 +85,7 @@ def load_cached_model(cache: OrderedDict, ckpt_path: str, proto_path: str):
 
 
 def parse_signal_text(text: str) -> np.ndarray:
+    """파이프(`|`)로 구분된 320개 초음파 스펙트럼 문자열을 `float32[320]` 배열로 파싱·검증한다."""
     parts = [p.strip() for p in str(text).split("|") if p.strip() != ""]
     arr = np.asarray([float(p) for p in parts], dtype=np.float32)
     if arr.size == 0 or not np.isfinite(arr).all():
@@ -70,6 +96,7 @@ def parse_signal_text(text: str) -> np.ndarray:
 
 
 def main() -> None:
+    """`--stdin` JSONL 루프를 돌며 초음파 임베딩 L2 거리(이상 점수)를 계산해 `stdout`으로 출력한다."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--stdin", action="store_true")
     args = parser.parse_args()
@@ -99,6 +126,7 @@ def main() -> None:
             model, proto = load_cached_model(model_cache, target_ckpt, target_npy)
             signal = parse_signal_text(sensor_data)
 
+            # 추론 이상 점수 = 1D CNN 임베딩 벡터와 정상 클래스 프로토타입 간의 유클리드(L2) 거리
             with torch.no_grad():
                 x = torch.from_numpy(signal[None, :]).float()
                 emb = model(x).squeeze(0)

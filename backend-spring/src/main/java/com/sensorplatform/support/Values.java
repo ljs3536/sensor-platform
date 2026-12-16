@@ -12,19 +12,33 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
-/** 요청 본문(Map) 값 변환·검증 공통 함수. 잘못된 값은 400 ProblemDetail로 바꾼다. */
+/**
+ * 요청 본문({@link Map}) 및 쿼리 파라미터의 값 변환·정규화·검증을 담당하는 공통 유틸리티 클래스.
+ * <p>
+ * 형식 오류나 범위 위반이 발생하면 {@link ApiException#badRequest(String)}를 발생시켜
+ * 일관된 400 {@code ProblemDetail} 응답으로 변환한다.
+ */
 public final class Values {
 
     /** MAC 표기: 대문자 HEX·구분자(:-_) 1~32자. DB CHECK(mac = UPPER(mac))와 VARCHAR(32)를 앞에서 막는다. */
     private static final Pattern MAC_PATTERN = Pattern.compile("^[0-9A-Z:_-]{1,32}$");
+    /** 밀리초 포함 표준 일시 포맷({@code yyyy-MM-dd HH:mm:ss.SSS}). */
     private static final DateTimeFormatter DT_MS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
 
     private Values() {}
 
+    /** 임의의 객체를 앞뒤 공백이 제거된 문자열로 변환한다({@code null}이면 빈 문자열). */
     public static String str(Object v) {
         return v == null ? "" : String.valueOf(v).trim();
     }
 
+    /**
+     * Boolean·Number·문자열 값을 불리언으로 해석한다.
+     *
+     * @param v   입력 값
+     * @param def {@code null} 또는 빈 문자열일 때의 기본값
+     * @return 해석된 불리언 값
+     */
     public static boolean bool(Object v, boolean def) {
         if (v == null) return def;
         if (v instanceof Boolean b) return b;
@@ -34,6 +48,7 @@ public final class Values {
         return !(s.equals("0") || s.equals("false") || s.equals("off") || s.equals("no"));
     }
 
+    /** 선택적 정수 값을 파싱한다(비어 있으면 {@code null}, 정수가 아니면 400 예외). */
     public static Long optLong(Object v, String name) {
         if (v == null || str(v).isEmpty()) return null;
         if (v instanceof Number n) return n.longValue();
@@ -44,12 +59,14 @@ public final class Values {
         }
     }
 
+    /** 필수 정수 값을 파싱한다(누락 또는 형식 오류 시 400 예외). */
     public static long reqLong(Object v, String name) {
         Long out = optLong(v, name);
         if (out == null) throw ApiException.badRequest(name + " 값이 필요합니다.");
         return out;
     }
 
+    /** 선택적 실수 값을 파싱하고 유한수({@code Double.isFinite}) 여부를 검증한다. */
     public static Double optDouble(Object v, String name) {
         if (v == null || str(v).isEmpty()) return null;
         double d;
@@ -66,6 +83,7 @@ public final class Values {
         return d;
     }
 
+    /** 정수 값을 파싱하고 {@code [min, max]} 범위를 검증한다(누락 시 {@code def} 반환). */
     public static int intInRange(Object v, String name, int def, int min, int max) {
         Long l = optLong(v, name);
         if (l == null) return def;
@@ -73,7 +91,7 @@ public final class Values {
         return l.intValue();
     }
 
-    /** 숫자 목록(중복 제거·순서 유지). */
+    /** 컬렉션에서 정수 목록을 파싱한다(중복 제거 및 입력 순서 유지). */
     public static List<Long> longList(Object v, String name) {
         LinkedHashSet<Long> out = new LinkedHashSet<>();
         if (v instanceof Collection<?> list) {
@@ -97,6 +115,7 @@ public final class Values {
         }
     }
 
+    /** MAC 주소 문자열을 트림하고 대문자로 정규화한다. */
     public static String normalizeMac(String raw) {
         return raw == null ? "" : raw.trim().toUpperCase();
     }
@@ -111,6 +130,7 @@ public final class Values {
         return mac;
     }
 
+    /** 컬렉션에서 MAC 목록을 추출·정규화·검증한다(중복 제거 및 순서 유지). */
     public static List<String> macList(Object raw) {
         LinkedHashSet<String> out = new LinkedHashSet<>();
         if (raw instanceof Collection<?> list) {
@@ -134,16 +154,19 @@ public final class Values {
         if (!s.matches("^\\d{4}-\\d{2}-\\d{2}( \\d{2}(:\\d{2}(:\\d{2}(\\.\\d{1,3})?)?)?)?$")) {
             throw ApiException.badRequest(name + " 형식은 YYYY-MM-DD[THH:mm[:ss]]여야 합니다.");
         }
+        // 날짜·시·분 단위까지만 들어온 경우 시작(00:00:00.000) 또는 종료(23:59:59.999) 경계로 보정한다.
         if (s.length() == 10) return s + (end ? " 23:59:59.999" : " 00:00:00.000");
         if (s.length() == 13) return s + (end ? ":59:59.999" : ":00:00.000");
         if (s.length() == 16) return s + (end ? ":59.999" : ":00.000");
         return s;
     }
 
+    /** {@link LocalDateTime}을 {@code yyyy-MM-dd HH:mm:ss.SSS} 형식 문자열로 포맷한다. */
     public static String fmt(LocalDateTime dt) {
         return dt == null ? null : dt.format(DT_MS);
     }
 
+    /** {@link LocalDateTime}, JDBC {@link Timestamp}, ISO/공백 구분 문자열을 {@link LocalDateTime}으로 안전 변환한다. */
     public static LocalDateTime toLdt(Object v) {
         if (v == null) return null;
         if (v instanceof LocalDateTime ldt) return ldt;
@@ -157,6 +180,7 @@ public final class Values {
         }
     }
 
+    /** 임의의 객체를 {@link Double}로 안전 변환한다(변환 실패 시 {@code null}). */
     public static Double toDouble(Object v) {
         if (v == null) return null;
         if (v instanceof Number n) return n.doubleValue();
@@ -167,6 +191,7 @@ public final class Values {
         }
     }
 
+    /** 임의의 객체를 {@code long}으로 안전 변환한다(실패 시 기본값 {@code def} 반환). */
     public static long toLongOr(Object v, long def) {
         if (v instanceof Number n) return n.longValue();
         try {
@@ -176,6 +201,7 @@ public final class Values {
         }
     }
 
+    /** 객체를 {@code Map<String, Object>}로 안전 캐스팅한다(맵이 아니면 {@code null}). */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> asMap(Object v) {
         return v instanceof Map<?, ?> m ? (Map<String, Object>) m : null;

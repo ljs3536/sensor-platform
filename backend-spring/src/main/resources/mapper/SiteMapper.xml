@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 현장 평면도(floor_plan), 센서 배치(sensor_placement), 실시간 상태(site_state), 상태 이력 알림(site_state_history) MyBatis SQL 매퍼 -->
 <mapper namespace="com.sensorplatform.mapper.SiteMapper">
 
+    <!-- 비관리자 평면도 이미지 접근 검증: 해당 평면도에 허용 MAC이 1개 이상 배치되어 있는지 확인 -->
     <select id="countPlanAccess" resultType="int">
         SELECT COUNT(*)
         FROM sensor_placement
@@ -13,12 +15,14 @@
         </foreach>
     </select>
 
+    <!-- 관리자용 전체 평면도 목록 조회 -->
     <select id="selectAllPlans" resultType="java.util.LinkedHashMap">
         SELECT id, name, file, width, height, sort_order AS sortOrder, created_at AS createdAt
         FROM floor_plan
         ORDER BY sort_order ASC, id ASC
     </select>
 
+    <!-- 비관리자용 평면도 목록 조회: 허용 MAC이 배치된 평면도만 DISTINCT 필터링 -->
     <select id="selectPlansByMacs" resultType="java.util.LinkedHashMap">
         SELECT DISTINCT fp.id, fp.name, fp.file, fp.width, fp.height,
                fp.sort_order AS sortOrder, fp.created_at AS createdAt
@@ -31,12 +35,14 @@
         ORDER BY fp.sort_order ASC, fp.id ASC
     </select>
 
+    <!-- 관리자용 전체 센서 평면도 배치 좌표 조회 -->
     <select id="selectAllPlacements" resultType="java.util.LinkedHashMap">
         SELECT mac, plan_id AS planId, x, y, updated_at AS updatedAt
         FROM sensor_placement
         ORDER BY plan_id ASC, mac ASC
     </select>
 
+    <!-- 비관리자용 허용 MAC 센서 배치 좌표 조회 -->
     <select id="selectPlacementsByMacs" resultType="java.util.LinkedHashMap">
         SELECT mac, plan_id AS planId, x, y, updated_at AS updatedAt
         FROM sensor_placement
@@ -47,6 +53,7 @@
         ORDER BY plan_id ASC, mac ASC
     </select>
 
+    <!-- 현장 현황 통합 센서 상태 조회: 표시 ON·이름 등록 장치에 최근 설정·임계값·상태·최신 진동·최신 AI 추론을 단일 조인 -->
     <select id="selectSiteStatusSensors" resultType="java.util.LinkedHashMap">
         SELECT d.mac, d.display_name AS displayName, d.location, d.visible, d.kind_view AS kindView,
                d.auto_infer_enabled AS autoInferEnabled, d.active_model_id AS activeModelId,
@@ -77,6 +84,7 @@
         ORDER BY d.display_name ASC, d.mac ASC
     </select>
 
+    <!-- 현장 상태 변화 알림 이력 조회 (미확인 필터·단일 MAC 필터·비관리자 MAC 스코프 적용) -->
     <select id="selectSiteEvents" resultType="java.util.LinkedHashMap">
         SELECT h.id, h.mac, COALESCE(d.display_name, '') AS displayName,
                h.prev_state AS prevState, h.state, h.link, h.alarm,
@@ -86,6 +94,9 @@
         <where>
             <if test="!includeAcked">
                 AND h.acked_at IS NULL
+            </if>
+            <if test="mac != null">
+                AND h.mac = #{mac}
             </if>
             <if test="!isAdmin">
                 AND h.mac IN
@@ -98,6 +109,7 @@
         LIMIT #{limit}
     </select>
 
+    <!-- 미확인 알림 확인(ack) 처리: 이미 확인된 행은 제외하며 비관리자는 허용 MAC 범위로 제한 -->
     <update id="ackSiteEvents">
         UPDATE site_state_history
         SET acked_at = CURRENT_TIMESTAMP(3),
@@ -118,11 +130,13 @@
         </if>
     </update>
 
+    <!-- 신규 평면도 메타데이터 등록 (이미지 파일 저장 전 ID 발급용, file 초기값 빈 문자열) -->
     <insert id="insertFloorPlan" parameterType="map" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
         INSERT INTO floor_plan (name, file, width, height, sort_order)
         VALUES (#{name}, '', #{width}, #{height}, #{sortOrder})
     </insert>
 
+    <!-- 평면도 저장 파일명 및 선택적 픽셀 해상도(width, height) 갱신 -->
     <update id="updateFloorPlanFile">
         UPDATE floor_plan
         SET file = #{file}
@@ -132,30 +146,37 @@
         WHERE id = #{id}
     </update>
 
+    <!-- 평면도 ID의 이미지 파일명 조회 -->
     <select id="findFloorPlanFile" resultType="java.lang.String">
         SELECT file FROM floor_plan WHERE id = #{id}
     </select>
 
+    <!-- 평면도 존재 건수 확인 -->
     <select id="countFloorPlanById" resultType="int">
         SELECT COUNT(*) FROM floor_plan WHERE id = #{id}
     </select>
 
+    <!-- 평면도 이름 변경 -->
     <update id="updateFloorPlanName">
         UPDATE floor_plan SET name = #{name} WHERE id = #{id}
     </update>
 
+    <!-- 평면도 표시 정렬 순서 변경 -->
     <update id="updateFloorPlanSortOrder">
         UPDATE floor_plan SET sort_order = #{sortOrder} WHERE id = #{id}
     </update>
 
+    <!-- 평면도 삭제 (소속 sensor_placement는 DB FK CASCADE로 정리) -->
     <delete id="deleteFloorPlan">
         DELETE FROM floor_plan WHERE id = #{id}
     </delete>
 
+    <!-- 평면도 센서 배치 일괄 저장 전 기존 배치 전체 삭제 -->
     <delete id="deleteAllPlacements">
         DELETE FROM sensor_placement
     </delete>
 
+    <!-- 센서 1대의 평면도 정규화 좌표(x, y) 삽입 -->
     <insert id="insertPlacement">
         INSERT INTO sensor_placement (mac, plan_id, x, y)
         VALUES (#{mac}, #{planId}, #{x}, #{y})

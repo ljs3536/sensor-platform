@@ -6,7 +6,9 @@ import com.sensorplatform.mapper.SystemMapper;
 import java.util.Map;
 import org.springframework.stereotype.Service;
 
-/** app_setting(JSON) 읽기·쓰기 및 JSON 컬럼 파싱 공통 서비스. */
+/**
+ * {@code app_setting} 테이블의 키-값 JSON 설정 읽기/쓰기 및 DB JSON 문자열 컬럼 파싱을 담당하는 공통 서비스.
+ */
 @Service
 public class SettingStore {
 
@@ -15,6 +17,12 @@ public class SettingStore {
     private final SystemMapper systemMapper;
     private final ObjectMapper mapper;
 
+    /**
+     * 설정 저장소 서비스를 초기화한다.
+     *
+     * @param systemMapper {@code app_setting} 조회·UPSERT 매퍼
+     * @param mapper       Jackson JSON 매퍼
+     */
     public SettingStore(SystemMapper systemMapper, ObjectMapper mapper) {
         this.systemMapper = systemMapper;
         this.mapper = mapper;
@@ -34,10 +42,12 @@ public class SettingStore {
         return null;
     }
 
+    /** 지정된 키의 설정 값을 JSON으로 직렬화해 {@code app_setting}에 UPSERT한다. */
     public void put(String key, Object value) {
         systemMapper.upsertSetting(key, toJson(value));
     }
 
+    /** 임의의 객체를 JSON 문자열로 직렬화한다({@code null}이면 빈 객체 {@code "{}"}). */
     public String toJson(Object value) {
         try {
             return mapper.writeValueAsString(value == null ? Map.of() : value);
@@ -58,12 +68,14 @@ public class SettingStore {
         return raw;
     }
 
+    /** 결과 맵에서 지정한 여러 JSON 문자열 필드를 제자리에서 역직렬화한다. */
     public void parseJsonFields(Map<String, Object> row, String... keys) {
         for (String k : keys) {
             if (row.containsKey(k)) row.put(k, parseJson(row.get(k)));
         }
     }
 
+    /** 내부에서 사용하는 Jackson {@link ObjectMapper} 인스턴스를 반환한다. */
     public ObjectMapper mapper() {
         return mapper;
     }

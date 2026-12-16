@@ -1,19 +1,30 @@
-"""진동/초음파 분석 API 계산 및 매시간 통계용 세트·패킷 SRSS 계산.
+"""진동(ADXL·PIEZO) 및 초음파(ULTRASONIC) 분석 API 오케스트레이션 및 매시간 통계 계산 서비스.
 
-- POST /internal/compute/vibration       (packetIds 기반 DB 조회 -> RAW/FFT/Welch PSD/SRSS/IFFT)
-- POST /internal/compute/vibration-frame (수신 모니터·fft-check 전용, DB 순단 대비)
-- POST /internal/compute/ultrasonic      (packetIds 기반 DB 조회 -> M·추정 dB SPL)
-- compute_adxl_set_stats / compute_piezo_packet_stats (통계 워커용 ISO 20816-3 SRSS mm/s)
+역할 및 책임:
+- `POST /internal/compute/vibration` : DB 패킷 묶음 조회 -> RAW/FFT/Welch PSD/SRSS/gN 또는 IFFT 왕복 검증.
+- `POST /internal/compute/vibration-history` : 세트(MEMS)/패킷(PIEZO)별 독립 Welch PSD 속도 RMS(mm/s) 시간 이력.
+- `POST /internal/compute/vibration-export` : CSV 4종 + 설정 JSON ZIP 생성 및 Base64 인코딩.
+- `POST /internal/compute/vibration-frame` : 수신 모니터·`fft-check`용 HEX 프레임 직접 계산(DB 순단 시 기본값 폴백).
+- `POST /internal/compute/ultrasonic` : 초음파 패킷 디코드 -> 크기(M) 및 추정 dB SPL 스펙트럼 패킹.
+- `compute_adxl_set_stats` / `compute_piezo_packet_stats` : 통계 워커(`StatsWorker`)용 `stat_profile` 기반
+  ISO 20816-3 SRSS 속도 RMS(mm/s) 및 가속도 통계 산출.
+
+주요 연동 대상:
+- `app.main`, `app.analysis_curves`, `app.signal_proc`, `app.mems`, `app.ultrasonic_db`,
+  `app.limits`, `app.decode`, `app.view_pack`, `app.workers.stats_worker`, MariaDB, NumPy.
 """
 
 from __future__ import annotations
 
+import base64
 import copy
 import math
-from typing import Any
+from datetime import datetime
+from typing import Any, Callable
 
 import numpy as np
 
+from app import analysis_curves as ac
 from app import limits, mems, signal_proc as sp, ultrasonic_db
 from app.decode import decode_ultrasonic_hex, decode_vibration_hex, group_adxl_complete_sets
 from app.view_pack import envelope_index, pack_pair, take
@@ -39,6 +50,7 @@ FFT_CHECK_NOTE = (
 
 
 def _flag(value: Any, default: bool = False) -> bool:
+    """다양한 불리언/문자열 입력(`'0'`, `'false'`, `'off'` 등)을 bool로 정규화한다."""
     if value is None:
         return default
     if isinstance(value, bool):
@@ -47,6 +59,7 @@ def _flag(value: Any, default: bool = False) -> bool:
 
 
 def _num(value: Any, default: float) -> float:
+    """유한한 실수로 파싱하고 실패하거나 NaN/Inf이면 `default`를 반환한다."""
     try:
         n = float(value)
         return n if np.isfinite(n) else float(default)
@@ -55,6 +68,7 @@ def _num(value: Any, default: float) -> float:
 
 
 def _merge(base: dict[str, Any], raw: dict[str, Any] | None) -> dict[str, Any]:
+    """중첩 옵션 딕셔너리 `base` 위에 사용자 입력 `raw`를 재귀적으로 병합한 깊은 복사본을 반환한다."""
     if not isinstance(raw, dict):
         return copy.deepcopy(base)
     out = copy.deepcopy(base)
@@ -67,6 +81,7 @@ def _merge(base: dict[str, Any], raw: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _filter_block(hpf_hz: float, lpf_hz: float) -> dict[str, Any]:
+    """센서별 기본 필터 블록(HPF/LPF/Notch, 기본 OFF, LPF 자동 Fs/2)을 생성한다."""
     return {
         "HPF": {"raw": False, "fft": False, "freq": hpf_hz, "extra": 4},
         "LPF": {"raw": False, "fft": False, "freq": lpf_hz, "extra": 4, "auto": True},
@@ -75,6 +90,7 @@ def _filter_block(hpf_hz: float, lpf_hz: float) -> dict[str, Any]:
 
 
 def default_analysis_options(db: Any | None = None) -> dict[str, Any]:
+    """분석 화면의 기본 옵션 구조(PIEZO·ADXL·PSD·FFT 평균·현재 DB 저장 MEMS 보정)를 반환한다."""
     return {
         "fft_log_x": False,
         "fft_log_y": False,
@@ -111,10 +127,12 @@ def default_analysis_options(db: Any | None = None) -> dict[str, Any]:
 
 
 def resolve_options(raw: dict[str, Any] | None, db: Any | None = None) -> dict[str, Any]:
+    """사용자 요청 옵션을 현재 DB 기준 기본 분석 옵션과 병합해 완성된 옵션 딕셔너리를 반환한다."""
     return _merge(default_analysis_options(db), raw)
 
 
 def _filter_kwargs(filters: dict[str, Any] | None, kind: str) -> dict[str, Any]:
+    """옵션의 `filters` 블록에서 RAW 또는 FFT 단계용 `spectral_filter` 키워드 인자를 추출한다."""
     filters = filters or {}
     hpf = filters.get("HPF") or {}
     lpf = filters.get("LPF") or {}
@@ -134,6 +152,7 @@ def _filter_kwargs(filters: dict[str, Any] | None, kind: str) -> dict[str, Any]:
 
 
 def _window_n(value: Any) -> int | None:
+    """FFT 창 길이 N 문자열(`'전체'`/`'0'` -> `None`, 숫자 -> 2 이상 정수)을 파싱한다."""
     text = str(value or "전체").strip()
     if text in {"", "전체", "0"}:
         return None
@@ -144,6 +163,7 @@ def _window_n(value: Any) -> int | None:
 
 
 def _scaled_unit(values: list[np.ndarray], suffix: str) -> tuple[float, str]:
+    """최대 절댓값 크기에 따라 `g`/`mg`/`µg` 자동 스케일 배율과 단위 라벨을 선택한다."""
     finite = []
     for item in values:
         data = np.asarray(item, dtype=np.float64)
@@ -158,6 +178,7 @@ def _scaled_unit(values: list[np.ndarray], suffix: str) -> tuple[float, str]:
 
 
 def _decimate_xy(x_values: np.ndarray, y_values: np.ndarray, limit: int = 160) -> tuple[list[float], list[float]]:
+    """`fft-check` 미리보기 차트용으로 (X, Y) 쌍을 균일 간격 최대 `limit`개 내로 솎아낸다."""
     x_data = np.asarray(x_values, dtype=np.float64)
     y_data = np.asarray(y_values, dtype=np.float64)
     count = min(x_data.size, y_data.size)
@@ -171,6 +192,7 @@ def _decimate_xy(x_values: np.ndarray, y_values: np.ndarray, limit: int = 160) -
 
 
 def fft_check_frames(records: list[tuple[str, np.ndarray, float]], title: str = "") -> dict[str, Any]:
+    """각 축 원시 파형 `(label, samples, fs)` 목록에 대해 FFT -> IFFT 왕복 검증 결과를 생성한다."""
     axes_out = []
     for label, samples, fs in records:
         diag = sp.fft_roundtrip_diagnostic(samples, fs)
@@ -210,6 +232,10 @@ def _compute_psd_axis(
     *,
     max_segments: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray, int]:
+    """통계 워커용 단일 축 Welch PSD 계산(필터 -> Welch PSD -> 물리단위/MEMS 보정 -> 선택적 속도 적분).
+
+    주파수 축이 `frequency_divisor`로 축소되면 `∫P(f)df` 에너지 보존을 위해 PSD 밀도에 `frequency_divisor`를 곱한다.
+    """
     psd_opt = options.get("psd") or {}
     seg_text = str(psd_opt.get("segment") or "전체").strip()
     if seg_text not in sp.PSD_SEGMENTS:
@@ -222,16 +248,19 @@ def _compute_psd_axis(
         window = "Blackman"
     beta = _num(block.get("beta"), 8.6) if sensor == "ADXL" else 8.6
 
+    # DC 평균 제거 후 FFT 필터를 적용하고 Welch 구간 평균 PSD(Count²/Hz)를 계산한다.
     src = sp.spectral_filter(samples - np.mean(samples), fs, **_filter_kwargs(block.get("filters"), "FFT"))
     freq, power, used = sp.welch_packet_psd(src, fs, window, segment, overlap, beta, max_segments=max_segments)
 
     if sensor == "PIEZO":
+        # PIEZO: Count -> mV (1000*Vmax/Amax) -> g (/sensitivity) 환산 후 제곱해 PSD 밀도에 반영한다.
         if unit != "Count":
             scale = 1000.0 * _num(block.get("vmax"), 3.89) / _num(block.get("amax"), 4096.0)
             if unit != "mV":
                 scale /= _num(block.get("sensitivity"), 100.0)
             power = power * (scale ** 2)
     else:
+        # ADXL(MEMS): Count -> g 스케일 후 감도·주파수 보정을 적용하고 주파수 축소분만큼 밀도를 보전한다.
         if unit != "Count":
             scale = _num(block.get("g_per_lsb"), mems.MEMS_DEFAULT_G_PER_LSB)
             power = power * (scale ** 2)
@@ -241,12 +270,35 @@ def _compute_psd_axis(
         if corr["frequency_enabled"]:
             power = power * corr["frequency_divisor"]
 
+    # 속도 PSD[(mm/s)²/Hz] 변환: 주파수 영역 적분 Pv(f) = Pa(f) * (G0 / (2πf))² (DC 제외)
     if unit == "mm/s":
         pos = freq > 0
         vel = np.zeros_like(power)
         vel[pos] = power[pos] * (sp.G0 / (2.0 * np.pi * freq[pos])) ** 2
         power = vel
     return np.asarray(freq, dtype=np.float64), np.asarray(power, dtype=np.float64), int(used)
+
+
+def _limit_lookup(db: Any | None) -> Callable[[str], float]:
+    """장치별 SRSS 한계(mm/s). DB가 없거나 순단이면 기본 4.5."""
+    cache: dict[str, float] = {}
+
+    def look(device: str) -> float:
+        key = str(device or "").strip().upper()
+        if key in cache:
+            return cache[key]
+        value = limits.ZONE_LIMIT_DEFAULT
+        if db is not None and key:
+            try:
+                row = db.get_srss_limit_row(key)
+                if row is not None and row.get("limit_mm_s"):
+                    value = float(row["limit_mm_s"])
+            except Exception:  # noqa: BLE001 - DB 순단이면 기본값으로 계속 그린다
+                value = limits.ZONE_LIMIT_DEFAULT
+        cache[key] = value
+        return value
+
+    return look
 
 
 def compute_vibration_from_frames(
@@ -258,332 +310,108 @@ def compute_vibration_from_frames(
     device: str = "",
     db: Any | None = None,
 ) -> dict[str, Any]:
-    """진동 프레임(HEX) 목록을 받아 RAW/FFT/PSD/SRSS 또는 IFFT 검증 결과를 계산한다(DB 없어도 동작)."""
+    """수신 프레임(HEX)으로 RAW/FFT/PSD/SRSS/gN 또는 IFFT 검증을 계산한다.
+
+    db가 있으면 저장된 MEMS 보정·g/LSB·장치별 SRSS 한계를 쓴다(읽기 실패 시 공장 기본값으로 계속).
+    """
     sensor = "PIEZO" if str(sensor_type or "").upper() == "PIEZO" else "ADXL"
     options = resolve_options(options_raw, db=db)
-
-    decoded_axes: dict[str, tuple[np.ndarray, float]] = {}
-    for frame in frames:
-        axis = str(frame.get("axis") or ("PIEZO" if sensor == "PIEZO" else "X")).strip().upper()
-        sr_code = frame.get("sampleRateCode") if "sampleRateCode" in frame else frame.get("sample_rate")
-        scount = frame.get("sampleCount") if "sampleCount" in frame else frame.get("sample_count")
-        hx = frame.get("sensorDataHex") if "sensorDataHex" in frame else frame.get("sensor_data_hex")
-        new_proto = bool(frame.get("newProtocol", True))
-        samples, fs = decode_vibration_hex(sensor, str(hx or ""), sr_code, num_samples=scount, new_protocol=new_proto)
-        decoded_axes[axis] = (samples, fs)
-
-    if not decoded_axes:
+    packet = ac.packet_from_frames(sensor, frames)
+    waves = {k: v for k, v in packet.items() if isinstance(v, ac.Wave)}
+    if not waves:
         raise ValueError("계산할 진동 프레임이 없습니다.")
+    if mode in ("fft_check", "ifft"):
+        return fft_check_frames([(axis, w.raw, w.fs) for axis, w in waves.items()], title=device or sensor)
+    return ac.curves(sensor, [packet], 0, options, device=device, limit_for=_limit_lookup(db))
 
-    if mode == "fft_check":
-        recs = [(axis, samples, fs) for axis, (samples, fs) in decoded_axes.items()]
-        return fft_check_frames(recs, title=device or sensor)
 
-    psd_on = _flag((options.get("psd") or {}).get("on"))
-    limit_val = limits.ZONE_LIMIT_DEFAULT
-    if db is not None and device:
-        row = db.get_srss_limit_row(device)
-        if row is not None and row.get("limit_mm_s"):
-            limit_val = float(row["limit_mm_s"])
-
-    if sensor == "PIEZO":
-        axis_key = next(iter(decoded_axes))
-        raw, fs = decoded_axes[axis_key]
-        piezo = options["piezo"]
-        vmax = _num(piezo.get("vmax"), 3.89)
-        amax = _num(piezo.get("amax"), 4096.0)
-        sens = _num(piezo.get("sensitivity"), 100.0)
-        scale = 1000.0 * vmax / amax
-        g_per_count = scale / sens
-        centered = raw - np.mean(raw)
-        raw_wave = sp.spectral_filter(centered, fs, **_filter_kwargs(piezo.get("filters"), "RAW"))
-        fft_src = sp.spectral_filter(centered, fs, **_filter_kwargs(piezo.get("filters"), "FFT"))
-
-        raw_mode = piezo.get("raw_unit") if piezo.get("raw_unit") in PIEZO_RAW_UNITS else PIEZO_RAW_UNITS[0]
-        fft_mode = piezo.get("fft_unit") if piezo.get("fft_unit") in PIEZO_FFT_UNITS else PIEZO_FFT_UNITS[0]
-        if raw_mode.startswith("자동"):
-            rf, r_unit = _scaled_unit([raw_wave * g_per_count], "")
-            rf *= g_per_count
-        else:
-            rf, r_unit = {
-                "Count": (1.0, "Count"),
-                "mV": (scale, "mV"),
-                "g": (g_per_count, "g"),
-                "mg": (g_per_count * 1e3, "mg"),
-                "µg": (g_per_count * 1e6, "µg"),
-            }[raw_mode]
-        t_ms = np.arange(raw.size, dtype=np.float64) / fs * 1000.0
-        pt, py = pack_pair(t_ms, raw_wave * rf)
-
-        window = piezo.get("window") if piezo.get("window") in PIEZO_WINDOWS else "Blackman"
-        win_n = _window_n(piezo.get("window_n"))
-        corr_mode = sp.window_correction_mode(piezo.get("window_correction"))
-        win_factor = sp.window_correction_label(sp.fft_window(win_n or raw.size, window), corr_mode)
-
-        if psd_on:
-            base_u = "Count" if fft_mode == "Count Peak" else ("mV" if fft_mode == "mV Peak" else ("mm/s" if fft_mode == "mm/s RMS" else "g"))
-            freq, dens, used = _compute_psd_axis("PIEZO", raw, fs, options, base_u, max_segments=int(_num(options["psd"].get("target"), 30)))
-            df = float(freq[1] - freq[0]) if len(freq) > 1 else 0.0
-            rms_val = float(np.sqrt(max(0.0, float(np.sum(dens)) * df))) if df > 0 else None
-            pf, p_y = pack_pair(freq / 1000.0, dens)
-            return {
-                "kind": "waveform",
-                "sensorType": "PIEZO",
-                "x_label": "Time (ms)",
-                "y_label": f"PIEZO {r_unit}",
-                "fft_x_label": "Frequency (kHz)",
-                "fft_label": f"({base_u})²/Hz",
-                "series": {"PIEZO": {"t": pt, "y": py}},
-                "fft": {"PIEZO": {"f": pf, "y": p_y}},
-                "psd": {"on": True, "unit": base_u, "segments": {"PIEZO": used}, "axis_rms": {"PIEZO": rms_val}},
-                "window_correction": corr_mode,
-                "window_factor": win_factor,
-                "fft_log_x": _flag(options.get("fft_log_x")),
-                "fft_log_y": _flag(options.get("fft_log_y")),
-                "info": f"PIEZO N={raw.size} Fs={fs:g} PSD RMS={rms_val:.6g} {base_u}" if rms_val is not None else f"PIEZO N={raw.size} Fs={fs:g}",
-            }
-
-        freq, peak = sp.fft_peak(fft_src, fs, window, win_n, correction=corr_mode)
-        grms = peak * g_per_count / np.sqrt(2.0)
-        if fft_mode.startswith("자동"):
-            ff, f_label = _scaled_unit([grms[1:]], " RMS")
-            spec = grms * ff
-        elif fft_mode == "mm/s RMS":
-            spec = np.zeros_like(grms)
-            pos = freq > 0
-            spec[pos] = grms[pos] * sp.G0 / (2.0 * np.pi * freq[pos])
-            f_label = "mm/s RMS"
-        else:
-            us, f_label = {
-                "Count Peak": (1.0, "Count Peak"),
-                "mV Peak": (scale, "mV Peak"),
-                "g Peak": (g_per_count, "g Peak"),
-                "g RMS": (g_per_count / np.sqrt(2.0), "g RMS"),
-            }[fft_mode]
-            spec = peak * us
-        pf, p_y = pack_pair(freq / 1000.0, spec)
-        return {
-            "kind": "waveform",
-            "sensorType": "PIEZO",
-            "x_label": "Time (ms)",
-            "y_label": f"PIEZO {r_unit}",
-            "fft_x_label": "Frequency (kHz)",
-            "fft_label": f_label,
-            "series": {"PIEZO": {"t": pt, "y": py}},
-            "fft": {"PIEZO": {"f": pf, "y": p_y}},
-            "window_correction": corr_mode,
-            "window_factor": win_factor,
-            "fft_log_x": _flag(options.get("fft_log_x")),
-            "fft_log_y": _flag(options.get("fft_log_y")),
-            "info": f"PIEZO N={raw.size} Fs={fs:g}",
-        }
-
-    # ---------------- ADXL (X/Y/Z) ----------------
-    adxl = options["adxl"]
-    g_per_lsb = _num(adxl.get("g_per_lsb"), mems.MEMS_DEFAULT_G_PER_LSB)
-    lsb = 1.0 / g_per_lsb
-    corr = mems.validate_mems_correction(adxl.get("correction"))
-    raw_mode = adxl.get("raw_unit") if adxl.get("raw_unit") in ADXL_RAW_UNITS else ADXL_RAW_UNITS[0]
-    fft_mode = adxl.get("fft_unit") if adxl.get("fft_unit") in ADXL_FFT_UNITS else ADXL_FFT_UNITS[0]
-    window = str(adxl.get("window") or "Blackman").strip()
-    if window not in sp.FFT_WINDOWS:
-        window = "Blackman"
-    beta = _num(adxl.get("beta"), 8.6)
-    win_n = _window_n(adxl.get("window_n"))
-    corr_mode = sp.window_correction_mode(adxl.get("window_correction"))
-
-    raws = []
-    ffts = []
-    for axis in ("X", "Y", "Z"):
-        if axis not in decoded_axes:
+def _load_packets(db: Any, groups: list[list[int]]) -> tuple[str, str, list[dict[str, Any]]]:
+    """packetIds 묶음(세트 또는 패킷 하나) 목록 → (센서, MAC, 패킷 목록). 순서는 요청 순서 그대로."""
+    flat = sorted({int(i) for g in groups for i in g})
+    rows = db.fetch_packets_by_ids(flat)
+    if not rows:
+        raise ValueError("요청한 packetIds에 해당하는 패킷이 없습니다.")
+    by_id = {int(r["id"]): r for r in rows}
+    sensor_type = str(by_id.get(int(groups[0][0]), rows[0])["sensor_type"]).upper()
+    if sensor_type not in ("PIEZO", "ADXL"):
+        raise ValueError(f"진동 패킷이 아닙니다: {sensor_type}")
+    device = str(by_id.get(int(groups[0][0]), rows[0])["mac"])
+    packets = []
+    for number, group in enumerate(groups, start=1):
+        grp_rows = [by_id[int(i)] for i in group if int(i) in by_id]
+        grp_rows = [r for r in grp_rows if str(r["sensor_type"]).upper() == sensor_type and str(r["mac"]) == device]
+        if not grp_rows:
+            packets.append({"_meta": {"received_at": "", "no": number, "ids": [int(i) for i in group]}})
             continue
-        raw, fs = decoded_axes[axis]
-        wave = sp.spectral_filter(raw, fs, **_filter_kwargs(adxl.get("filters"), "RAW"))
-        fft_src = sp.spectral_filter(raw, fs, **_filter_kwargs(adxl.get("filters"), "FFT"))
-        freq, amp = sp.fft_peak(fft_src, fs, window, win_n, beta, correction=corr_mode)
-        raws.append((axis, wave, fs, raw))
-        ffts.append((axis, freq, amp))
+        packets.append(ac.packet_from_rows(sensor_type, grp_rows, no=number))
+    return sensor_type, device, packets
 
-    if raw_mode.startswith("자동"):
-        raw_scale, raw_label = _scaled_unit([w / lsb for _, w, _, _ in raws], "")
-        raw_scale /= lsb
-    else:
-        raw_scale, raw_label = {
-            "Count": (1.0, "Count"),
-            "g": (1.0 / lsb, "g"),
-            "mg": (1000.0 / lsb, "mg"),
-            "µg": (1e6 / lsb, "µg"),
-        }[raw_mode]
 
-    series_out: dict[str, dict[str, list[float]]] = {}
-    for axis, wave, fs, _raw in raws:
-        t_ms = np.arange(wave.size, dtype=np.float64) / fs * 1000.0
-        pt, py = pack_pair(t_ms, wave * raw_scale)
-        series_out[axis] = {"t": pt, "y": py}
-
-    if psd_on:
-        base_u = "Count" if fft_mode == "Count Peak" else ("mm/s" if fft_mode == "mm/s RMS" else "g")
-        fft_out: dict[str, dict[str, list[float]]] = {}
-        axis_rms: dict[str, float] = {}
-        dens_map: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        segs: dict[str, int] = {}
-        target = int(_num((options.get("psd") or {}).get("target"), 30))
-        for axis, _wave, fs, raw in raws:
-            f_a, d_a, used = _compute_psd_axis("ADXL", raw, fs, options, base_u, max_segments=target)
-            pf, py = pack_pair(f_a / 1000.0, d_a)
-            fft_out[axis] = {"f": pf, "y": py}
-            segs[axis] = used
-            dens_map[axis] = (f_a, d_a)
-            if len(f_a) > 1:
-                axis_rms[axis] = float(np.sqrt(max(0.0, float(np.sum(d_a)) * float(f_a[1] - f_a[0]))))
-
-        srss_level = None
-        gn_out: dict[str, Any] = {"ok": False, "f": [], "y": []}
-        if all(a in dens_map for a in ("X", "Y", "Z")):
-            xf = dens_map["X"][0]
-            if len(xf) > 1 and all(np.array_equal(dens_map[a][0], xf) for a in ("Y", "Z")):
-                comb = sum(dens_map[a][1] for a in ("X", "Y", "Z"))
-                srss_level = float(np.sqrt(max(0.0, float(np.sum(comb)) * float(xf[1] - xf[0]))))
-                gf, gy = pack_pair(xf / 1000.0, comb)
-                gn_out = {"ok": True, "f": gf, "y": gy, "text": "XYZ 합성 PSD"}
-        return {
-            "kind": "waveform",
-            "sensorType": "ADXL",
-            "x_label": "Time (ms)",
-            "y_label": f"ADXL {raw_label}",
-            "fft_x_label": "Frequency (kHz)",
-            "fft_label": f"({base_u})²/Hz",
-            "series": series_out,
-            "fft": fft_out,
-            "gn": gn_out,
-            "psd": {
-                "on": True,
-                "unit": base_u,
-                "level": srss_level,
-                "limit_value": limit_val if base_u == "mm/s" else None,
-                "axis_rms": axis_rms,
-                "segments": segs,
-            },
-            "fft_log_x": _flag(options.get("fft_log_x")),
-            "fft_log_y": _flag(options.get("fft_log_y")),
-            "info": " | ".join(f"{a} PSD RMS={v:.6g} {base_u}" for a, v in axis_rms.items()),
-        }
-
-    # 일반 FFT 모드
-    if fft_mode.startswith("자동"):
-        fft_scale, fft_label = _scaled_unit([amp / lsb / np.sqrt(2.0) for _, _, amp in ffts], " RMS")
-        auto_gain = float(fft_scale)
-    else:
-        auto_gain = 1.0
-        fft_label = fft_mode
-
-    fft_out = {}
-    converted_map: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-    for axis, freq, amp in ffts:
-        vals = np.asarray(amp, dtype=np.float64)
-        if fft_mode != "Count Peak":
-            vals = vals * g_per_lsb
-        if fft_mode not in ("Count Peak", "g Peak"):
-            vals = vals / np.sqrt(2.0)
-        sf, sa = mems.corrected_mems_fft(freq, vals, corr, apply_sensitivity=(fft_mode != "Count Peak"))
-        if fft_mode == "mm/s RMS":
-            vel = np.zeros_like(sa)
-            pos = sf > 0
-            vel[pos] = sa[pos] * sp.G0 / (2.0 * np.pi * sf[pos])
-            sa = vel
-        sa = sa * auto_gain
-        converted_map[axis] = (sf, sa)
-        pf, py = pack_pair(sf / 1000.0, sa)
-        fft_out[axis] = {"f": pf, "y": py}
-
-    # SRSS 스칼라 계산 (완전한 XYZ)
-    srss_out: dict[str, Any] = {"ok": False, "level": None, "unit": "", "text": "", "f": [], "y": []}
-    if all(a in decoded_axes for a in ("X", "Y", "Z")):
-        powers = []
-        last_f = None
-        for axis in ("X", "Y", "Z"):
-            raw_a, fs_a = decoded_axes[axis]
-            nn = int(raw_a.size if win_n is None else win_n)
-            f_src = sp.spectral_filter(raw_a, fs_a, **_filter_kwargs(adxl.get("filters"), "FFT"))
-            f_p, pk = sp.fft_peak(f_src, fs_a, window, win_n, beta)
-            sc = 1.0 if fft_mode == "Count Peak" else g_per_lsb
-            cf, cp = mems.corrected_mems_fft(f_p, pk * sc, corr, apply_sensitivity=(fft_mode != "Count Peak"))
-            if fft_mode == "mm/s RMS":
-                vel = np.zeros_like(cp)
-                pos = cf > 0
-                vel[pos] = cp[pos] * sp.G0 / (2.0 * np.pi * cf[pos])
-                cp = vel
-            aw = sp.fft_window(nn, window, beta)
-            powers.append(sp.srss_axis_power(cp, nn, aw) * (sp.srss_window_ratio(aw, corr_mode) ** 2))
-            last_f = cf
-        level = float(np.sqrt(float(np.sum(powers))))
-        if fft_mode.startswith("자동"):
-            level *= auto_gain
-            u = fft_label
-        elif fft_mode == "Count Peak":
-            u = "Count RMS"
-        elif fft_mode == "mm/s RMS":
-            u = "mm/s RMS"
-        else:
-            u = "g RMS"
-        srss_out = {
-            "ok": True,
-            "level": level,
-            "unit": u,
-            "text": f"SRSS = {level:.6g} {u} | SRSS {sp.srss_mode_text(corr_mode)}",
-            "f": [float(last_f[0] / 1000.0), float(last_f[-1] / 1000.0)] if last_f is not None and len(last_f) else [],
-            "y": [level, level] if last_f is not None and len(last_f) else [],
-        }
-
-    return {
-        "kind": "waveform",
-        "sensorType": "ADXL",
-        "x_label": "Time (ms)",
-        "y_label": f"ADXL {raw_label}",
-        "fft_x_label": "Frequency (kHz)",
-        "fft_label": fft_label,
-        "series": series_out,
-        "fft": fft_out,
-        "srss": srss_out,
-        "srss_limit": {"ok": fft_mode == "mm/s RMS", "value": limit_val, "device": device},
-        "window_correction": corr_mode,
-        "fft_log_x": _flag(options.get("fft_log_x")),
-        "fft_log_y": _flag(options.get("fft_log_y")),
-        "info": " | ".join(f"{a} N={len(r)} Fs={f:g}" for a, _, f, r in raws),
-    }
+def _groups_of(packet_ids: list[int] | None, groups: list[list[int]] | None) -> list[list[int]]:
+    """`groups` 또는 단일 `packet_ids` 입력을 2차원 `list[list[int]]` 형태로 정규화한다."""
+    clean = [[int(i) for i in g] for g in (groups or []) if g]
+    if clean:
+        return clean
+    ids = [int(i) for i in (packet_ids or [])]
+    if not ids:
+        raise ValueError("packetIds 또는 groups가 필요합니다.")
+    return [ids]
 
 
 def compute_vibration_packets(
     db: Any,
-    packet_ids: list[int],
+    packet_ids: list[int] | None,
     options_raw: dict[str, Any] | None = None,
     *,
     mode: str = "curves",
+    groups: list[list[int]] | None = None,
+    index: int = 0,
 ) -> dict[str, Any]:
-    rows = db.fetch_packets_by_ids(packet_ids)
-    if not rows:
-        raise ValueError("요청한 packetIds에 해당하는 패킷이 없습니다.")
-    sensor_type = str(rows[0]["sensor_type"]).upper()
-    if sensor_type not in ("PIEZO", "ADXL"):
-        raise ValueError(f"진동 패킷이 아닙니다: {sensor_type}")
-    device = str(rows[0]["mac"])
-    frames = [
-        {
-            "axis": str(r["axis"] or ("PIEZO" if sensor_type == "PIEZO" else "X")),
-            "sampleRateCode": r["sample_rate"],
-            "sampleCount": r["sample_count"],
-            "sensorDataHex": r["sensor_data_hex"],
-            "newProtocol": bool(r.get("acq_status")),
-        }
-        for r in rows
-    ]
-    result = compute_vibration_from_frames(sensor_type, frames, options_raw, mode=mode, device=device, db=db)
-    result["packetIds"] = [int(r["id"]) for r in rows]
+    """분석 화면 계산. groups = 화면 목록 순서의 세트/패킷 묶음(평균·PSD 누적 범위), index = 지금 묶음."""
+    grp = _groups_of(packet_ids, groups)
+    index = max(0, min(len(grp) - 1, int(index)))
+    if mode in ("fft_check", "ifft"):
+        grp = [grp[index]]
+        index = 0
+    sensor_type, device, packets = _load_packets(db, grp)
+    options = resolve_options(options_raw, db=db)
+    if mode in ("fft_check", "ifft"):
+        recs = [(k, v.raw, v.fs) for k, v in packets[0].items() if isinstance(v, ac.Wave)]
+        result = fft_check_frames(recs, title=device)
+    else:
+        result = ac.curves(sensor_type, packets, index, options, device=device, limit_for=_limit_lookup(db))
+    result["packetIds"] = [i for i in (packets[index].get("_meta") or {}).get("ids") or [] if i is not None]
     result["mac"] = device
     return result
 
 
+def compute_velocity_history(db: Any, groups: list[list[int]], options_raw: dict[str, Any] | None = None) -> dict[str, Any]:
+    """DB에서 패킷 묶음을 로드해 세트/패킷별 독립 Welch PSD 속도 RMS(mm/s) 시간 이력을 계산한다."""
+    sensor_type, device, packets = _load_packets(db, _groups_of(None, groups))
+    options = resolve_options(options_raw, db=db)
+    out = ac.velocity_history(sensor_type, packets, options, device=device, limit_for=_limit_lookup(db))
+    out["mac"] = device
+    return out
+
+
+def compute_analysis_export(db: Any, groups: list[list[int]], options_raw: dict[str, Any] | None = None) -> dict[str, Any]:
+    """선택된 진동 패킷 묶음의 분석 결과(CSV 4종 + 설정 JSON)를 ZIP으로 압축해 Base64 응답으로 반환한다."""
+    sensor_type, device, packets = _load_packets(db, _groups_of(None, groups))
+    options = resolve_options(options_raw, db=db)
+    data, meta = ac.export_zip(sensor_type, packets, options, device=device, limit_for=_limit_lookup(db))
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    meta.update(
+        mac=device,
+        sensorType=sensor_type,
+        filename=f"analysis_{sensor_type.lower()}_{device}_{stamp}.zip",
+        contentBase64=base64.b64encode(data).decode("ascii"),
+        size=len(data),
+    )
+    return meta
+
+
 def compute_ultrasonic_packets(db: Any, packet_ids: list[int]) -> dict[str, Any]:
+    """초음파 패킷 ID 목록을 디코드해 크기(M)·추정 dB SPL·피크 정보를 그래프용 JSON으로 반환한다."""
     rows = db.fetch_packets_by_ids(packet_ids)
     if not rows:
         raise ValueError("요청한 packetIds에 해당하는 패킷이 없습니다.")
@@ -594,6 +422,7 @@ def compute_ultrasonic_packets(db: Any, packet_ids: list[int]) -> dict[str, Any]
         amp, freq, meta = decode_ultrasonic_hex(row["sensor_data_hex"])
         level = ultrasonic_db.to_db_spl(freq, amp, db_cfg)
         idx = envelope_index(amp)
+        # NaN/Inf dB 빈은 JSON null(None)로 직렬화한다.
         db_spl = [None if not np.isfinite(v) else round(float(v), 6) for v in level[idx]]
         peak_i = int(np.argmax(amp)) if amp.size else 0
         items.append({
@@ -615,6 +444,7 @@ def compute_ultrasonic_packets(db: Any, packet_ids: list[int]) -> dict[str, Any]
 
 # ---------------- 매시간 진동 통계용 (stat_profile 기반) ----------------
 def default_stat_profile_settings(db: Any | None = None) -> dict[str, Any]:
+    """초기 진동 통계 프로파일(`stat_profile`) 생성 시 사용할 기본 설정 딕셔너리를 반환한다."""
     return {
         "g_per_lsb": mems.load_mems_g_per_lsb(db),
         "correction": mems.load_mems_correction(db),
@@ -626,6 +456,11 @@ def default_stat_profile_settings(db: Any | None = None) -> dict[str, Any]:
 
 
 def _stat_options_for_fs(settings: dict[str, Any], fs: float) -> dict[str, Any]:
+    """`stat_profile` 설정을 패킷의 실제 `Fs`에 맞춰 분석 옵션 구조로 변환한다.
+
+    컷오프 주파수가 Nyquist(`Fs/2`) 이상인 필터(예: 저속 Fs에서 LPF 1000 Hz)는 자동 비활성화해
+    필터 예외 없이 안전하게 통계를 계산하도록 보호한다.
+    """
     options = default_analysis_options(db=None)
     f = settings.get("filters") or DEFAULT_STAT_FILTERS
     nyquist = fs / 2.0
@@ -665,7 +500,12 @@ def _stat_options_for_fs(settings: dict[str, Any], fs: float) -> dict[str, Any]:
 
 
 def compute_adxl_set_stats(axis_rows: dict[str, dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any]:
-    """완성된 X/Y/Z ADXL 1세트의 SRSS(mm/s) 및 가속도 통계 계산."""
+    """완성된 X/Y/Z ADXL 1세트의 시간/PSD 가속도 통계(g) 및 3축 합성 SRSS 속도 RMS(mm/s)를 계산한다.
+
+    각 축별로 Welch 가속도 PSD `Pa(f)` [g²/Hz]를 구한 뒤 주파수 적분으로
+    `Pv(f) = Pa(f) * (G0 / (2πf))²` [(mm/s)²/Hz] -> `vRMS = √(ΣPv·Δf)`를 산출하고,
+    3축 합성 `SRSS = √(vX² + vY² + vZ²)`를 계산한다.
+    """
     rates, counts, a_time, a_psd = [], [], [], []
     v_rms: dict[str, float] = {}
     peak = 0.0
@@ -680,10 +520,12 @@ def compute_adxl_set_stats(axis_rows: dict[str, dict[str, Any]], settings: dict[
         opts = _stat_options_for_fs(settings, fs)
         rates.append(int(round(fs)))
         counts.append(int(raw.size))
+        # 시간 영역 필터링 가속도(g)로 축별 RMS와 최대 피크를 산출한다.
         filtered = sp.spectral_filter(raw - np.mean(raw), fs, **_filter_kwargs(opts["adxl"]["filters"], "FFT"))
         grams = filtered * g_per_lsb
         a_time.append(float(np.sqrt(np.mean(np.square(grams)))))
         peak = max(peak, float(np.max(np.abs(grams))))
+        # 가속도 PSD[g²/Hz]를 속도 PSD[(mm/s)²/Hz]로 적분해 축별 aRMS(g)와 vRMS(mm/s)를 계산한다.
         freq, acc, used = _compute_psd_axis("ADXL", raw, fs, opts, "g", max_segments=target)
         if used < 1 or len(freq) < 2:
             raise ValueError(f"{axis}: PSD 구간 부족")
@@ -694,6 +536,7 @@ def compute_adxl_set_stats(axis_rows: dict[str, dict[str, Any]], settings: dict[
         a_psd.append(math.sqrt(max(0.0, float(np.sum(acc)) * df)))
         v_rms[axis] = math.sqrt(max(0.0, float(np.sum(vel)) * df))
 
+    # 세 축의 샘플 수나 샘플링 주파수가 다르면 3축 합성 불가로 예외 처리한다.
     if len(set(rates)) != 1 or len(set(counts)) != 1:
         raise ValueError("X/Y/Z 샘플 수 또는 Fs 불일치")
 
@@ -712,7 +555,7 @@ def compute_adxl_set_stats(axis_rows: dict[str, dict[str, Any]], settings: dict[
 
 
 def compute_piezo_packet_stats(row: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
-    """PIEZO 패킷 1건의 vRMS(mm/s) 및 가속도 통계 계산."""
+    """단일 축 PIEZO 패킷 1건의 가속도(g RMS/Peak) 및 Welch PSD 속도 RMS(mm/s) 통계를 계산한다."""
     raw, fs = decode_vibration_hex(
         "PIEZO",
         row["sensor_data_hex"],
@@ -724,6 +567,7 @@ def compute_piezo_packet_stats(row: dict[str, Any], settings: dict[str, Any]) ->
         raise ValueError("PIEZO: 샘플/Fs 오류")
     opts = _stat_options_for_fs(settings, fs)
     p = settings.get("piezo") or DEFAULT_STAT_PIEZO
+    # PIEZO Count -> g 환산 계수: (1000 * Vmax / Amax) [mV/Count] / sensitivity [mV/g]
     scale = 1000.0 * float(p["vmax"]) / float(p["amax"]) / float(p["sensitivity"])
     filtered = sp.spectral_filter(raw - np.mean(raw), fs, **_filter_kwargs(opts["piezo"]["filters"], "FFT"))
     grams = filtered * scale

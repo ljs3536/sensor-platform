@@ -1,21 +1,26 @@
-"""단일 쓰기 스레드 큐 기반 MariaDB 11 저장소 (보완사항 1.3 · 2.1 · 2.9 반영).
+"""단일 쓰기 스레드 큐 기반 MariaDB 11 저장소 모듈 (보완사항 1.3 · 2.1 · 2.9 반영).
 
-핵심 보장:
-1. 모든 DB 쓰기(실시간 패킷, 스풀 재적재, CSV 가져오기, sensor_config, app_setting)는
-   전용 워커 스레드 1개의 큐로 직렬화한다.
-2. PyMySQL 연결마다 init_command="SET time_zone='+09:00'" 을 강제하고,
-   STRICT_TRANS_TABLES 활성 여부를 검증한다.
-3. 패킷 저장은 INSERT IGNORE 대신 INSERT ... ON DUPLICATE KEY UPDATE id = id 로
-   중복만 무시한다. 실패는 두 가지로 나눈다.
-   - 연결/일시 장애(연결 끊김, 권한·스키마 미적용, 잠금 대기, 읽기 전용 등): SpoolStore에 fsync 후 재시도.
-   - 데이터 오류(CHECK 위반, 잘못된 날짜·JSON 등, 서버는 살아 있음): quarantine/ 에 격리 보존.
+역할 및 책임:
+1. 모든 DB 쓰기(실시간 패킷, 스풀 재적재, CSV 가져오기, `sensor_config`, `app_setting`)는
+   전용 워커 스레드 1개의 큐(`db-single-writer`)로 직렬화해 경합과 교착을 방지한다.
+2. PyMySQL 연결마다 `init_command="SET time_zone='+09:00'"`을 강제하고,
+   `STRICT_TRANS_TABLES` 활성 여부를 검증·보정한다.
+3. 패킷 저장은 `INSERT IGNORE` 대신 `INSERT ... ON DUPLICATE KEY UPDATE id = id`로
+   중복만 무시한다. 실패는 두 가지로 분기한다.
+   - 연결/일시 장애(연결 끊김, 권한·스키마 미적용, 잠금 대기, 읽기 전용 등): `SpoolStore`에 fsync 후 재시도.
+   - 데이터 오류(CHECK 위반, 잘못된 날짜·JSON 등, 서버는 살아 있음): `quarantine/`에 격리 보존.
    MariaDB CHECK 위반(4025)·잘못된 값(1292)은 PyMySQL에서 OperationalError로 올라오므로
-   예외 클래스가 아니라 오류 코드 + 연결 생존 확인으로 판정한다(불량 레코드 1건이 스풀 재적재를
-   영구히 막거나 DB 상태를 끊김/복구로 반복시키는 것을 방지).
+   예외 클래스가 아니라 오류 코드 + 연결 생존 확인(`ping`)으로 판정해 불량 레코드 1건이
+   스풀 재적재를 영구히 막는 현상(poison pill)을 차단한다.
 4. DB 복구 시 새 실시간 패킷보다 먼저 대기 중인 스풀 파일을 시간순으로 재적재해
-   패킷 유실 0건·중복 0건을 보장한다. 파일에 불량 레코드가 섞이면 레코드 단위(SAVEPOINT)로
-   다시 적재해 불량 레코드만 격리한다.
-5. MQTT 콜백처럼 막히면 안 되는 호출자를 위해 app_setting 비동기 저장(submit_setting)을 제공한다.
+   패킷 유실 0건·중복 0건을 보장한다. 불량 레코드가 섞인 파일은 `SAVEPOINT` 레코드 단위 재적재로 격리한다.
+5. MQTT 콜백처럼 막히면 안 되는 호출자를 위해 `app_setting` 비동기 병합 저장(`submit_setting`)과
+   별도 읽기 연결(`_read_conn`) 기반 TTL 표시 이름 캐시를 제공한다.
+
+주요 연동 대상:
+- MariaDB 11(`pymysql`, 테이블 `packet`, `device`, `sensor_config`, `app_setting`),
+  `app.spool`(스풀/격리), `app.dedup`, `app.grouping`, `app.decode`, `app.config`,
+  `app.ingestor_service`, `app.csv_importer`, `app.main`.
 """
 
 from __future__ import annotations
@@ -103,6 +108,16 @@ def _connect_mariadb(
     autocommit: bool = False,
     connect_timeout: int = 5,
 ) -> pymysql.connections.Connection:
+    """KST(`+09:00`) 세션 타임존과 UTF-8(utf8mb4)·DictCursor가 적용된 MariaDB 연결을 생성한다.
+
+    Args:
+        settings: DB 호스트/포트/계정 정보를 담은 `Settings`.
+        autocommit: 쓰기 연결은 False(명시적 트랜잭션), 읽기 연결은 True.
+        connect_timeout: TCP 접속 타임아웃(초).
+
+    Returns:
+        열린 PyMySQL `Connection` 객체.
+    """
     conn = pymysql.connect(
         host=settings.db_host,
         port=settings.db_port,
@@ -121,7 +136,17 @@ def _connect_mariadb(
 
 
 def _normalize_packet_record(item: dict[str, Any], bucket_mode: str = "day") -> dict[str, Any]:
-    """수신/스풀/CSV 패킷 dict를 MariaDB INSERT 직전 정규화 dict로 변환한다."""
+    """수신·스풀·CSV 패킷 dict를 MariaDB `packet` 테이블 스키마·길이 제약에 맞게 정규화한다.
+
+    `dedup_key`가 비어 있으면 `build_dedup_key()`로 생성해 스풀 저장 시점부터 중복 키를 확정한다.
+
+    Args:
+        item: 원시 패킷 dict(`IngestorService` 또는 `csv_importer` 생성).
+        bucket_mode: `dedup_key` KST 날짜 버킷 단위(`day`/`hour`/`minute`).
+
+    Returns:
+        `packet` INSERT 바인딩에 바로 사용할 수 있는 정규화 dict.
+    """
     mac = normalize_mac(item.get("device") or item.get("mac") or "UNKNOWN") or "UNKNOWN"
     kind = str(item.get("kind") or item.get("sensor_type") or "").strip().upper()
     if kind == "ULTRASONIC":
@@ -189,7 +214,7 @@ def _normalize_packet_record(item: dict[str, Any], bucket_mode: str = "day") -> 
 
 
 class DbWriter:
-    """MariaDB 단일 쓰기 스레드 큐 + 스풀 자동 재적재기."""
+    """MariaDB 단일 쓰기 스레드 큐 + 장애 스풀링·자동 재적재 + 별도 읽기 연결 관리자."""
 
     def __init__(
         self,
@@ -197,6 +222,16 @@ class DbWriter:
         spool: SpoolStore,
         on_log: Callable[[str, str, str], None] | None = None,
     ) -> None:
+        """쓰기 큐, 상태 잠금, 표시 이름 캐시를 초기화하고 단일 쓰기 워커 스레드를 기동한다.
+
+        Args:
+            settings: DB 연결·큐·스풀 정책이 담긴 `Settings`.
+            spool: DB 장애 및 데이터 오류 격리를 담당할 `SpoolStore`.
+            on_log: DB 상태 변화/오류를 상위 서비스 로그 버퍼에 전달할 선택적 콜백 `(level, mac, text)`.
+
+        Side Effects:
+            데몬 스레드(`db-single-writer`)를 시작해 즉시 MariaDB 연결을 시도한다.
+        """
         self.settings = settings
         self.spool = spool
         self._on_log = on_log
@@ -233,6 +268,7 @@ class DbWriter:
         self._thread.start()
 
     def _emit_log(self, level: str, mac: str, text: str) -> None:
+        """표준 로거로 출력하고 `on_log` 콜백이 등록되어 있으면 구조화 로그 버퍼에도 전달한다."""
         if level == "ERROR":
             logger.error("[%s] %s", mac or "-", text)
         elif level == "WARN":
@@ -247,13 +283,16 @@ class DbWriter:
 
     # ---------------- 상태 조회 ----------------
     def is_db_ok(self) -> bool:
+        """단일 쓰기 스레드가 추적 중인 현재 MariaDB 연결 정상 여부를 반환한다."""
         with self._status_lock:
             return self._db_ok
 
     def writer_alive(self) -> bool:
+        """단일 DB 쓰기 워커 스레드의 생존 여부를 반환한다(`readinessProbe` 핵심 기준)."""
         return self._thread.is_alive()
 
     def stats(self) -> dict[str, Any]:
+        """DB 연결 상태, 큐 적체량, 스풀/격리 파일·레코드 누적 카운터 스냅샷을 반환한다."""
         with self._settings_lock:
             deferred = len(self._deferred_settings)
         with self._status_lock:
@@ -274,7 +313,10 @@ class DbWriter:
 
     # ---------------- 비동기/동기 쓰기 제출 (단일 큐 진입점) ----------------
     def submit_packet(self, item: dict[str, Any]) -> None:
-        """실시간 MQTT 패킷을 단일 쓰기 큐에 넣는다. 큐가 가득 차면 즉시 스풀로 내린다."""
+        """실시간 MQTT 패킷을 정규화해 단일 쓰기 큐에 논블로킹 제출한다.
+
+        큐가 가득 찬 경우(DB 장시간 장애·폭주)에는 호출 스레드를 막지 않고 즉시 `SpoolStore`에 fsync한다.
+        """
         record = _normalize_packet_record(item, bucket_mode=self.settings.dedup_bucket_mode)
         try:
             self._queue.put_nowait(("packet", record, None))
@@ -285,6 +327,16 @@ class DbWriter:
             self._emit_log("WARN", record["mac"], "DB 쓰기 큐 포화로 패킷을 스풀에 적재했습니다")
 
     def submit_sensor_config(self, mac: str, payload: dict[str, Any], action: str, only_if_changed: bool = False) -> None:
+        """장비별 마지막 센서 설정(`sensor_config`) UPSERT 작업을 단일 쓰기 큐에 논블로킹 제출한다.
+
+        큐 포화 시 유실을 막기 위해 디스크 스풀에 적재한다.
+
+        Args:
+            mac: 대상 장치 MAC.
+            payload: 전송 또는 수신된 센서 설정 JSON dict.
+            action: 이력 라벨(예: `'retain 수신'`, `'설정 적용'`, `'STOP -> normal'`).
+            only_if_changed: True이면 DB의 기존 `payload`와 동일할 때 불필요한 UPDATE를 건너뛴다.
+        """
         norm_mac = normalize_mac(mac)
         if not norm_mac:
             return
@@ -383,6 +435,7 @@ class DbWriter:
 
     # ---------------- 읽기 전용 헬퍼 (별도 read 연결) ----------------
     def _close_read_conn(self) -> None:
+        """읽기 전용 MariaDB 연결을 안전하게 닫고 참조를 비운다."""
         if self._read_conn is not None:
             try:
                 self._read_conn.close()
@@ -391,6 +444,7 @@ class DbWriter:
             self._read_conn = None
 
     def _ensure_read_conn(self) -> pymysql.connections.Connection:
+        """유효한 읽기 전용 MariaDB 연결(`autocommit=True`)을 확보한다(끊어졌으면 재연결)."""
         if self._read_conn is not None:
             try:
                 self._read_conn.ping(reconnect=False)
@@ -401,6 +455,7 @@ class DbWriter:
         return self._read_conn
 
     def get_setting(self, key: str) -> Any:
+        """`app_setting` 테이블에서 지정 키의 JSON 값을 읽어 파싱해 반환한다(없으면 None)."""
         with self._read_lock:
             try:
                 conn = self._ensure_read_conn()
@@ -416,7 +471,11 @@ class DbWriter:
                 raise
 
     def display_names(self, ttl_s: float = 10.0) -> dict[str, str]:
-        """표시 이름 맵. TTL 캐시를 쓰고, DB 장애 중에는 DB에 접속하지 않고 마지막 캐시를 돌려준다."""
+        """장비 MAC -> 사용자 표시 이름 맵을 반환한다.
+
+        1초 폴링되는 `/state` 응답이 DB 장애 시 연결 타임아웃에 묶이지 않도록 TTL 캐시를 사용하고,
+        DB 비정상 상태(`is_db_ok() == False`)에서는 DB 조회를 생략하고 마지막 캐시를 돌려준다.
+        """
         now = time.monotonic()
         with self._names_lock:
             fresh = self._names_at > 0 and (now - self._names_at) < ttl_s
@@ -439,7 +498,7 @@ class DbWriter:
             return dict(names)
 
     def ping_db(self) -> bool:
-        """즉시 DB 확인(읽기 연결)."""
+        """읽기 연결로 `SELECT 1`을 실행해 MariaDB 즉시 응답 여부를 확인한다."""
         with self._read_lock:
             try:
                 conn = self._ensure_read_conn()
@@ -452,6 +511,7 @@ class DbWriter:
 
     # ---------------- 단일 쓰기 스레드 내부 ----------------
     def _close_writer_conn(self) -> None:
+        """단일 쓰기 스레드 전용 MariaDB 연결을 닫고 참조를 초기화한다."""
         if self._conn is not None:
             try:
                 self._conn.close()
@@ -460,6 +520,7 @@ class DbWriter:
             self._conn = None
 
     def _set_db_status(self, ok: bool, error: str = "") -> None:
+        """DB 연결 상태 플래그를 갱신하고 정상 <-> 끊김 상태 전이 시에만 로그를 남긴다."""
         with self._status_lock:
             prev = self._db_ok
             self._db_ok = ok
@@ -470,6 +531,7 @@ class DbWriter:
             self._emit_log("INFO", "", "MariaDB 연결 복구 완료")
 
     def _ping_writer(self) -> bool:
+        """쓰기 연결에 재연결 없는 `ping(reconnect=False)`을 보내 서버 생존 여부를 확인한다."""
         if self._conn is None:
             return False
         try:
@@ -479,11 +541,11 @@ class DbWriter:
             return False
 
     def _is_connection_error(self, exc: BaseException) -> bool:
-        """True=연결/일시 장애(스풀 후 재시도), False=데이터 오류(격리).
+        """DB 예외가 연결/일시 장애(True -> 스풀 재시도)인지 데이터 오류(False -> 격리)인지 판별한다.
 
         PyMySQL은 서버 오류 코드 중 매핑되지 않은 것(예: MariaDB CHECK 위반 4025, 잘못된 날짜 1292)을
         OperationalError로 올린다. 그래서 예외 클래스가 아니라 오류 코드로 나누고,
-        애매한 서버 오류는 연결이 살아 있는지 확인해 판정한다.
+        애매한 서버 오류는 연결이 살아 있는지 `ping`으로 확인해 판정한다.
         """
         if isinstance(exc, pymysql.err.InterfaceError):
             return True
@@ -497,7 +559,7 @@ class DbWriter:
         return isinstance(exc, (ConnectionError, TimeoutError, OSError))
 
     def _settle_failure(self, exc: BaseException) -> bool:
-        """실패 후 연결 상태를 정리한다. 연결/일시 장애면 True(연결 닫음), 데이터 오류면 False(롤백만)."""
+        """쓰기 실패 직후 연결을 정리한다. 연결/일시 장애면 True(연결 닫음), 데이터 오류면 False(롤백만)."""
         conn_err = self._is_connection_error(exc)
         if not conn_err and self._conn is not None:
             try:
@@ -510,8 +572,17 @@ class DbWriter:
         return conn_err
 
     def _ensure_writer_conn(self, force: bool = False) -> bool:
+        """쓰기 스레드 전용 MariaDB 연결을 확보하고 3초 주기 헬스 체크 및 `STRICT_TRANS_TABLES`를 보장한다.
+
+        Args:
+            force: True이면 1초 재연결 쿨다운을 무시하고 즉시 연결을 시도한다.
+
+        Returns:
+            쓰기 가능한 DB 연결이 준비되었으면 True, 아니면 False.
+        """
         now = time.monotonic()
         if self._conn is not None:
+            # 3초마다 ping으로 유휴 연결 단절을 선제 감지
             if now - self._last_health_check >= 3.0:
                 self._last_health_check = now
                 try:
@@ -522,6 +593,7 @@ class DbWriter:
             if self._conn is not None:
                 return True
 
+        # DB 장애 중 과도한 TCP 재연결 시도를 막기 위해 기본 1초 백오프 적용
         if not force and (now - self._last_reconnect_attempt) < 1.0:
             return False
         self._last_reconnect_attempt = now
@@ -533,6 +605,7 @@ class DbWriter:
                 sql_mode = str(row.get("m") or "")
                 tz = str(row.get("tz") or "")
                 strict_ok = "STRICT_TRANS_TABLES" in sql_mode or "STRICT_ALL_TABLES" in sql_mode
+                # STRICT 모드가 꺼져 있으면 잘못된 값의 묵시적 절단을 막기 위해 세션에 강제 활성화
                 if not strict_ok:
                     cur.execute("SET SESSION sql_mode = CONCAT(@@sql_mode, ',STRICT_TRANS_TABLES')")
                     strict_ok = True
@@ -550,10 +623,12 @@ class DbWriter:
             return False
 
     def _has_deferred_settings(self) -> bool:
+        """메모리에 미기록 비동기 `app_setting` 대기 항목이 있는지 반환한다."""
         with self._settings_lock:
             return bool(self._deferred_settings)
 
     def _writer_loop(self) -> None:
+        """단일 DB 쓰기 워커 스레드 메인 루프: 연결 유지 -> 스풀 우선 재적재 -> 큐 작업 순차 처리."""
         self._ensure_writer_conn(force=True)
         while not self._stop_event.is_set() or not self._queue.empty():
             now = time.monotonic()
@@ -608,7 +683,17 @@ class DbWriter:
         self._close_writer_conn()
 
     def _insert_packet_tx(self, cur: Any, rec: dict[str, Any], set_key: str | None = None, set_no: int | None = None) -> bool:
-        """트랜잭션 내 단건 패킷 저장 + device 갱신. 신규 삽입이면 True, 중복 무시이면 False."""
+        """활성 트랜잭션 내에서 패킷 1건을 삽입하고 `device` 최신 상태 및 `kind_view`를 갱신한다.
+
+        Args:
+            cur: 활성 MariaDB 커서.
+            rec: `_normalize_packet_record()` 결과 dict.
+            set_key: CSV 배치 등 호출자가 미리 계산한 `set_key`(None이면 `assign_set_mariadb`로 산출).
+            set_no: 호출자가 미리 계산한 `set_no`.
+
+        Returns:
+            신규 패킷 삽입이면 True(`rowcount == 1`), `dedup_key` 중복 무시이면 False.
+        """
         if set_key is None or set_no is None:
             set_key, set_no = assign_set_mariadb(cur, rec["mac"], rec["seq"], rec["sensor_type"], rec["axis"])
 
@@ -642,7 +727,9 @@ class DbWriter:
                 rec["dedup_key"],
             ),
         )
+        # ON DUPLICATE KEY UPDATE id = id 에서 신규 삽입은 rowcount=1, 기존 행 무시는 rowcount=0
         inserted = cur.rowcount == 1
+        # device 테이블은 received_at이 기존 last_at 이상일 때만 최신 상태 필드를 갱신(과거 CSV가 최신 상태 덮어쓰기 방지)
         cur.execute(
             _UPSERT_DEVICE_SQL,
             (
@@ -655,10 +742,15 @@ class DbWriter:
                 rec["received_at"],
             ),
         )
+        # 처음 관측된 센서 종류를 device.kind_view JSON에 자동 등록(첫 센서 종류만 기본 표시 True)
         cur.execute(_NOTE_KIND_SQL, (rec["sensor_type"], rec["mac"], rec["sensor_type"]))
         return inserted
 
     def _upsert_sensor_config_tx(self, cur: Any, data: dict[str, Any]) -> bool:
+        """트랜잭션 내에서 `device` 존재를 보장한 뒤 `sensor_config`를 UPSERT한다.
+
+        `only_if_changed=True`이고 기존 저장된 `payload`와 동일하면 쓰기를 생략하고 False를 반환한다.
+        """
         mac = data["mac"]
         payload = data["payload"]
         action = data["action"]
@@ -677,6 +769,7 @@ class DbWriter:
                     if str(row["payload"]) == payload_text:
                         return False
 
+        # sensor_config.mac 외래키 제약을 충족하기 위해 device 행을 먼저 멱등 보장
         cur.execute(
             "INSERT INTO device (mac) VALUES (%s) ON DUPLICATE KEY UPDATE mac = mac",
             (mac,),
@@ -694,6 +787,7 @@ class DbWriter:
         return True
 
     def _upsert_setting_tx(self, cur: Any, key: str, value: Any) -> None:
+        """트랜잭션 내에서 `app_setting` 키-값(JSON 직렬화)을 UPSERT한다."""
         value_json = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         cur.execute(
             """
@@ -705,6 +799,7 @@ class DbWriter:
         )
 
     def _handle_packet(self, rec: dict[str, Any]) -> None:
+        """단건 실시간 패킷을 DB에 커밋하고, 연결 장애면 스풀 적재·데이터 오류면 격리 보관한다."""
         if not self._ensure_writer_conn(force=False):
             self.spool.append("packet", rec)
             with self._status_lock:
@@ -732,6 +827,7 @@ class DbWriter:
                 self._emit_log("ERROR", rec["mac"], f"패킷 DB 데이터 오류(quarantine 격리 보관): {exc}")
 
     def _handle_sensor_config(self, data: dict[str, Any]) -> None:
+        """단건 `sensor_config`를 DB에 커밋하고, 연결 장애면 스풀·데이터 오류면 격리 보관한다."""
         if not self._ensure_writer_conn(force=False):
             self.spool.append("sensor_config", data)
             return
@@ -748,6 +844,7 @@ class DbWriter:
                 self._emit_log("ERROR", data["mac"], f"sensor_config 저장 오류(quarantine 격리 보관): {exc}")
 
     def _handle_app_setting(self, data: dict[str, Any], fut: Future[Any] | None) -> None:
+        """동기 `save_setting()` 요청을 DB에 커밋하고 호출자 `Future`에 성공/예외를 전달한다."""
         if not self._ensure_writer_conn(force=False):
             err = RuntimeError("MariaDB 연결 불가로 app_setting 저장 실패")
             if fut is not None and not fut.done():
@@ -766,6 +863,10 @@ class DbWriter:
                 fut.set_exception(exc)
 
     def _flush_deferred_settings(self) -> None:
+        """메모리에 누적된 비동기 `app_setting` 최신 값들을 한 트랜잭션으로 일괄 DB 기록한다.
+
+        연결 장애 시 미기록 값을 되돌려 다음 복구 시 재시도하고, 데이터 오류 시 `quarantine/`에 격리한다.
+        """
         with self._settings_lock:
             pending = dict(self._deferred_settings)
             self._deferred_settings.clear()
@@ -838,6 +939,7 @@ class DbWriter:
         return counts
 
     def _handle_csv_batch(self, data: dict[str, Any], fut: Future[Any] | None) -> None:
+        """CSV 청크 배치를 DB에 저장한다. 데이터 오류 시 `careful=True`(SAVEPOINT)로 재시도해 불량 행만 격리한다."""
         if not self._ensure_writer_conn(force=True):
             err = RuntimeError("MariaDB 연결 불가로 CSV 배치 저장 실패")
             if fut is not None and not fut.done():
@@ -847,6 +949,7 @@ class DbWriter:
         began = time.perf_counter()
         try:
             try:
+                # 1차 고속 경로: 레코드별 SAVEPOINT 오버헤드 없이 배치 전체를 한 트랜잭션으로 커밋
                 counts = self._write_csv_groups(groups, careful=False)
             except Exception as exc:
                 if self._settle_failure(exc):
@@ -871,6 +974,7 @@ class DbWriter:
                 fut.set_exception(exc)
 
     def _apply_spool_op(self, cur: Any, op: str, payload: dict[str, Any]) -> str:
+        """스풀 레코드 1건의 `op` 종류(`packet`, `sensor_config`, `app_setting`)에 맞춰 DB 쓰기를 실행한다."""
         if op == "packet":
             return "saved" if self._insert_packet_tx(cur, payload) else "duplicates"
         if op == "sensor_config":
@@ -880,7 +984,7 @@ class DbWriter:
         return ""
 
     def _replay_file(self, path: Any, careful: bool) -> dict[str, int]:
-        """스풀 파일 1개를 한 트랜잭션으로 재적재한다. careful=True면 레코드마다 SAVEPOINT로 불량 레코드만 격리."""
+        """스풀 파일 1개를 한 트랜잭션으로 재적재한다. `careful=True`면 레코드마다 SAVEPOINT로 불량 레코드만 격리."""
         assert self._conn is not None
         counts = {"saved": 0, "duplicates": 0, "quarantined": 0}
         to_quarantine: list[tuple[str, dict[str, Any], str]] = []
@@ -914,9 +1018,10 @@ class DbWriter:
         return counts
 
     def _replay_spools(self) -> None:
-        """대기 중인 스풀 파일을 시간순으로 MariaDB에 재적재한다. 파일 전체 커밋 후 삭제."""
+        """대기 중인 스풀 파일을 시간순으로 MariaDB에 재적재하고, 파일 전체 커밋 후 삭제한다."""
         if self._conn is None:
             return
+        # 현재 활성 파일을 회전(freeze)해 재적재 도중 새 append와 삭제 경합이 나지 않도록 분리
         self.spool.rotate()
         files = self.spool.list_pending_files(include_active=False)
         for path in files:
@@ -926,6 +1031,7 @@ class DbWriter:
                 except Exception as exc:
                     if self._settle_failure(exc):
                         return
+                    # 불량 레코드(CHECK 위반 등)가 섞인 파일은 SAVEPOINT 단위로 정상 행만 살리고 불량 행 격리
                     self._emit_log("WARN", "", f"스풀 {path.name}에 불량 레코드가 있어 레코드 단위로 다시 적재합니다: {exc}")
                     counts = self._replay_file(path, careful=True)
             except Exception as exc:

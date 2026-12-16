@@ -1,4 +1,15 @@
-"""AI 서브프로세스 워커 풀 (추론/학습 프로세스 격리, 취소, 자동 재시작, 테스트용 Mock 풀 지원)."""
+"""AI 추론·학습 서브프로세스 워커 풀 관리자 및 단위 테스트용 Mock 워커 풀.
+
+역할 및 책임:
+- PyTorch/Lightning 실행을 FastAPI 메인 프로세스와 격리된 장기 실행 서브프로세스(`worker_infer`, `worker_train`) 풀로
+  관리해 GIL 경합·메모리 누수·크래시 전파를 차단한다.
+- 표준입출력(`stdin`/`stdout`) JSONL 파이프와 백그라운드 리더 스레드(`_pump`)로 타임아웃 감시,
+  비정상 종료 시 자동 재시작, 특정 `location` 학습 작업의 즉시 취소(`cancel` -> 프로세스 kill 후 교체)를 지원한다.
+- `USE_MOCK_AI=true` 테스트 환경에서 PyTorch 없이 동일 인터페이스로 동작하는 `MockWorkerPool`을 제공한다.
+
+주요 연동 대상:
+- `app.ai.ai_service.AiService`, `app.ai.worker_infer`, `app.ai.worker_train`, OS 서브프로세스(`subprocess.Popen`).
+"""
 
 from __future__ import annotations
 
@@ -22,6 +33,10 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 
 
 def _spawn_worker(full_module_name: str) -> subprocess.Popen[str]:
+    """지정 워커 모듈(`app.ai.worker_infer` 또는 `app.ai.worker_train`)을 `--stdin` 서브프로세스로 기동한다.
+
+    `OMP_NUM_THREADS`/`MKL_NUM_THREADS`/`OPENBLAS_NUM_THREADS`를 기본 2로 제한해 다중 워커 CPU 과점유를 방지한다.
+    """
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
     existing_pypath = env.get("PYTHONPATH", "").strip()
@@ -52,7 +67,10 @@ def _spawn_worker(full_module_name: str) -> subprocess.Popen[str]:
 
 
 class _SubprocessWorker:
+    """단일 장기 실행 AI 서브프로세스와 비동기 `stdout` 펌프 스레드·라인 큐를 감싸는 래퍼."""
+
     def __init__(self, module_name: str) -> None:
+        """서브프로세스를 스폰하고 `stdout`을 논블로킹 큐(`self.lines`)로 전달하는 데몬 스레드를 시작한다."""
         self.module_name = module_name
         self.killed = False
         self.proc = _spawn_worker(module_name)
@@ -61,6 +79,7 @@ class _SubprocessWorker:
 
     @staticmethod
     def _pump(worker: "_SubprocessWorker") -> None:
+        """서브프로세스 `stdout`을 한 줄씩 읽어 큐에 넣고, 종료 시 센티넬 `None`을 전달한다."""
         recent: deque[str] = deque(maxlen=20)
         try:
             assert worker.proc.stdout is not None
@@ -79,9 +98,11 @@ class _SubprocessWorker:
             worker.lines.put(None)
 
     def alive(self) -> bool:
+        """서브프로세스가 아직 실행 중이면 `True`를 반환한다."""
         return self.proc.poll() is None
 
     def kill(self) -> None:
+        """서브프로세스를 강제 종료하고 파이프 핸들(`stdin`, `stdout`)을 정리한다."""
         self.killed = True
         try:
             self.proc.kill()
@@ -103,6 +124,7 @@ class WorkerPool:
     """서브프로세스 워커 묶음. 요청 취소(cancel) 시 해당 프로세스만 즉시 종료 후 교체한다."""
 
     def __init__(self, module_name: str, pool_size: int, timeout: float) -> None:
+        """`pool_size`개의 워커 서브프로세스를 미리 기동하고 유휴 인덱스 큐를 초기화한다."""
         self.module_name = module_name
         self.timeout = float(timeout)
         self.workers = [_SubprocessWorker(module_name) for _ in range(pool_size)]
@@ -114,16 +136,20 @@ class WorkerPool:
         self.cancelled: set[str] = set()
 
     def _restart(self, idx: int) -> None:
+        """지정 슬롯(`idx`)의 기존 워커를 강제 종료하고 새 서브프로세스로 교체한다."""
         self.workers[idx].kill()
         self.workers[idx] = _SubprocessWorker(self.module_name)
 
     def alive_count(self) -> int:
+        """현재 살아 있는 워커 서브프로세스 수를 반환한다(`/health/ready` 확인용)."""
         return sum(1 for w in self.workers if w.alive())
 
     def total_count(self) -> int:
+        """풀에 구성된 전체 워커 슬롯 수를 반환한다."""
         return len(self.workers)
 
     def cancel(self, location: str) -> bool:
+        """지정 `location`(모델 `file_key`) 작업을 수행 중인 워커를 즉시 종료해 작업을 취소한다."""
         with self.state_lock:
             entry = self.running.get(location)
             if entry is None:
@@ -139,19 +165,23 @@ class WorkerPool:
         return True
 
     def running_locations(self) -> list[str]:
+        """현재 워커가 처리 중인 `location` 키 목록을 정렬해 반환한다."""
         with self.state_lock:
             return sorted(self.running)
 
     def _was_cancelled(self, location: str) -> bool:
+        """해당 `location`에 취소 플래그가 설정되었는지 스레드 안전하게 조회한다."""
         with self.state_lock:
             return bool(location) and location in self.cancelled
 
     def _run(self, idx: int, payload: dict[str, Any], location: str) -> dict[str, Any]:
+        """할당된 워커 슬롯(`idx`)에 JSON 요청을 전송하고 `ok` 키가 포함된 응답 JSON을 대기·파싱한다."""
         worker = self.workers[idx]
         if not worker.alive():
             self._restart(idx)
             worker = self.workers[idx]
 
+        # 이전 요청에서 남은 잔여 로그 줄을 비우고, EOF(None) 발견 시 워커를 재시작한다.
         while True:
             try:
                 left = worker.lines.get_nowait()
@@ -176,6 +206,7 @@ class WorkerPool:
             self._restart(idx)
             return {"ok": False, "error": f"WORKER_WRITE_FAILED: {exc}"}
 
+        # 마감 시각(deadline)까지 1초 단위로 폴링하며 유효한 JSON 응답 행만 추출한다(비JSON 경고 로그 무시).
         deadline = time.monotonic() + self.timeout
         while True:
             remain = deadline - time.monotonic()
@@ -202,6 +233,7 @@ class WorkerPool:
                     pass
 
     def process(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """유휴 워커를 대여해 `payload`를 실행하고 종료 후 상태 정리 및 죽은 워커 자동 복구 후 반환한다."""
         location = str(payload.get("location") or "") if isinstance(payload, dict) else ""
         try:
             idx = self.idle.get(timeout=self.timeout)
@@ -234,6 +266,7 @@ class WorkerPool:
                 self.idle.put(idx)
 
     def shutdown(self) -> None:
+        """풀에 속한 모든 워커 서브프로세스를 종료한다."""
         for w in self.workers:
             w.kill()
 
@@ -242,6 +275,7 @@ class MockWorkerPool:
     """PyTorch 미설치 로컬 단위 테스트용 경량 모의 워커 풀 (USE_MOCK_AI=true)."""
 
     def __init__(self, mode: str, pool_size: int = 1, train_delay_s: float = 0.05) -> None:
+        """모드(`infer` 또는 `train`), 가상 풀 크기, 모의 학습 지연 시간(초)을 초기화한다."""
         self.mode = mode
         self._pool_size = pool_size
         self._train_delay_s = train_delay_s
@@ -249,12 +283,15 @@ class MockWorkerPool:
         self._cancel_events: dict[str, threading.Event] = {}
 
     def alive_count(self) -> int:
+        """항상 설정된 가상 워커 수(`_pool_size`)를 반환한다."""
         return self._pool_size
 
     def total_count(self) -> int:
+        """설정된 전체 가상 워커 수를 반환한다."""
         return self._pool_size
 
     def cancel(self, location: str) -> bool:
+        """지정 `location`의 모의 학습 취소 이벤트를 설정한다."""
         with self._lock:
             ev = self._cancel_events.get(location)
             if ev is None:
@@ -263,10 +300,12 @@ class MockWorkerPool:
             return True
 
     def running_locations(self) -> list[str]:
+        """현재 모의 학습 중인 `location` 목록을 반환한다."""
         with self._lock:
             return sorted(self._cancel_events.keys())
 
     def process(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """`infer` 모드에서는 320빈 결정적 점수를, `train` 모드에서는 더미 모델 파일과 통계를 생성한다."""
         location = str(payload.get("location") or "")
         if self.mode == "infer":
             parts = [float(p) for p in str(payload["sensorData"]).split("|") if p.strip()]

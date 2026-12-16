@@ -1,4 +1,18 @@
-"""통합 MQTT 수신 서비스: 진동(PIEZO·ADXL) + 초음파(ULTRASONIC) 수신, 스풀/DB 저장, MODE 1 retain 자동 삭제, 병렬 명령."""
+"""통합 MQTT 수신·제어 핵심 서비스 모듈: 진동(PIEZO·ADXL) + 초음파(ULTRASONIC) 수집·디코드·명령·상태 제공.
+
+역할 및 책임:
+- Paho MQTT 클라이언트 생명주기(고정 `client_id` 영구 세션, 1~30초 지수 백오프 자동 재연결,
+  `V/#`, `D/#`, `S/#` 구독 및 브로커 retain 재동기화)를 관리한다.
+- 수신 JSON 패킷을 초음파/진동으로 분류·프로토콜 점검·디코딩해 인메모리 최신 프레임 캐시(DB 순단 중
+  모니터링 유지), `CsvWriter`, `DbWriter` 단일 쓰기 큐로 분배한다.
+- 초음파 `MODE 1`(데이터 수집) retain 명령을 센서 데이터 2건 수신 확인 후 자동 삭제하고,
+  진동 STOP 3단계(`STOP retain -> retain 삭제 -> normal retain`) 및 최대 100대 다중 MAC 병렬 PUBACK 명령을 실행한다.
+- 내부 HTTP API(`/internal/ingestor/state`, `/health/ready`)용 스냅샷과 초음파 추정 dB SPL 뷰를 생성한다.
+
+주요 연동 대상:
+- MQTT 브로커(`paho.mqtt.client`), `app.db_writer`, `app.csv_writer`, `app.commands`, `app.decode`,
+  `app.ultrasonic_db`, `app.view_pack`, `app.config`, `app.main`.
+"""
 
 from __future__ import annotations
 
@@ -48,13 +62,20 @@ from app.view_pack import envelope_index, take
 
 logger = logging.getLogger("sensor_ingestor.service")
 
+# 초음파 MODE 1(데이터 수집) retain을 자동 삭제하기 전 필요한 센서 데이터 확인 건수
 COLLECT_CONFIRM_PACKETS = 2
+# MariaDB app_setting에 초음파 수집 retain 대기 목록을 영속화하는 키
 COLLECT_PENDING_KEY = "ultra_collect_pending"
+# 로그 문자열 요약 시 제외할 대용량/중복 키
 LOG_SKIP_KEYS = ("sensorData", "dvicMacAddr")
 
 
 def _make_mqtt_client(client_id: str, clean_session: bool = False) -> mqtt.Client:
-    """MQTT 3.1.1 클라이언트. clean_session=False + 고정 client_id면 브로커가 구독과 미전달 QoS1 메시지를 보관한다."""
+    """Paho MQTT 1.x/2.x 호환 클라이언트를 생성한다.
+
+    `clean_session=False` + 고정 `client_id` 조합이면 ingestor 재기동 중 도착한 QoS1 메시지를
+    브로커가 영구 세션 큐에 보관했다가 재접속 시 전달한다.
+    """
     try:
         return mqtt.Client(
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
@@ -66,6 +87,7 @@ def _make_mqtt_client(client_id: str, clean_session: bool = False) -> mqtt.Clien
 
 
 def _packet_fields_text(obj: dict[str, Any]) -> str:
+    """초음파 수신 로그에 함께 출력할 부가 메타 필드(`sensorData`·`dvicMacAddr` 제외)를 40자 제한 요약 문자열로 만든다."""
     parts: list[str] = []
     for key, value in obj.items():
         if key in LOG_SKIP_KEYS:
@@ -78,9 +100,9 @@ def _packet_fields_text(obj: dict[str, Any]) -> str:
 
 
 def _topic_mac(topic: str) -> str:
-    """토픽 마지막 단계(D/<MAC>, S/<MAC> 등)를 로그 MAC으로 쓴다.
+    """토픽 마지막 단계(`D/<MAC>`, `S/<MAC>` 등)를 추출해 구조화 로그의 `mac` 태그로 정규화한다.
 
-    MAC이 들어 있는 토픽 문자열을 공용 로그(mac="")로 남기면 Spring이 비관리자 화면에서 걸러내지 못해
+    MAC이 들어 있는 토픽 문자열을 공용 로그(`mac=""`)로 남기면 Spring이 비관리자 화면에서 걸러내지 못해
     할당되지 않은 센서 MAC이 노출된다. MAC으로 태그하면 허용 MAC 사용자에게만 보인다.
     """
     parts = [p for p in str(topic or "").split("/") if p]
@@ -88,9 +110,16 @@ def _topic_mac(topic: str) -> str:
 
 
 class IngestorService:
-    """진동·초음파 통합 MQTT 수신·제어 서비스."""
+    """진동(PIEZO·ADXL)·초음파(ULTRASONIC) 통합 MQTT 수신·명령 제어·실시간 상태 스냅샷 서비스."""
 
     def __init__(self, settings: Settings, db_writer: DbWriter, csv_writer: CsvWriter) -> None:
+        """서비스 상태 캐시, 스레드 잠금, 초음파 dB 기본 보정 설정을 초기화한다.
+
+        Args:
+            settings: 환경 설정 `Settings`.
+            db_writer: 단일 쓰기 큐 `DbWriter`.
+            csv_writer: 비동기 CSV 기록기 `CsvWriter`.
+        """
         self.settings = settings
         self.db = db_writer
         self.csv = csv_writer
@@ -171,11 +200,13 @@ class IngestorService:
         return dict(cfg)
 
     def _get_ultra_db_cfg(self) -> dict[str, Any]:
+        """현재 메모리에 캐시된 초음파 dB 보정 설정의 복사본을 스레드 안전하게 반환한다."""
         with self._db_cfg_lock:
             return dict(self._ultra_db_cfg)
 
     # ---------------- 구조화 로그 (API 1.5 / 2.2: {at, mac, level, text}) ----------------
     def log(self, text: str, mac: str = "", level: str = "INFO") -> None:
+        """KST 시각·MAC 태그·레벨을 포함한 구조화 로그 항목을 메모리 링버퍼(최대 300건)에 추가한다."""
         entry = {
             "at": now_kst().strftime("%H:%M:%S"),
             "mac": normalize_mac(mac) if mac else "",
@@ -186,12 +217,14 @@ class IngestorService:
             self.logs.append(entry)
 
     def clear_logs(self) -> None:
+        """메모리 구조화 로그 버퍼를 초기화하고 삭제 이력 1건을 남긴다."""
         with self._log_lock:
             self.logs.clear()
         self.log("로그를 지웠습니다", level="INFO")
 
     # ---------------- MQTT 연결 관리 ----------------
     def _set_retain_locked(self, mac: str, state: str, how: str) -> None:
+        """`self.lock` 보유 상태에서 특정 MAC의 브로커 retain 상태(`present`/`deleted`)를 갱신한다."""
         self.retain_state[mac] = {
             "state": state,
             "at": now_kst().strftime("%m-%d %H:%M:%S"),
@@ -209,6 +242,24 @@ class IngestorService:
         origin: str = "manual",
         qos: int = DEFAULT_SUBSCRIBE_QOS,
     ) -> None:
+        """MQTT 브로커에 연결하고 네트워크 루프 및 CSV 세션을 시작한다.
+
+        구독 토픽 목록에 `S/#`가 없으면 retain 설정 동기화를 위해 자동으로 포함한다.
+        수동 연결(`background=False`)은 TCP 8초 사전 접속 확인 후 동기 연결하며,
+        자동 연결(`background=True`)은 비동기 연결(`connect_async`)로 부팅 차단을 방지한다.
+
+        Args:
+            host: MQTT 브로커 호스트.
+            port: MQTT 브로커 포트(1~65535).
+            topic: 쉼표/세미콜론으로 구분된 구독 토픽 목록(기본 `'V/#,D/#'`).
+            csv_enabled: 실시간 CSV 파일 백업 활성화 여부.
+            background: True이면 `connect_async`로 비동기 연결.
+            origin: 연결 출처(`'manual'` 또는 `'auto'`).
+            qos: 구독 QoS(0/1/2).
+
+        Side Effects:
+            기존 MQTT 연결을 종료하고 새 Paho 네트워크 스레드 및 CSV 세션을 시작한다.
+        """
         qos_val = subscribe_qos(qos)
         port_int = int(port)
         if not (1 <= port_int <= 65535):
@@ -232,6 +283,7 @@ class IngestorService:
             topics = [item.strip() for item in str(topic or "V/#,D/#").replace(";", ",").split(",") if item.strip()]
             if not topics:
                 topics = ["V/#", "D/#"]
+            # S/# 구독은 모든 장비의 retain 설정 및 외부 삭제 이벤트를 실시간 동기화하기 위해 필수
             if "S/#" not in topics:
                 topics.append("S/#")
             self._topics = topics
@@ -275,6 +327,7 @@ class IngestorService:
             self.log(f"CSV 저장 시작 {folder}")
 
     def _on_connect(self, client: mqtt.Client, _userdata: Any, _flags: Any, reason_code: Any, *_rest: Any) -> None:
+        """Paho MQTT 연결 완료 콜백: retain 캐시를 초기화하고 설정된 토픽들을 구독한다."""
         if client is not self.client:
             return
         failure = getattr(reason_code, "is_failure", None)
@@ -298,6 +351,7 @@ class IngestorService:
         self.log(f"MQTT 구독 {', '.join(self._topics)} QoS={self.qos}")
 
     def _on_disconnect(self, client: mqtt.Client, _userdata: Any, *args: Any) -> None:
+        """Paho MQTT 연결 끊김 콜백: 연결 플래그를 내리고 자동 재연결 안내 로그를 남긴다."""
         if client is not self.client:
             return
         reason = args[1] if len(args) > 1 else (args[0] if args else "")
@@ -305,6 +359,7 @@ class IngestorService:
         self.log(f"MQTT 연결 끊김 {reason} (1~30초 백오프로 자동 재연결 시도)", level="WARN")
 
     def _disconnect_locked(self) -> None:
+        """`_conn_lock` 보유 상태에서 MQTT 클라이언트 연결·루프와 CSV 세션을 안전하게 정리한다."""
         client = self.client
         self.client = None
         if client is not None:
@@ -322,6 +377,7 @@ class IngestorService:
         self.origin = ""
 
     def disconnect(self) -> None:
+        """MQTT 연결과 CSV 세션을 스레드 안전하게 종료한다."""
         with self._conn_lock:
             self._disconnect_locked()
 
@@ -334,6 +390,11 @@ class IngestorService:
         csv: bool | None = None,
         qos: int | None = None,
     ) -> str:
+        """현재 MQTT 연결 파라미터와 자동 연결 플래그(`auto`)를 `app_setting.mqtt`에 동기 저장한다.
+
+        Returns:
+            저장 성공 시 빈 문자열 `""`, DB 저장 실패 시 사용자 표시용 경고 메시지.
+        """
         try:
             existing = self.db.get_setting("mqtt")
             cfg = dict(existing) if isinstance(existing, dict) else {}
@@ -355,6 +416,7 @@ class IngestorService:
             return warning
 
     def auto_connect(self) -> bool:
+        """DB의 `app_setting.mqtt`에 `auto=True`가 저장되어 있으면 백그라운드 MQTT 자동 연결을 시작한다."""
         try:
             cfg = self.db.get_setting("mqtt") or {}
         except Exception:
@@ -374,6 +436,7 @@ class IngestorService:
 
     # ---------------- MQTT 메시지 수신 처리 ----------------
     def _on_message(self, client: mqtt.Client, _userdata: Any, msg: mqtt.MQTTMessage) -> None:
+        """Paho MQTT 메시지 수신 콜백: `S/` 빈 retain 삭제, UTF-8 JSON 파싱, 예외 격리를 수행한다."""
         if client is not self.client:
             return
         with self.lock:
@@ -409,6 +472,12 @@ class IngestorService:
                 )
 
     def _handle_json_message(self, topic: str, obj: dict[str, Any]) -> None:
+        """파싱된 MQTT JSON 메시지를 설정(`S/`), 진동(PIEZO·ADXL), 초음파(ULTRASONIC) 경로로 분기 처리한다.
+
+        Side Effects:
+            최신 메모리 프레임 캐시 갱신, `CsvWriter`·`DbWriter` 비동기 제출,
+            초음파 `MODE 1` retain 자동 삭제 카운트 증가를 수행한다.
+        """
         now = now_kst()
         received_at = format_dt_ms(now)
         short_time = now.strftime("%m-%d %H:%M:%S")
@@ -416,6 +485,7 @@ class IngestorService:
         # 1) S/{MAC} 설정 토픽 처리
         if topic.startswith("S/"):
             mac = normalize_mac(topic.split("/", 1)[1])
+            # CONFIG=? 질의 명령 자체는 설정 스냅샷으로 저장하지 않음
             if not mac or str(obj.get("CONFIG", "")).strip() == "?":
                 return
             with self.lock:
@@ -427,6 +497,7 @@ class IngestorService:
             self.log(f"설정 수신 S/{mac}", mac=mac)
             if "MODE" in obj or "SENSORTYPE" in obj:
                 self.db.submit_sensor_config(mac, obj, "retain 수신", only_if_changed=True)
+            # 초음파 MODE 1 retain이 관측되면 2패킷 확인 후 자동 삭제 감시를 시작(이미 추적 중이면 유지)
             if is_collect_mode(obj):
                 self._collect_start(mac, obj, "retain 수신", keep_existing=True)
             else:
@@ -593,6 +664,7 @@ class IngestorService:
         received_at: str,
         valid: bool,
     ) -> None:
+        """디코딩된 패킷을 `CsvWriter`에 제출하고, `valid=True`인 경우에만 `DbWriter` 단일 큐에 적재한다."""
         item = {
             "device": device,
             "kind": kind,
@@ -625,12 +697,14 @@ class IngestorService:
 
     # ---------------- 초음파 MODE 1 retain 2건 자동 삭제 ----------------
     def _collect_save_locked(self) -> None:
+        """`_collect_lock` 보유 상태에서 수집 retain 대기 맵 스냅샷을 비동기 `app_setting`으로 저장한다."""
         # MQTT 콜백 스레드에서 호출되므로 DB 응답을 기다리지 않는다(비동기·최신 값 병합 저장).
         # 동기 저장은 초음파 패킷마다 수신 스레드를 최대 수 초씩 묶고, DB 장애 중에는 수신 전체를 지연시킨다.
         snapshot = {k: dict(v) for k, v in self._collect.items()}
         self.db.submit_setting(COLLECT_PENDING_KEY, snapshot)
 
     def _collect_start(self, mac: str, payload: dict[str, Any], source: str, keep_existing: bool = False) -> None:
+        """초음파 `MODE 1` retain이 설정된 MAC에 대해 2패킷 수신 감시를 등록하고 DB에 비동기 저장한다."""
         mac = normalize_mac(mac)
         with self._collect_lock:
             if keep_existing and mac in self._collect:
@@ -648,6 +722,7 @@ class IngestorService:
         )
 
     def _collect_cancel(self, mac: str, reason: str) -> None:
+        """다른 설정으로 변경되었거나 retain이 삭제된 MAC을 수집 retain 자동 삭제 감시에서 해제한다."""
         mac = normalize_mac(mac)
         with self._collect_lock:
             if self._collect.pop(mac, None) is None:
@@ -656,6 +731,7 @@ class IngestorService:
         self.log(f"S/{mac} 수집 retain 삭제 대기 해제: {reason}", mac=mac)
 
     def _collect_packet(self, mac: str) -> None:
+        """초음파 패킷 수신 시 감시 중인 MAC의 카운트를 올리고 `COLLECT_CONFIRM_PACKETS`(2건) 도달 시 비동기 retain 삭제를 트리거한다."""
         mac = normalize_mac(mac)
         with self._collect_lock:
             item = self._collect.get(mac)
@@ -667,6 +743,7 @@ class IngestorService:
                 return
             since = str(item.get("since", ""))
             self._clearing.add(mac)
+        # Paho on_message 콜백 스레드 내부에서 wait_for_publish()를 호출하면 교착되므로 별도 스레드에서 삭제 발행
         threading.Thread(
             target=self._collect_clear_async,
             args=(mac, since),
@@ -675,6 +752,7 @@ class IngestorService:
         ).start()
 
     def _collect_clear_async(self, mac: str, since: str) -> None:
+        """별도 스레드에서 `expected_since` 일치 여부를 검증하며 초음파 `MODE 1` retain을 자동 삭제한다."""
         try:
             self.clear_retain_many(
                 [mac],
@@ -688,6 +766,7 @@ class IngestorService:
                 self._clearing.discard(mac)
 
     def collect_pending(self) -> dict[str, dict[str, Any]]:
+        """현재 자동 삭제 대기 중인 초음파 `MODE 1` MAC 목록과 수신 진행 현황(`packets`/`need`)을 반환한다."""
         with self._collect_lock:
             return {
                 mac: {
@@ -701,6 +780,7 @@ class IngestorService:
 
     # ---------------- 다중 MAC 병렬 명령 전송 (최대 100대, 15초 마감) ----------------
     def _require_client(self) -> mqtt.Client:
+        """연결된 활성 MQTT 클라이언트를 반환한다. 미연결 시 `ValueError`를 발생시킨다."""
         client = self.client
         if client is None or not self.connected:
             raise ValueError("먼저 MQTT에 연결하세요")
@@ -712,6 +792,19 @@ class IngestorService:
         label: str = "retain 삭제(수동)",
         expected_since: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
+        """대상 MAC들의 `S/<MAC>` 브로커 retain을 빈 메시지(`b""`, `retain=True`, `QoS=1`) 병렬 발행으로 삭제한다.
+
+        `expected_since`가 주어지면 대기 중인 수집 retain의 시작 시각(`since`)이 여전히 일치하는 MAC만
+        삭제해, 자동 삭제 스레드 실행 직전 사용자가 새 명령을 덮어쓴 경우의 오삭제를 방지한다.
+
+        Args:
+            macs: 삭제 대상 MAC 목록(최대 100대).
+            label: 로그 및 `sensor_config` 이력에 남길 작업 라벨.
+            expected_since: 자동 삭제 시 MAC별 기대 `since` 타임스탬프 맵(수동 삭제 시 None).
+
+        Returns:
+            MAC별 `[{"mac", "ok", "error"}]` PUBACK 결과 목록.
+        """
         client = self._require_client()
         norm_macs = normalize_command_macs(macs)
 
@@ -770,6 +863,20 @@ class IngestorService:
         label: str,
         retain: bool = True,
     ) -> tuple[str, list[dict[str, Any]]]:
+        """동일 JSON 명령 페이로드를 다중 MAC(최대 100대)의 `S/<MAC>` 토픽으로 병렬 발행하고 결과를 반영한다.
+
+        `retain=True`인 성공 MAC에 대해서는 `sensor_config` DB 기록, 메모리 retain 상태 갱신,
+        초음파 `MODE 1` 자동 삭제 감시 등록/해제를 함께 처리한다.
+
+        Args:
+            macs: 대상 MAC 목록.
+            payload: 전송할 명령 JSON dict.
+            label: 로그·DB 이력 라벨.
+            retain: 브로커 retain 설정 및 PUBACK 대기 여부(`CONFIG=?` 조회만 False).
+
+        Returns:
+            `(직렬화된_명령_JSON, MAC별_결과_리스트)` 튜플.
+        """
         client = self._require_client()
         norm_macs = normalize_command_macs(macs)
         text = command_text(payload)
@@ -831,6 +938,7 @@ class IngestorService:
         for step_name, body in steps:
             if not active_macs:
                 break
+            # 이전 단계에서 PUBACK에 성공한 MAC들만 다음 단계로 진행
             step_results = publish_parallel_puback(
                 client,
                 active_macs,
@@ -851,6 +959,7 @@ class IngestorService:
                     self.log(f"{label} S/{mac} {step_name} 실패: {res['error']}", mac=mac, level="ERROR")
             active_macs = next_active
 
+        # 3단계 모두 성공한 MAC만 최종 normal 설정을 DB와 메모리 retain 캐시에 반영
         now_short = now_kst().strftime("%m-%d %H:%M:%S")
         for mac in active_macs:
             self.db.submit_sensor_config(mac, normal_payload, f"{label} -> normal")
@@ -863,7 +972,17 @@ class IngestorService:
         return f"{stop_text}\n(retain 삭제)\n{normal_text}", ordered
 
     def execute_command(self, body: dict[str, Any]) -> dict[str, Any]:
-        """내부 API POST /internal/ingestor/command 통합 진입점."""
+        """내부 API `POST /internal/ingestor/command` 요청을 해석해 적절한 명령 전송 메서드로 위임한다.
+
+        Spring이 완성된 `payload`를 직접 넘기는 방식과 고수준 액션(`apply`, `start`, `stop`, `query`,
+        `clear`, `raw`) 파라미터 방식을 모두 지원한다.
+
+        Args:
+            body: 내부 HTTP API 요청 JSON 본문.
+
+        Returns:
+            `{"ok": bool, "payload": str, "results": [{"mac", "ok", "error"}, ...]}` 응답 dict.
+        """
         action = str(body.get("action") or "").strip().lower()
         macs = normalize_command_macs(body.get("macs"))
         label = str(body.get("label") or "").strip()
@@ -957,12 +1076,14 @@ class IngestorService:
 
     # ---------------- 상태 스냅샷 (초음파 numpy M·dB 계산 + 진동 최신 프레임 HEX) ----------------
     def _build_ultrasonic_view(self, record: dict[str, Any]) -> dict[str, Any]:
+        """최신 초음파 프레임 캐시를 다운샘플링하고 추정 dB SPL을 계산해 UI 응답용 dict로 변환한다."""
         y = record["y"]
         x = record["x"]
         index = envelope_index(y)
         cfg = self._get_ultra_db_cfg()
         level = ultrasonic_db.to_db_spl(x, y, cfg)
         level_arr = np.asarray(level, dtype=np.float64)
+        # JSON 규격상 NaN/Inf 직렬화가 불가하므로 M <= 0 지점은 null(None)로 치환
         db_y = (
             [None if not np.isfinite(v) else round(float(v), 6) for v in level_arr[index]]
             if level_arr.size
@@ -981,6 +1102,7 @@ class IngestorService:
         }
 
     def _build_vibration_frame(self, axes_map: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        """장비별 최신 진동 축 프레임 맵(`X`/`Y`/`Z`/`PIEZO`)을 고정 축 순서로 정렬해 응답 dict로 묶는다."""
         frames = [dict(frame) for frame in axes_map.values()]
         frames.sort(key=lambda f: ({"X": 0, "Y": 1, "Z": 2, "PIEZO": 3}.get(f.get("axis", ""), 9), f.get("axis", "")))
         latest_at = max((str(f.get("received_at") or "") for f in frames), default="")
@@ -1020,6 +1142,14 @@ class IngestorService:
         }
 
     def state(self, device: str = "") -> dict[str, Any]:
+        """실시간 대시보드 폴링용 전체 상태 스냅샷을 구성해 반환한다.
+
+        Args:
+            device: 그래프를 조회할 특정 MAC 주소. 비었거나 캐시에 없으면 가장 최근 수신 장비를 자동 선택한다.
+
+        Returns:
+            MQTT 연결 정보, 장비·도착 통계, retain 설정, 로그, DB/스풀 상태, 최신 초음파/진동 뷰를 담은 dict.
+        """
         req_device = normalize_mac(device) if device else ""
         with self.lock:
             graph_devices = list(dict.fromkeys(list(self.ultra_records.keys()) + list(self.vibe_records.keys())))
@@ -1070,6 +1200,7 @@ class IngestorService:
         payload["db_ok"] = db_stats["db_ok"]
         payload["spool_pending_files"] = db_stats["spool_pending_files"]
 
+        # 무거운 NumPy 다운샘플링·dB 계산은 self.lock 밖에서 수행해 MQTT 수신 스레드 경합 최소화
         latest_ultra = self._build_ultrasonic_view(ultra_snap) if ultra_snap else None
         latest_vibe = self._build_vibration_frame(vibe_snap) if vibe_snap else None
         payload["latest_ultrasonic"] = latest_ultra

@@ -1,5 +1,8 @@
 /**
- * 통계 카드용 작은 선 그래프(기존 dashboard2.html sparkChart · web_ultrasonic dashboard.js makeLineChart 이식).
+ * 통계 대시보드 카드용 소형 스파크라인(MiniChart) 컴포넌트.
+ * 기존 dashboard2.html sparkChart · web_ultrasonic dashboard.js makeLineChart 이식.
+ * - 담당 기능: 진동(속도 RMS·RMS·PEAK) 및 초음파(피크/바닥 dB, ΔdB) 추이 미니 선 그래프 렌더링.
+ * - 주요 연동 모듈: `pages/StatsPage.tsx`, `lib/graph.ts`(`chartColors`, `FONT`), `lib/theme.tsx`(`sensor-theme` 이벤트).
  * - X는 글자 라벨(시간·날짜), 확대·고정 커서 없이 마우스를 올리면 값만 보인다.
  * - 테마를 바꾸면(sensor-theme 이벤트) 눈금·격자 색을 다시 칠한다.
  */
@@ -15,6 +18,7 @@ function panelColors() {
   return { text: v("--d2-ink-2") || c.text, tick: v("--d2-ink-3") || c.text, grid: v("--d2-line") || c.grid };
 }
 
+/** `MiniChart`에 전달하는 단일 시리즈 데이터 및 스타일 명세. */
 export interface MiniSeries {
   label: string;
   data: (number | null)[];
@@ -29,12 +33,17 @@ export interface MiniSeries {
   quiet?: boolean;
 }
 
+/** 6자리 HEX 색상 코드에 알파 투명도를 적용한 `rgba(...)` 문자열을 생성한다. */
 function alpha(hex: string, a: number) {
   const n = parseInt(hex.replace("#", ""), 16);
   if (!Number.isFinite(n) || hex.length !== 7) return hex;
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
 }
 
+/**
+ * 카테고리 X축 기반 경량 Chart.js 스파크라인 컴포넌트.
+ * 데이터나 테마(`sensor-theme` 이벤트)가 변경될 때 캔버스 차트를 재생성해 CSS 변수 색상을 반영한다.
+ */
 export function MiniChart({
   labels,
   series,
@@ -59,6 +68,7 @@ export function MiniChart({
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<Chart<"line", (number | null)[], string> | null>(null);
 
+  // 차트 생성·재빌드 및 테마 전환(sensor-theme) 리스너 관리
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;

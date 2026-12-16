@@ -19,6 +19,11 @@ public class SessionService {
 
     private final SystemMapper systemMapper;
 
+    /**
+     * 세션 관리 서비스를 초기화한다.
+     *
+     * @param systemMapper {@code SPRING_SESSION} 삭제 쿼리 매퍼
+     */
     public SessionService(SystemMapper systemMapper) {
         this.systemMapper = systemMapper;
     }
@@ -27,6 +32,7 @@ public class SessionService {
     public int invalidateUser(String username) {
         if (username == null || username.isBlank()) return 0;
         try {
+            // SPRING_SESSION.PRINCIPAL_NAME 일치 행을 모두 삭제해 기존 세션을 즉시 무효화한다.
             int n = systemMapper.deleteSessionsByUsername(username);
             if (n > 0) log.info("Invalidated {} session(s) for user={}", n, username);
             return n;

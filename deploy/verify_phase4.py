@@ -60,7 +60,8 @@ def main() -> int:
         f"DELETE FROM measurement WHERE mac = '{U4}'",
         f"DELETE FROM packet WHERE mac = '{U4}'",
         f"DELETE FROM device WHERE mac = '{U4}'",
-        f"DELETE FROM app_user WHERE username = '{VIEW_USER}'",
+        f"DELETE FROM app_user WHERE username IN ('{VIEW_USER}', 'p4_custom')",
+        "DELETE FROM app_role WHERE code = 'P4_CUSTOM'",
         "UPDATE app_user SET failed_login_count = 0, locked_until = NULL, enabled = TRUE, role = 'ADMIN' "
         f"WHERE username = '{ADMIN_USER}'",
     ):
@@ -125,7 +126,9 @@ def main() -> int:
         ("/api/site/status", {"sensors", "counts", "receiver"}),
         ("/api/site/plans", {"plans", "placements"}),
         ("/api/site/events?limit=100", {"items"}),
+        (f"/api/site/events?includeAcked=true&limit=8&mac={U4}", {"items"}),
         ("/api/monitor/state", {"connected", "logs"}),
+        ("/api/monitor/view", {"options"}),
         ("/api/devices", {"items"}),
         ("/api/devices?named=true", {"items"}),
         (f"/api/devices/{U4}", {"mac", "displayName", "lastSensor", "kindView"}),
@@ -144,6 +147,7 @@ def main() -> int:
         ("/api/stats/vibration/profiles", {"active", "latest", "items"}),
         ("/api/admin/users", {"items"}),
         ("/api/admin/groups", {"items"}),
+        ("/api/admin/roles", {"items", "catalog"}),
         ("/api/admin/audit-logs?size=50", {"items", "total", "page", "size"}),
         ("/api/settings/retention", {"days"}),
         ("/api/import/csv/status", set()),
@@ -163,13 +167,34 @@ def main() -> int:
         "username": VIEW_USER, "password": PW, "displayName": "P4 뷰어", "role": "VIEWER", "groupIds": []}), 200, what="뷰어 생성")
     vme = expect(viewer.login(VIEW_USER, PW), 200, what="뷰어 로그인")
     assert vme["role"] == "VIEWER"
+    vpages = set(vme.get("allowedPages") or [])
     for path in ("/api/monitor/state", "/api/admin/users", "/api/admin/audit-logs"):
         expect(viewer.call("GET", path), 403, "FORBIDDEN_ROLE", f"VIEWER {path}")
     expect(viewer.call("POST", "/api/monitor/command", {"macs": [U4], "kind": "ULTRASONIC", "action": "query"}), 403,
            "FORBIDDEN_ROLE", "VIEWER 명령")
-    for path in ("/api/site/status", "/api/devices", "/api/stats/status", "/api/models/status"):
+    for path in ("/api/site/status", "/api/devices", "/api/stats/status"):
         expect(viewer.call("GET", path), 200, what=f"VIEWER {path}")
-    ok("VIEWER: 모니터·명령·관리 API 403(화면 메뉴도 숨김), 조회 API 200")
+    if vpages & {"models.data", "models.infer", "models.manage", "settings.models"}:
+        expect(viewer.call("GET", "/api/models/status"), 200, what="VIEWER /api/models/status")
+    else:
+        expect(viewer.call("GET", "/api/models/status"), 403, "FORBIDDEN_ROLE", "VIEWER 미허용 /api/models/status")
+    ok("VIEWER: 모니터·명령·관리 API 403(화면 메뉴도 숨김), 허용 조회 API 200")
+
+    # 동적 역할(app_role) 및 세부 탭 권한 차단(PagePermissionInterceptor)
+    expect(admin.call("POST", "/api/admin/roles", {
+        "code": "P4_CUSTOM", "name": "P4 제한역할", "description": "현황과 내계정만",
+        "canOperate": False, "allowedPages": ["site", "settings.account"],
+    }), 200, what="커스텀 역할 생성")
+    expect(admin.call("POST", "/api/admin/users", {
+        "username": "p4_custom", "password": PW, "displayName": "P4 제한사용자", "role": "P4_CUSTOM", "groupIds": [],
+    }), 200, what="커스텀 사용자 생성")
+    custom = Client("custom")
+    cme = expect(custom.login("p4_custom", PW), 200, what="커스텀 로그인")
+    assert set(cme.get("allowedPages") or []) == {"site", "settings.account"}, cme
+    expect(custom.call("GET", "/api/site/status"), 200, what="커스텀 현황 허용")
+    expect(custom.call("GET", "/api/analysis/defaults"), 403, "FORBIDDEN_ROLE", "커스텀 분석 차단")
+    expect(custom.call("GET", "/api/stats/status"), 403, "FORBIDDEN_ROLE", "커스텀 통계 차단")
+    ok("동적 역할(P4_CUSTOM): 허용 메뉴(site) 200, 미허용 메뉴(analysis/stats) 403 FORBIDDEN_ROLE")
 
     step("5. 장애 격리: spring-api + compute-ai 동시 중지 중 수집 지속")
     before = packet_count(U4)
@@ -193,7 +218,8 @@ def main() -> int:
 
     step("정리")
     for sql in (
-        f"DELETE FROM app_user WHERE username = '{VIEW_USER}'",
+        f"DELETE FROM app_user WHERE username IN ('{VIEW_USER}', 'p4_custom')",
+        "DELETE FROM app_role WHERE code = 'P4_CUSTOM'",
         f"DELETE FROM measurement WHERE mac = '{U4}'",
         f"DELETE FROM packet WHERE mac = '{U4}'",
         f"DELETE FROM device WHERE mac = '{U4}'",

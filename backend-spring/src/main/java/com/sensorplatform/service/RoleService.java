@@ -18,15 +18,23 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 
-/** 동적 역할(app_role) 및 메뉴·하위 탭별 접근 권한 관리 서비스. */
+/**
+ * 동적 역할({@code app_role}) 및 화면 메뉴·하위 탭별 접근 권한을 관리하는 RBAC 서비스.
+ * <p>
+ * 역할 정보를 인메모리 {@link ConcurrentHashMap}에 캐싱하여 매 요청마다 발생하는
+ * 인터셉터·권한 검사의 DB 부하를 줄이고, 역할 생성·수정·삭제 시 캐시를 즉시 무효화한다.
+ */
 @Service
 public class RoleService {
 
+    /** 역할 코드 형식: 영문 대문자 시작, 총 2~32자(영문 대문자·숫자·밑줄). */
     private static final Pattern CODE_PATTERN = Pattern.compile("^[A-Z][A-Z0-9_]{1,31}$");
     private static final TypeReference<List<String>> LIST_TYPE = new TypeReference<>() {};
 
+    /** 프론트엔드 화면/하위 탭 권한 카탈로그 항목 정의 레코드. */
     public record PageDef(String key, String group, String groupLabel, String label, boolean adminOnly) {}
 
+    /** 플랫폼 전체에서 제어 가능한 화면·하위 탭 권한 마스터 카탈로그. */
     public static final List<PageDef> PAGE_CATALOG = List.of(
         new PageDef("site", "site", "센서 현황", "센서 현황 (평면도 · 목록 · 알림)", false),
         new PageDef("monitor", "monitor", "센서 수신 모니터", "센서 수신 모니터", false),
@@ -54,6 +62,7 @@ public class RoleService {
         ALL_PAGE_KEYS = Collections.unmodifiableSet(s);
     }
 
+    /** DB에서 조회·캐싱되는 역할 메타데이터 및 허용 페이지 집합 레코드. */
     public record RoleInfo(
             String code,
             String name,
@@ -67,15 +76,23 @@ public class RoleService {
     private final ObjectMapper objectMapper;
     private final Map<String, RoleInfo> cache = new ConcurrentHashMap<>();
 
+    /**
+     * 역할 서비스를 초기화한다.
+     *
+     * @param roleMapper   {@code app_role} MyBatis 매퍼
+     * @param objectMapper {@code allowed_pages} JSON 직렬화/역직렬화 매퍼
+     */
     public RoleService(RoleMapper roleMapper, ObjectMapper objectMapper) {
         this.roleMapper = roleMapper;
         this.objectMapper = objectMapper;
     }
 
+    /** 역할 인메모리 캐시를 전체 무효화한다. */
     public void evictCache() {
         cache.clear();
     }
 
+    /** 역할 코드에 해당하는 {@link RoleInfo}를 캐시 우선으로 조회한다(없으면 DB 조회 후 캐싱). */
     public RoleInfo getRole(String code) {
         if (code == null || code.isBlank()) return null;
         String norm = code.trim().toUpperCase();
@@ -88,22 +105,26 @@ public class RoleService {
         return info;
     }
 
+    /** 지정된 역할 코드가 DB에 존재하는지 확인한다. */
     public boolean roleExists(String code) {
         return getRole(code) != null;
     }
 
+    /** 사용자가 관리자 역할({@code is_admin=1})인지 판별한다(역할 미조회 시 코드 문자열 {@code ADMIN} 폴백). */
     public boolean isAdmin(AppUserPrincipal user) {
         if (user == null) return false;
         RoleInfo r = getRole(user.getRole());
         return r != null ? r.isAdmin() : "ADMIN".equals(user.getRole());
     }
 
+    /** 사용자가 조작 권한({@code is_admin=1} 또는 {@code can_operate=1})을 갖는지 판별한다. */
     public boolean canOperate(AppUserPrincipal user) {
         if (user == null) return false;
         RoleInfo r = getRole(user.getRole());
         return r != null ? (r.isAdmin() || r.canOperate()) : ("ADMIN".equals(user.getRole()) || "OPERATOR".equals(user.getRole()));
     }
 
+    /** 사용자의 역할이 지정된 페이지/탭 권한 키 중 하나 이상을 허용하는지 확인한다. */
     public boolean hasAnyPage(AppUserPrincipal user, String... keys) {
         if (user == null) return false;
         RoleInfo r = getRole(user.getRole());
@@ -115,6 +136,7 @@ public class RoleService {
         return false;
     }
 
+    /** 모든 역할 목록(소속 사용자 수 및 파싱된 {@code allowedPages} 포함)을 반환한다. */
     public List<Map<String, Object>> listRoles() {
         List<Map<String, Object>> rows = roleMapper.selectAllRoles();
         List<Map<String, Object>> out = new ArrayList<>(rows.size());
@@ -129,6 +151,7 @@ public class RoleService {
         return out;
     }
 
+    /** 프론트엔드 역할 편집 UI에 표시할 전체 페이지·탭 권한 카탈로그를 반환한다. */
     public List<Map<String, Object>> catalog() {
         List<Map<String, Object>> out = new ArrayList<>(PAGE_CATALOG.size());
         for (PageDef p : PAGE_CATALOG) {
@@ -143,6 +166,7 @@ public class RoleService {
         return out;
     }
 
+    /** 새 사용자 정의 역할을 검증·생성하고 캐시를 무효화한다. */
     public Map<String, Object> createRole(String rawCode, String rawName, String rawDesc, boolean canOperate, Object rawPages) {
         String code = Values.str(rawCode).toUpperCase();
         if (!CODE_PATTERN.matcher(code).matches()) {
@@ -159,6 +183,11 @@ public class RoleService {
         return Map.of("code", code, "name", name, "description", desc, "canOperate", canOperate, "allowedPages", pages);
     }
 
+    /**
+     * 기존 역할의 이름·설명·조작 권한·허용 페이지를 수정하고 캐시를 무효화한다.
+     * <p>
+     * {@code isAdmin=true} 역할은 잠금 방지를 위해 항상 {@code canOperate=true} 및 전체 페이지를 유지한다.
+     */
     public Map<String, Object> updateRole(String rawCode, String rawName, String rawDesc, Boolean canOperate, Object rawPages) {
         String code = Values.str(rawCode).toUpperCase();
         RoleInfo cur = getRole(code);
@@ -176,6 +205,7 @@ public class RoleService {
         return Map.of("ok", true, "code", code, "name", name, "description", desc, "canOperate", op, "allowedPages", pages);
     }
 
+    /** 사용자 정의 역할을 삭제한다(기본 시스템 역할이거나 배정 사용자가 존재하면 거절). */
     public void deleteRole(String rawCode) {
         String code = Values.str(rawCode).toUpperCase();
         RoleInfo cur = getRole(code);
@@ -191,6 +221,7 @@ public class RoleService {
         evictCache();
     }
 
+    /** DB 조회 결과 행을 불변 {@link RoleInfo} 레코드로 변환한다. */
     private RoleInfo toRoleInfo(Map<String, Object> row) {
         boolean isAdmin = Values.bool(row.get("isAdmin"), false);
         List<String> pages = parsePages(row.get("allowedPages"), isAdmin);
@@ -205,6 +236,7 @@ public class RoleService {
         );
     }
 
+    /** {@code allowed_pages} JSON 문자열을 카탈로그에 등록된 유효 키 목록으로 파싱한다. */
     private List<String> parsePages(Object raw, boolean isAdmin) {
         if (isAdmin) return new ArrayList<>(ALL_PAGE_KEYS);
         if (raw instanceof String s && !s.isBlank()) {
@@ -221,6 +253,7 @@ public class RoleService {
         return List.of();
     }
 
+    /** 요청 본문의 {@code allowedPages} 배열에 알 수 없는 페이지 키가 없는지 검증한다. */
     private List<String> validatePages(Object raw) {
         if (!(raw instanceof Collection<?> col)) {
             throw ApiException.badRequest("allowedPages는 문자열 배열이어야 합니다.");
@@ -236,18 +269,21 @@ public class RoleService {
         return new ArrayList<>(out);
     }
 
+    /** 역할 표시 이름(1~64자)을 검증한다. */
     private static String validateName(String raw) {
         String s = Values.str(raw);
         if (s.isEmpty() || s.length() > 64) throw ApiException.badRequest("역할 이름은 1~64자여야 합니다.");
         return s;
     }
 
+    /** 역할 설명(최대 300자)을 검증한다. */
     private static String validateDesc(String raw) {
         String s = Values.str(raw);
         if (s.length() > 300) throw ApiException.badRequest("역할 설명은 300자 이하여야 합니다.");
         return s;
     }
 
+    /** 객체를 JSON 문자열로 직렬화한다. */
     private String toJson(Object val) {
         try {
             return objectMapper.writeValueAsString(val);

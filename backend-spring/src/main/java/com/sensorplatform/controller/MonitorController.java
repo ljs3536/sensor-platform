@@ -5,6 +5,7 @@ import com.sensorplatform.error.ApiException;
 import com.sensorplatform.security.AppUserPrincipal;
 import com.sensorplatform.service.AccessControlService;
 import com.sensorplatform.service.AuditService;
+import com.sensorplatform.service.SettingStore;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -35,17 +36,69 @@ public class MonitorController {
     private final InternalApiClient internal;
     private final AccessControlService access;
     private final AuditService audit;
+    private final SettingStore settings;
     private final Map<String, Map<String, Object>> vibeFrameCache = new ConcurrentHashMap<>();
 
     public MonitorController(
             InternalApiClient internal,
             AccessControlService access,
-            AuditService audit) {
+            AuditService audit,
+            SettingStore settings) {
         this.internal = internal;
         this.access = access;
         this.audit = audit;
+        this.settings = settings;
     }
 
+    /** 사용자별 실시간 그래프 변환 옵션 저장 키(app_setting). 레거시 POST /api/monitor/view. */
+    private static String viewKey(AppUserPrincipal user) {
+        return "monitor_view." + user.getId();
+    }
+
+    /** 현재 사용자의 저장된 실시간 진동 그래프 변환 옵션을 조회한다. */
+    private Map<String, Object> viewOptions(AppUserPrincipal user) {
+        Map<String, Object> saved = settings.getMap(viewKey(user));
+        return saved == null ? Map.of() : saved;
+    }
+
+    /** 사용자별 실시간 수신 모니터 그래프 표시 옵션을 조회한다(운영자 이상). */
+    @GetMapping("/view")
+    public Map<String, Object> getView(@AuthenticationPrincipal AppUserPrincipal user) {
+        access.requireOperatorOrAdmin(user);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("options", viewOptions(user));
+        return out;
+    }
+
+    /** 실시간 진동 그래프의 단위·창·필터·보정·PSD·로그 축 옵션을 저장한다(그 사용자 화면에만 적용). 빈 객체면 기본값. */
+    @PostMapping("/view")
+    public Map<String, Object> putView(
+            @AuthenticationPrincipal AppUserPrincipal user,
+            @RequestBody(required = false) Map<String, Object> body) {
+        access.requireOperatorOrAdmin(user);
+        Object raw = body == null ? null : body.get("options");
+        Map<String, Object> options = raw instanceof Map<?, ?> ? castMap(raw) : Map.of();
+        if (settings.toJson(options).length() > 20000) {
+            throw ApiException.badRequest("옵션이 너무 큽니다.");
+        }
+        settings.put(viewKey(user), options);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("options", options);
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> castMap(Object raw) {
+        return new LinkedHashMap<>((Map<String, Object>) raw);
+    }
+
+    /**
+     * 실시간 수신 모니터의 전체 상태를 조회한다(운영자 이상).
+     * <p>
+     * Ingestor에서 현재 수신 상태를 가져온 뒤 비관리자의 경우 허용 MAC 범위로 장치·로그·설정을 필터링하고,
+     * 최신 진동 프레임이 있으면 Compute-AI 변환 결과를 인메모리 캐시하여 첨부한다.
+     */
     @GetMapping("/state")
     public Map<String, Object> monitorState(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -62,10 +115,11 @@ public class MonitorController {
             state = filterStateForUser(state, allowed, reqMac);
         }
 
-        attachCachedVibrationGraph(state);
+        attachCachedVibrationGraph(state, viewOptions(user));
         return state;
     }
 
+    /** Ingestor에 MQTT 브로커 연결을 지시하고 감사 로그를 남긴다(ADMIN 전용). */
     @PostMapping("/connect")
     public Map<String, Object> connect(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -80,6 +134,7 @@ public class MonitorController {
         return res;
     }
 
+    /** Ingestor에 MQTT 브로커 연결 해제를 지시하고 감사 로그를 남긴다(ADMIN 전용). */
     @PostMapping("/disconnect")
     public Map<String, Object> disconnect(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -92,12 +147,18 @@ public class MonitorController {
         return res;
     }
 
+    /** Ingestor 인메모리 수신 모니터 로그 버퍼를 초기화한다(ADMIN 전용). */
     @PostMapping("/logs/clear")
     public Map<String, Object> clearLogs(@AuthenticationPrincipal AppUserPrincipal user) {
         access.requireAdmin(user);
         return internal.callIngestor(HttpMethod.POST, "/internal/ingestor/logs/clear", null, Duration.ofSeconds(5));
     }
 
+    /**
+     * 하나 이상의 대상 센서 MAC(최대 100대)에 제어/설정 MQTT 명령을 발행한다(운영자 이상).
+     * <p>
+     * 모든 대상 MAC에 대한 접근 권한을 검증한 뒤 Ingestor로 프록시하고 감사 로그를 기록한다.
+     */
     @PostMapping("/command")
     public Map<String, Object> sendCommand(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -129,6 +190,7 @@ public class MonitorController {
         return res;
     }
 
+    /** 실제 MQTT 발행 없이 Ingestor에서 생성될 토픽·페이로드 미리보기를 조회한다(운영자 이상). */
     @PostMapping("/command/preview")
     public Map<String, Object> previewCommand(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -139,6 +201,9 @@ public class MonitorController {
         );
     }
 
+    /**
+     * 최신 수신 진동 프레임(또는 요청에 포함된 프레임)의 FFT→IFFT 복원 정합성을 Compute-AI로 검증한다(운영자 이상).
+     */
     @PostMapping("/fft-check")
     @SuppressWarnings("unchecked")
     public Map<String, Object> fftCheck(
@@ -181,6 +246,7 @@ public class MonitorController {
         );
     }
 
+    /** Ingestor 내부 API({@code /internal/ingestor/state})에서 실시간 수신 스냅샷을 조회한다. */
     private Map<String, Object> fetchIngestorState(String mac) {
         String path = mac.isEmpty()
             ? "/internal/ingestor/state"
@@ -188,6 +254,9 @@ public class MonitorController {
         return new LinkedHashMap<>(internal.callIngestor(HttpMethod.GET, path, null, Duration.ofSeconds(5)));
     }
 
+    /**
+     * 비관리자 사용자에게 권한 없는 센서 정보가 노출되지 않도록 Ingestor 상태 맵의 모든 장치 목록·맵·로그를 필터링한다.
+     */
     @SuppressWarnings("unchecked")
     private Map<String, Object> filterStateForUser(Map<String, Object> state, Set<String> allowed, String reqMac) {
         List<String> filteredGraph = filterList(state.get("graph_devices"), allowed);
@@ -233,8 +302,11 @@ public class MonitorController {
         return state;
     }
 
+    /**
+     * 최신 진동 프레임을 사용자 뷰 옵션 기준으로 Compute-AI에 변환 요청하고 {@code (MAC|수신시각|옵션)} 키로 캐싱한다.
+     */
     @SuppressWarnings("unchecked")
-    private void attachCachedVibrationGraph(Map<String, Object> state) {
+    private void attachCachedVibrationGraph(Map<String, Object> state, Map<String, Object> options) {
         Object lfObj = state.get("latest_frame");
         if (!(lfObj instanceof Map<?, ?> lfMap)) return;
         Object frames = lfMap.get("frames");
@@ -242,7 +314,7 @@ public class MonitorController {
 
         String target = AccessControlService.normalizeMac(String.valueOf(state.getOrDefault("target", "")));
         String receivedAt = String.valueOf(lfMap.get("received_at") != null ? lfMap.get("received_at") : "");
-        String cacheKey = target + "|" + receivedAt;
+        String cacheKey = target + "|" + receivedAt + "|" + settings.toJson(options);
 
         Map<String, Object> computed = vibeFrameCache.get(cacheKey);
         if (computed == null) {
@@ -252,6 +324,7 @@ public class MonitorController {
                 reqBody.put("sensorType", lfMap.get("sensorType") != null ? lfMap.get("sensorType") : "ADXL");
                 reqBody.put("frames", frames);
                 reqBody.put("mode", "curves");
+                reqBody.put("options", options);
                 computed = internal.callCompute(
                     HttpMethod.POST, "/internal/compute/vibration-frame", reqBody, Duration.ofSeconds(10)
                 );
@@ -266,6 +339,7 @@ public class MonitorController {
         state.put("latest_vibration_computed", computed);
     }
 
+    /** 문자열 리스트에서 허용된 MAC만 추출한다. */
     private List<String> filterList(Object raw, Set<String> allowed) {
         List<String> out = new ArrayList<>();
         if (raw instanceof List<?> items) {
@@ -277,6 +351,7 @@ public class MonitorController {
         return out;
     }
 
+    /** MAC을 키로 하는 맵에서 허용된 MAC 엔트리만 남긴다. */
     private Map<String, Object> filterMapByMac(Object raw, Set<String> allowed) {
         Map<String, Object> out = new LinkedHashMap<>();
         if (raw instanceof Map<?, ?> map) {
@@ -288,6 +363,7 @@ public class MonitorController {
         return out;
     }
 
+    /** 명령 요청 본문의 {@code macs[]} 배열 또는 단일 {@code mac} 필드에서 중복 없는 정규화 MAC 목록을 추출한다. */
     private List<String> extractMacs(Map<String, Object> body) {
         List<String> out = new ArrayList<>();
         Object raw = body.get("macs");

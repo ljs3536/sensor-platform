@@ -1,15 +1,16 @@
 # 통합 센서 플랫폼 DB DDL 설계서 (MariaDB 11)
 
 > **기준:** [통합-아키텍처-설계안.md](통합-아키텍처-설계안.md) 최종 확정안 (MariaDB 11 · `utf8mb4_unicode_ci` · MAC `ascii_bin` · `DATETIME(3)` KST 세션 강제 · Flyway 단일 관리 · 단일 테이블 + 보관기간 배치 삭제).  
-> **구성:** 총 **25개 테이블** — 인증·그룹권한·감사(5) + Spring Session(2) + 공통 장치·수신·평면도·상태(8) + 진동 통계(4) + 진단모델·초음파 통계(5) + 통합 워커 커서(1).
+> **구성:** 총 **26개 테이블** (`V1__init.sql` 25개 + `V2__roles.sql` `app_role` 1개) — 인증·역할·그룹권한·감사(6) + Spring Session(2) + 공통 장치·수신·평면도·상태(8) + 진동 통계(4) + 진단모델·초음파 통계(5) + 통합 워커 커서(1).
+> **Excel 명세서:** [통합-DB-명세서.xlsx](통합-DB-명세서.xlsx) (26개 테이블 · 225개 컬럼 · 96개 인덱스/제약조건)
 
 ---
 
-## 1. 테이블 목록 요약 (총 25개)
+## 1. 테이블 목록 요약 (총 26개)
 
 | 도메인 | 테이블 수 | 테이블 목록 | 핵심 역할 |
 | --- | :-: | --- | --- |
-| **인증·그룹권한·감사** | 5 | `app_user`, `sensor_group`, `user_group`, `group_device`, `audit_log` | 로그인·RBAC·계층형 그룹(`parent_id`)·그룹 MAC 매핑·감사 로그 |
+| **인증·역할·그룹권한·감사** | 6 | `app_role`, `app_user`, `sensor_group`, `user_group`, `group_device`, `audit_log` | **동적 역할·17개 메뉴/세부 탭 권한(`V2`)**, 로그인·RBAC·계층형 그룹(`parent_id`)·그룹 MAC 매핑·감사 로그 |
 | **세션 저장소** | 2 | `SPRING_SESSION`, `SPRING_SESSION_ATTRIBUTES` | Spring Session JDBC (`initialize-schema=never`, Flyway 관리) |
 | **공통 장치·수신·설정** | 4 | `device`, `packet`, `sensor_config`, `app_setting` | 진동·초음파 통합 MAC 명부, 원본 HEX(`inserted_at`·`dedup_key`), 설정 JSON, 전역 설정 |
 | **센서 현황·평면도** | 4 | `floor_plan`, `sensor_placement`, `site_state`, `site_state_history` | 평면도, 배치(`mac` 단일 PK), 현재 상태, 변화 이력 + 조치 메모(`ack_note`) |
@@ -455,6 +456,30 @@ ON DUPLICATE KEY UPDATE cursor_key = cursor_key;
 
 > **초기 관리자 계정:** Spring Boot 최초 기동 시 `app_user`가 비어 있으면 환경변수 `INIT_ADMIN_USERNAME` / `INIT_ADMIN_PASSWORD`로 BCrypt 해시된 `ADMIN` 계정 1건을 생성한다.
 
+### 3.2 Flyway 동적 역할 마이그레이션 (`V2__roles.sql`)
+
+```sql
+CREATE TABLE app_role (
+    code          VARCHAR(32)  NOT NULL PRIMARY KEY,
+    name          VARCHAR(64)  NOT NULL,
+    description   VARCHAR(300) NOT NULL DEFAULT '',
+    is_system     BOOLEAN      NOT NULL DEFAULT FALSE,
+    is_admin      BOOLEAN      NOT NULL DEFAULT FALSE,
+    can_operate   BOOLEAN      NOT NULL DEFAULT FALSE,
+    allowed_pages JSON         NOT NULL DEFAULT ('[]'),
+    created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    CONSTRAINT chk_app_role_code CHECK (code = UPPER(code))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 기본 시스템 역할 3종 (ADMIN: 17개 전체, OPERATOR: 14개, VIEWER: 현황·분석·통계·내 계정 등) 시드 후
+-- app_user.role CHECK 제약을 제거하고 VARCHAR(32) + FK(app_role.code)로 전환
+ALTER TABLE app_user DROP CONSTRAINT IF EXISTS chk_app_user_role;
+ALTER TABLE app_user MODIFY COLUMN role VARCHAR(32) NOT NULL;
+ALTER TABLE app_user
+    ADD CONSTRAINT fk_app_user_role FOREIGN KEY (role) REFERENCES app_role(code);
+```
+
 ---
 
 ## 4. `packet` 보관 정책 (단일 테이블 배치 삭제 · `compute-worker` 실행)
@@ -476,7 +501,7 @@ LIMIT 1000;
 
 ## 5. Spring Boot 핵심 조회 SQL 패턴 (MyBatis XML 매퍼)
 
-> **구현 구조:** `spring-api`는 **MyBatis 3 (`mybatis-spring-boot-starter`) + XML 매퍼**로 모든 SQL을 분리 관리한다(`backend-spring/src/main/resources/mapper/*.xml`, 7개 도메인 파일: `SystemMapper`, `UserGroupMapper`, `SiteMapper`, `DeviceMapper`, `PacketMapper`, `ModelMapper`, `StatsMapper`).  
+> **구현 구조:** `spring-api`는 **MyBatis 3 (`mybatis-spring-boot-starter`) + XML 매퍼**로 모든 SQL을 분리 관리한다(`backend-spring/src/main/resources/mapper/*.xml`, **8개 도메인 파일**: `SystemMapper`, `RoleMapper`, `UserGroupMapper`, `SiteMapper`, `DeviceMapper`, `PacketMapper`, `ModelMapper`, `StatsMapper`).  
 > - `mybatis.configuration.map-underscore-to-camel-case=false`: SQL에서 명시한 별칭(`displayName`, `srss_mms` 등)을 그대로 유지.  
 > - `mybatis.configuration.call-setters-on-nulls=true`: `NULL` 컬럼도 응답 JSON 키로 누락 없이 포함.  
 > - 아래 5.1은 `UserGroupMapper.xml`, 5.2·5.3은 `SiteMapper.xml`에 구현되어 있다.

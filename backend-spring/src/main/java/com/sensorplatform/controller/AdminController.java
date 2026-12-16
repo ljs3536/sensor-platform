@@ -35,6 +35,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * 관리자 전용 사용자·계층형 센서 그룹·감사 로그 관리 API 컨트롤러({@code /api/admin}).
+ * <p>
+ * URL 보안 규칙({@code SecurityConfig})으로 {@code ROLE_ADMIN}만 접근 가능하며,
+ * 역할/활성화 변경 및 비밀번호 초기화 시 기존 세션을 즉시 강제 종료하고 모든 변경을 {@code audit_log}에 기록한다.
+ */
 @RestController
 @RequestMapping("/api/admin")
 public class AdminController {
@@ -68,6 +74,7 @@ public class AdminController {
     }
 
     // ---------------- 사용자 관리 ----------------
+    /** 전체 사용자 목록을 배정 그룹 및 현재 잠금 여부({@code locked})와 함께 조회한다. */
     @GetMapping("/users")
     public Map<String, Object> listUsers() {
         List<Map<String, Object>> users = userGroupMapper.selectAllUsers();
@@ -91,6 +98,7 @@ public class AdminController {
         return Map.of("items", users);
     }
 
+    /** 신규 사용자를 생성하고 초기 센서 그룹을 배정한다(비밀번호 BCrypt 해싱 + 감사 로그 기록). */
     @PostMapping("/users")
     @Transactional
     public Map<String, Object> createUser(
@@ -130,6 +138,12 @@ public class AdminController {
         return Map.of("id", newId, "username", username, "displayName", displayName, "role", role, "groupIds", groupIds);
     }
 
+    /**
+     * 사용자 정보(표시명·역할·활성 여부·잠금 해제·배정 그룹)를 수정한다.
+     * <p>
+     * 마지막 활성 {@code ADMIN} 강등/비활성화를 트랜잭션 잠금({@code FOR UPDATE})으로 차단하며,
+     * 역할 또는 활성화 상태가 변경되면 해당 사용자의 기존 세션을 모두 무효화한다.
+     */
     @PatchMapping("/users/{id}")
     @Transactional
     public Map<String, Object> updateUser(
@@ -137,6 +151,7 @@ public class AdminController {
             @PathVariable("id") long id,
             @RequestBody Map<String, Object> body,
             HttpServletRequest req) {
+        // 동시 수정으로 마지막 관리자가 사라지지 않도록 대상 사용자 행을 잠근다.
         Map<String, Object> found = userGroupMapper.findUserForUpdate(id);
         if (found == null) {
             throw ApiException.notFound("사용자를 찾을 수 없습니다.");
@@ -149,6 +164,7 @@ public class AdminController {
         if (!roleService.roleExists(newRole)) {
             throw ApiException.badRequest("존재하지 않는 역할입니다: " + newRole);
         }
+        // 마지막 활성 ADMIN 보호: 본인 또는 타 관리자가 유일한 ADMIN을 강등·비활성화하면 409 거절
         boolean losesAdmin = "ADMIN".equals(oldRole) && oldEnabled && (!"ADMIN".equals(newRole) || !newEnabled);
         if (losesAdmin && userGroupMapper.countOtherActiveAdmins(id) == 0) {
             throw ApiException.conflict("LAST_ADMIN", "마지막 활성 관리자(ADMIN)는 강등하거나 비활성화할 수 없습니다.");
@@ -178,6 +194,7 @@ public class AdminController {
             changes.put("groupIds", groupIds);
         }
         changes.put("userId", id);
+        // 권한·계정 상태 변경 직후 이전 Principal이 세션에 남지 않도록 모든 기존 세션을 강제 종료한다.
         boolean sessionsInvalidated = false;
         if (!newRole.equals(oldRole) || newEnabled != oldEnabled) {
             sessionService.invalidateUser(targetUsername);
@@ -188,6 +205,7 @@ public class AdminController {
         return Map.of("ok", true, "id", id, "sessionsInvalidated", sessionsInvalidated);
     }
 
+    /** 관리자가 특정 사용자의 비밀번호를 강제 초기화하고 잠금 해제 및 기존 세션을 모두 종료한다. */
     @PostMapping("/users/{id}/reset-password")
     public Map<String, Object> resetPassword(
             @AuthenticationPrincipal AppUserPrincipal admin,
@@ -207,11 +225,13 @@ public class AdminController {
     }
 
     // ---------------- 계층형 센서 그룹 관리 ----------------
+    /** 전체 센서 그룹 트리 목록(장치 수·사용자 수 포함)을 조회한다. */
     @GetMapping("/groups")
     public Map<String, Object> listGroups() {
         return Map.of("items", userGroupMapper.selectAllGroups());
     }
 
+    /** 신규 센서 그룹을 생성한다(상위 그룹 지정 가능). */
     @PostMapping("/groups")
     public Map<String, Object> createGroup(
             @AuthenticationPrincipal AppUserPrincipal admin,
@@ -249,6 +269,7 @@ public class AdminController {
         return res;
     }
 
+    /** 센서 그룹의 이름·설명·상위 그룹을 수정한다(상위 변경 시 순환 계층 구조 차단). */
     @PatchMapping("/groups/{id}")
     public Map<String, Object> updateGroup(
             @AuthenticationPrincipal AppUserPrincipal admin,
@@ -282,6 +303,7 @@ public class AdminController {
         return Map.of("ok", true, "id", id);
     }
 
+    /** 센서 그룹을 삭제한다(하위 그룹·연결 매핑은 DB FK 정책에 따라 처리). */
     @DeleteMapping("/groups/{id}")
     public Map<String, Object> deleteGroup(
             @AuthenticationPrincipal AppUserPrincipal admin,
@@ -294,6 +316,7 @@ public class AdminController {
         return Map.of("ok", true, "id", id);
     }
 
+    /** 특정 그룹에 배정된 MAC 목록과 아직 어떤 그룹에도 속하지 않은 미배정 MAC 목록을 조회한다. */
     @GetMapping("/groups/{id}/devices")
     public Map<String, Object> getGroupDevices(@PathVariable("id") long id) {
         if (userGroupMapper.countGroupById(id) == 0) {
@@ -304,6 +327,7 @@ public class AdminController {
         return Map.of("groupId", id, "assignedMacs", assigned, "unassignedMacs", unassigned);
     }
 
+    /** 특정 그룹에 배정된 센서 MAC 목록을 전체 교체한다(미등록 MAC은 {@code device}에 자동 생성). */
     @PutMapping("/groups/{id}/devices")
     @Transactional
     public Map<String, Object> replaceGroupDevices(
@@ -325,6 +349,7 @@ public class AdminController {
     }
 
     // ---------------- 감사 로그 조회 ----------------
+    /** 감사 로그({@code audit_log})를 사용자·MAC·액션·기간 필터와 페이지네이션으로 조회한다. */
     @GetMapping("/audit-logs")
     public Map<String, Object> listAuditLogs(
             @RequestParam(required = false) Long userId,
@@ -361,6 +386,7 @@ public class AdminController {
         );
     }
 
+    /** 사용자의 그룹 배정 목록을 기존 삭제 후 일괄 재삽입으로 교체한다. */
     private void replaceUserGroups(long userId, List<Long> groupIds) {
         userGroupMapper.deleteUserGroups(userId);
         for (Long gid : new LinkedHashSet<>(groupIds)) {
@@ -368,6 +394,7 @@ public class AdminController {
         }
     }
 
+    /** {@code newParentId}부터 조상을 따라 올라가며 {@code groupId}가 나타나 순환 트리가 되는지 검사한다. */
     private boolean createsCycle(long groupId, long newParentId) {
         Long cur = newParentId;
         int guard = 0;

@@ -1,10 +1,18 @@
-"""통합 센서 상태 감시(site_watch) 워커 + 외부 알람 통지 훅(AlertNotifier).
+"""통합 현장 센서 상태 감시(`site_watch`) 워커 및 외부 알람 통지 훅(`AlertNotifier`).
 
-아키텍처 1.2 · 2.2 · 6장 · 보완사항 1.5:
-- K8s 다중 spring-api Pod 중복 실행을 원천 차단하기 위해 compute-worker(replicas: 1)가 전담한다.
-- 진동(PIEZO/ADXL) 8종 상태: alarm > lost > warn > late > caution > good > ok > idle
-- 초음파(ULTRASONIC) 6종 상태: alarm > lost > late > good > ok > idle
-- alarm / lost 전이 시 AlertNotifier 훅을 호출한다(로그 + 선택적 Webhook).
+역할 및 책임:
+- MQTT Ingestor 수신 연결(`/health/ready`)이 정상일 때 등록된 모든 현장 센서(`device`, `sensor_config`,
+  `srss_limit`, 최신 `measurement`·`ai_infer`, 최근 패킷 시각)를 주기적으로 평가한다.
+- 최근 패킷 간격 중앙값과 설정 주기(`SENSING_PERIOD`)로 기대 수신 간격을 추정해 연결 상태
+  (`ok`/`late`/`lost`/`stopped`/`offline`/`none`/`unknown`)를 판정한다.
+- 진동(PIEZO/ADXL) 8종 우선순위(`alarm > lost > warn > late > caution > good > ok > idle`)와
+  초음파(ULTRASONIC) 6종 우선순위(`alarm > lost > late > good > ok > idle`)로 종합 상태를 결정하고
+  `site_state`/`site_state_history`에 기록한다.
+- `alarm` 또는 `lost`로 상태가 전이되면 등록된 `AlertNotifier`(로그 및 선택적 Webhook)를 호출한다.
+
+주요 연동 대상:
+- MariaDB(`device`, `sensor_config`, `srss_limit`, `measurement`, `ai_infer`, `packet`, `site_state*`),
+  MQTT Ingestor(`/health/ready`), 외부 Webhook(`ALERT_WEBHOOK_URL`), `app.limits`, `app.main`.
 """
 
 from __future__ import annotations
@@ -24,6 +32,7 @@ from app.db import Database
 
 logger = logging.getLogger("sensor_compute_ai.site_watch")
 
+# 연결 지연 판정 배수(1배+30초 이내 ok, 2배+30초 이내 late, 초과 lost) 및 최소 기대 주기(60초)
 LINK_OK_FACTOR = 1.0
 LINK_LATE_FACTOR = 2.0
 LINK_GRACE_S = 30.0
@@ -42,7 +51,10 @@ class AlertNotifier(ABC):
 
 
 class LogAlertNotifier(AlertNotifier):
+    """기본 알람 통지 구현: `alarm`/`lost` 전이 이벤트를 WARNING 로그로 기록한다."""
+
     def notify(self, event: dict[str, Any]) -> None:
+        """상태 전이 이벤트 핵심 필드(MAC, 이름, 센서 종류, 이전->현재 상태)를 로깅한다."""
         logger.warning(
             "[ALERT] mac=%s(%s) kind=%s %s -> %s (link=%s, alarm=%s, at=%s)",
             event.get("mac"),
@@ -57,11 +69,15 @@ class LogAlertNotifier(AlertNotifier):
 
 
 class WebhookAlertNotifier(AlertNotifier):
+    """HTTP POST JSON Webhook 알람 통지 구현(`ALERT_WEBHOOK_URL` 설정 시 활성화)."""
+
     def __init__(self, url: str, timeout_s: float = 5.0) -> None:
+        """대상 Webhook URL과 HTTP 요청 타임아웃(초)을 설정한다."""
         self.url = url
         self.timeout_s = timeout_s
 
     def notify(self, event: dict[str, Any]) -> None:
+        """상태 전이 이벤트 JSON을 지정 URL로 POST 전송한다(전송 실패 시 경고 로그만 기록)."""
         try:
             req = urllib.request.Request(
                 self.url,
@@ -76,6 +92,11 @@ class WebhookAlertNotifier(AlertNotifier):
 
 
 def _measure_times(entries: list[tuple[Any, str, str]]) -> list[datetime]:
+    """최근 패킷 `(received_at, sensor_type, axis)` 목록을 측정 회차별 대표 시각 리스트로 묶는다.
+
+    - ADXL: 연속된 `X -> Y -> Z` 3축 패킷은 1회 측정으로 간주해 새 세트 시작 시각만 기록한다.
+    - ULTRASONIC: `SAME_MEASURE_S`(2초) 이내 연속 수신은 동일 측정 회차로 합친다.
+    """
     packets = []
     for when, kind, axis in entries:
         dt = parse_dt_naive_kst(when)
@@ -103,6 +124,7 @@ def _measure_times(entries: list[tuple[Any, str, str]]) -> list[datetime]:
 
 
 def _parse_json_dict(raw: Any) -> dict[str, Any]:
+    """`sensor_config.payload` JSON 문자열을 안전하게 딕셔너리로 파싱한다."""
     if isinstance(raw, dict):
         return raw
     try:
@@ -113,6 +135,7 @@ def _parse_json_dict(raw: Any) -> dict[str, Any]:
 
 
 def _expected_interval(recent_times: list[tuple[Any, str, str]], config: dict[str, Any]) -> float | None:
+    """실측 측정 간격 중앙값과 센서 설정 `SENSING_PERIOD` 중 큰 값(최소 60초)을 기대 수신 주기로 산출한다."""
     measured: float | None = None
     measures = _measure_times(recent_times)
     if len(measures) >= MIN_MEASURES:
@@ -125,12 +148,22 @@ def _expected_interval(recent_times: list[tuple[Any, str, str]], config: dict[st
         period = 0.0
     if measured is None and period <= 0:
         return None
+    # 실측 간격이 설정 주기보다 길면 실측 기준을 채택해 오탐(false lost)을 줄인다.
     interval = measured if (measured is not None and measured >= period) else period
     return max(interval, MIN_INTERVAL_S)
 
 
 def evaluate_sensor_state(row: dict[str, Any], receiver_on: bool, now_naive: datetime) -> dict[str, Any]:
-    """진동(8종) 및 초음파(6종) 통합 상태 판정."""
+    """센서 1대의 연결 상태(`link`), 알람 등급(`alarm`), 종합 상태(`state`)를 통합 판정한다.
+
+    Args:
+        row: `device`·`sensor_config`·`srss_limit`·최신 `measurement`/`ai_infer`·`recent_times` 조인 행.
+        receiver_on: MQTT Ingestor 수신기 연결 상태.
+        now_naive: 현재 KST naive 시각.
+
+    Returns:
+        `{mac, name, kind, state, link, alarm}` 평가 결과 딕셔너리.
+    """
     config = _parse_json_dict(row.get("config_payload"))
     last_dt = parse_dt_naive_kst(row.get("last_at"))
     age_s = None if last_dt is None else max(0.0, (now_naive - last_dt).total_seconds())
@@ -221,12 +254,15 @@ def evaluate_sensor_state(row: dict[str, Any], receiver_on: bool, now_naive: dat
 
 
 class SiteWatchWorker:
+    """현장 센서 상태를 주기적으로 점검·기록하고 알람 전이를 통지하는 백그라운드 워커."""
+
     def __init__(
         self,
         settings: Settings,
         db: Database,
         notifiers: list[AlertNotifier] | None = None,
     ) -> None:
+        """감시 주기 설정, DB, 알람 통지 훅 목록(기본 로그 + 선택적 Webhook)을 초기화한다."""
         self.settings = settings
         self.db = db
         self.notifiers: list[AlertNotifier] = list(notifiers) if notifiers is not None else [LogAlertNotifier()]
@@ -236,6 +272,7 @@ class SiteWatchWorker:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
+        """현장 상태 감시 데몬 스레드(`worker-site-watch`)를 시작한다."""
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
@@ -244,12 +281,14 @@ class SiteWatchWorker:
         logger.info("SiteWatchWorker started (interval=%.1fs)", self.settings.site_watch_interval_s)
 
     def stop(self, timeout: float = 5.0) -> None:
+        """중지 이벤트를 설정하고 데몬 스레드 종료를 최대 `timeout`초 대기한다."""
         self._stop.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
         self._thread = None
 
     def is_receiver_connected(self) -> bool:
+        """MQTT Ingestor의 `/health/ready`를 호출해 브로커 연결 상태(`mqtt_connected`)를 확인한다."""
         try:
             req = urllib.request.Request(f"{self.settings.ingestor_url}/health/ready", method="GET")
             with urllib.request.urlopen(req, timeout=3.0) as resp:
@@ -259,6 +298,7 @@ class SiteWatchWorker:
             return False
 
     def _fetch_site_rows(self) -> list[dict[str, Any]]:
+        """표시 이름과 `visible=TRUE`가 설정된 모든 현장 센서의 최신 통계·AI·설정 및 최근 120개 패킷 시각을 조회한다."""
         with self.db.cursor() as cur:
             cur.execute(
                 """
@@ -295,6 +335,10 @@ class SiteWatchWorker:
         return rows
 
     def check_once(self, *, receiver_connected: bool | None = None, now_dt: datetime | None = None) -> list[dict[str, Any]]:
+        """현장 전체 센서를 1회 점검해 `site_state`를 갱신하고 `alarm`/`lost` 전이 이벤트를 통지한다.
+
+        수신기(MQTT Ingestor)가 끊긴 동안에는 오탐 `lost` 폭주를 막기 위해 점검을 건너뛴다.
+        """
         connected = self.is_receiver_connected() if receiver_connected is None else bool(receiver_connected)
         if not connected:
             return []
@@ -303,6 +347,7 @@ class SiteWatchWorker:
         rows = self._fetch_site_rows()
         evaluated = [evaluate_sensor_state(r, True, now_naive) for r in rows]
         events = self.db.record_site_states(evaluated, now)
+        # 심각 전이(alarm 또는 lost)만 등록된 AlertNotifier 훅으로 외부 통지한다.
         for ev in events:
             if ev["state"] in ("alarm", "lost"):
                 for notifier in self.notifiers:
@@ -313,6 +358,7 @@ class SiteWatchWorker:
         return events
 
     def _loop(self) -> None:
+        """`site_watch_interval_s` 주기로 `check_once()`를 반복 실행한다."""
         while not self._stop.wait(self.settings.site_watch_interval_s):
             try:
                 self.check_once()

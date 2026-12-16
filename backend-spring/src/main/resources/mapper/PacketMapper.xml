@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 원본 패킷(packet) IDOR 검증 및 데이터 분석 화면용 세트·패킷 목록 MyBatis SQL 매퍼 -->
 <mapper namespace="com.sensorplatform.mapper.PacketMapper">
 
+    <!-- 패킷 ID 목록의 소유 MAC·센서 종류 일괄 조회 (IDOR 및 센서 종류 검증용) -->
     <select id="selectPacketRefsByIds" resultType="java.util.LinkedHashMap">
         SELECT id, mac, sensor_type AS sensorType
         FROM packet
@@ -12,6 +14,7 @@
         </foreach>
     </select>
 
+    <!-- 데이터 분석용 패킷 조회 공통 WHERE 절 (MAC·센서 종류·기간·수집 소스) -->
     <sql id="analysisPacketWhere">
         WHERE mac = #{mac}
           AND sensor_type = #{sensorType}
@@ -26,6 +29,7 @@
         </if>
     </sql>
 
+    <!-- ADXL 3축(X/Y/Z) 세트 묶음 조회: 최근 innerLimit건만 먼저 잘라 set_key 기준으로 피벗 집계 -->
     <select id="selectAdxlSets" resultType="java.util.LinkedHashMap">
         SELECT set_key AS setKey,
                MAX(set_no) AS setNo,
@@ -51,6 +55,7 @@
         LIMIT #{limit}
     </select>
 
+    <!-- PIEZO·초음파 등 단건 패킷 목록 최신순 조회 (데이터 분석 선택 목록용) -->
     <select id="selectPacketsForAnalysis" resultType="java.util.LinkedHashMap">
         SELECT id,
                received_at AS receivedAt,

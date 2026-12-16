@@ -1,6 +1,13 @@
-/** 화면 표기 공통(시각은 서버 KST 문자열을 그대로 줄여 보인다). */
+/**
+ * 화면 표기용 날짜·숫자·라벨 포매팅 공통 유틸리티.
+ * - 담당 기능: 서버 KST 시각 문자열 축약, 상대 경과 시간(`ago`), 숫자·부호 포맷, 장치 표시명 조합, 상태·역할·센서 한글 매핑 테이블.
+ * - 주요 사용처: 모든 페이지 및 UI 배지 컴포넌트.
+ */
 
-/** "2026-12-15T13:12:55.623+09:00" · "2026-12-15 13:12:55.623" → "2026-12-15 13:12:55" */
+/**
+ * ISO/공백 구분 시각 문자열을 화면 표시용으로 정리한다.
+ * 예: `"2026-12-15T13:12:55.623+09:00"` · `"2026-12-15 13:12:55.623"` → `"2026-12-15 13:12:55"` (`withSeconds=false`면 분까지만).
+ */
 export function fmtTime(value: string | null | undefined, withSeconds = true): string {
   if (!value) return "-";
   const text = String(value).replace("T", " ");
@@ -8,14 +15,14 @@ export function fmtTime(value: string | null | undefined, withSeconds = true): s
   return main || "-";
 }
 
-/** 짧은 시각: "12-15 13:12" */
+/** 시각 문자열에서 월-일 시:분만 잘라 짧은 형식으로 반환한다(예: `"12-15 13:12"`). */
 export function fmtShort(value: string | null | undefined): string {
   if (!value) return "-";
   const text = String(value).replace("T", " ");
   return text.length >= 16 ? text.slice(5, 16) : text;
 }
 
-/** 지금부터 몇 분 전인지. */
+/** 주어진 시각이 현재로부터 얼마나 지났는지 한국어 상대 표현(`N초 전` · `N분 전` · `N시간 전` · `N일 전`)으로 반환한다. */
 export function ago(value: string | null | undefined): string {
   if (!value) return "-";
   const t = Date.parse(String(value).replace(" ", "T"));
@@ -27,23 +34,26 @@ export function ago(value: string | null | undefined): string {
   return `${Math.floor(sec / 86400)}일 전`;
 }
 
+/** 숫자를 천 단위 콤마와 고정 소수 자릿수(`digits`)로 포맷한다. 값이 없거나 유한하지 않으면 `"-"`. */
 export function num(value: number | null | undefined, digits = 2): string {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return "-";
   return Number(value).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
+/** 변화량(ΔdB 등)을 양수 앞 `+` 부호를 포함해 소수 자릿수(`digits`)로 포맷한다. */
 export function signed(value: number | null | undefined, digits = 1): string {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return "-";
   const v = Number(value);
   return `${v > 0 ? "+" : ""}${v.toFixed(digits)}`;
 }
 
-/** 표시 이름이 없으면 MAC. */
+/** 장치 표시 이름과 MAC을 조합한다. 표시 이름이 비어 있으면 MAC만 반환한다. */
 export function deviceLabel(name: string | null | undefined, mac: string): string {
   const text = (name || "").trim();
   return text ? `${text} (${mac})` : mac;
 }
 
+/** 센서 현황 상태 코드(`SiteStateName`) → 한글 표시 라벨 매핑. */
 export const STATE_LABEL: Record<string, string> = {
   alarm: "위험",
   lost: "미수신",
@@ -55,22 +65,24 @@ export const STATE_LABEL: Record<string, string> = {
   idle: "확인 불가",
 };
 
-/** 심각도 순서(DDL 2장 4번). */
+/** 센서 상태의 심각도 우선순위 순서(DDL 2장 4번 기준). */
 export const STATE_ORDER = ["alarm", "lost", "warn", "late", "caution", "good", "ok", "idle"];
 
+/** 기본 시스템 역할 코드 → 한글 표시명 폴백 매핑(동적 역할명이 없을 때 사용). */
 export const ROLE_LABEL: Record<string, string> = {
   ADMIN: "관리자",
   OPERATOR: "운영자",
   VIEWER: "조회자",
 };
 
+/** 센서 종류 코드 → 화면 표시용 한글 라벨 매핑. */
 export const SENSOR_LABEL: Record<string, string> = {
   ADXL: "MEMS(ADXL)",
   PIEZO: "PIEZO",
   ULTRASONIC: "초음파",
 };
 
-/** 오늘 날짜 YYYY-MM-DD(KST 브라우저 기준). */
+/** 브라우저 로컬 날짜 기준 오늘(또는 `offsetDays`일 전/후)을 `YYYY-MM-DD` 형식으로 반환한다. */
 export function today(offsetDays = 0): string {
   const d = new Date(Date.now() + offsetDays * 86400000);
   const pad = (n: number) => String(n).padStart(2, "0");

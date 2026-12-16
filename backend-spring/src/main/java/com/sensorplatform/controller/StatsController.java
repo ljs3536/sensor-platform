@@ -60,6 +60,7 @@ public class StatsController {
         this.tx = tx;
     }
 
+    /** 진동·초음파 통계 최종 갱신 시각, 활성 프로파일 ID, Compute-AI 재집계 진행 상태를 조회한다. */
     @GetMapping("/status")
     public Map<String, Object> status() {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -79,6 +80,7 @@ public class StatsController {
         return out;
     }
 
+    /** 진동 SRSS 통계 대시보드(요약·최신값·시간/일별 시계열·활성 기준)를 조회한다. */
     @GetMapping("/vibration")
     public Map<String, Object> vibration(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -88,6 +90,7 @@ public class StatsController {
         return stats.vibrationDashboard(user, period, mac, bucket);
     }
 
+    /** 초음파 dB·ΔdB 통계 대시보드(기준 기간·요약·최신값·롤업 시계열)를 조회한다. */
     @GetMapping("/ultrasonic")
     public Map<String, Object> ultrasonic(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -97,6 +100,7 @@ public class StatsController {
         return stats.ultrasonicDashboard(user, period, mac, bucket);
     }
 
+    /** 초음파 기준 기간 설정({@code days}, MAC별 {@code starts})을 권한 스코프로 필터링해 조회한다. */
     @GetMapping("/ultrasonic/baseline")
     public Map<String, Object> getBaseline(@AuthenticationPrincipal AppUserPrincipal user) {
         Map<String, Object> b = stats.baselineSetting();
@@ -109,6 +113,7 @@ public class StatsController {
         return b;
     }
 
+    /** 초음파 기준 기간 일수(ADMIN) 또는 MAC별 기준 시작점({@code reset|auto}, 운영자 이상)을 변경한다. */
     @PutMapping("/ultrasonic/baseline")
     public Map<String, Object> putBaseline(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -120,6 +125,7 @@ public class StatsController {
         return getBaseline(user);
     }
 
+    /** 저장된 진동 통계 계산 기준({@code stat_profile}) 목록과 활성/최신 프로파일 ID를 조회한다. */
     @GetMapping("/vibration/profiles")
     public Map<String, Object> profiles() {
         return stats.profiles();
@@ -175,6 +181,7 @@ public class StatsController {
         return ResponseEntity.status(HttpStatus.CREATED).body(out);
     }
 
+    /** Compute-AI에 진동/초음파/전체 통계 비동기 재집계(202 Accepted)를 요청하고 감사 로그를 남긴다(ADMIN 전용). */
     @PostMapping("/rebuild")
     public ResponseEntity<Map<String, Object>> rebuild(
             @AuthenticationPrincipal AppUserPrincipal user,

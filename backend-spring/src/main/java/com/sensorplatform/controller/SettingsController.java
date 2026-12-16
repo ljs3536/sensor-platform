@@ -13,6 +13,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * 전역 시스템 설정(데이터 보관 기간 등) 관리 REST API 컨트롤러({@code /api/settings}, ADMIN 전용).
+ */
 @RestController
 @RequestMapping("/api/settings")
 public class SettingsController {
@@ -20,11 +23,18 @@ public class SettingsController {
     private final SettingStore settings;
     private final AuditService auditService;
 
+    /**
+     * 시스템 설정 컨트롤러를 초기화한다.
+     *
+     * @param settings     {@code app_setting} 저장소 서비스
+     * @param auditService 감사 로그 기록 서비스
+     */
     public SettingsController(SettingStore settings, AuditService auditService) {
         this.settings = settings;
         this.auditService = auditService;
     }
 
+    /** 원본 센서 데이터 보관 기간({@code retention_days}, 기본 180일, 0=영구 보관)을 조회한다. */
     @GetMapping("/retention")
     public Map<String, Object> getRetention() {
         Map<String, Object> saved = settings.getMap("retention_days");
@@ -35,6 +45,7 @@ public class SettingsController {
         return Map.of("days", days);
     }
 
+    /** 원본 센서 데이터 보관 기간(0~36,500일)을 검증·저장하고 감사 로그를 남긴다. */
     @PutMapping("/retention")
     public Map<String, Object> updateRetention(
             @AuthenticationPrincipal AppUserPrincipal user,

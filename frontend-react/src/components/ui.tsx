@@ -1,4 +1,10 @@
-/** 공통 UI 조각: 모달, 알림, 페이지 넘김, 상태 배지, 비동기 훅. */
+/**
+ * 전역 공통 UI 컴포넌트 및 비동기 데이터·폴링·액션 커스텀 훅 모음.
+ * - 담당 기능: 토스트 알림(`ToastProvider`, `useToast`), 모달(`Modal`), 상태 배지(`StateBadge`),
+ *   페이지네이션(`Pager`), 빈 상태(`Empty`), 오류 박스(`ErrorBox`), 탭(`Tabs`),
+ *   비동기 로더(`useLoad`), 가시성 기반 폴링(`usePolling`), 실행 상태·에러 알림 래퍼(`useAction`).
+ * - 주요 사용처: 애플리케이션 전체 페이지 및 편집 컴포넌트.
+ */
 import {
   createContext,
   useCallback,
@@ -21,6 +27,10 @@ interface Toast {
 
 const ToastContext = createContext<(text: string, kind?: ToastKind) => void>(() => undefined);
 
+/**
+ * 전역 토스트 알림 큐를 관리하고 화면 모서리에 알림 목록을 렌더링하는 Provider.
+ * 최대 최근 5건을 유지하며 일반 알림은 3.5초, 오류 알림은 7초 후 자동 소멸한다.
+ */
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const seq = useRef(0);
@@ -33,6 +43,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={push}>
       {children}
+      {/* 토스트 알림 출력 영역(클릭 시 즉시 닫힘) */}
       <div className="toasts" role="status" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={`toast toast-${t.kind}`} onClick={() => setToasts((l) => l.filter((x) => x.id !== t.id))}>
@@ -44,6 +55,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** 성공(`ok`) · 안내(`info`) · 오류(`error`) 토스트를 띄우는 커스텀 훅. */
 export function useToast() {
   const push = useContext(ToastContext);
   return {
@@ -54,6 +66,10 @@ export function useToast() {
 }
 
 // ---------------------------------------------------------------- 모달
+/**
+ * 백드롭 클릭 및 `Escape` 키로 닫을 수 있는 공용 모달 다이얼로그 컴포넌트.
+ * - `wide`: 상세 통계·장치 프로필 등 넓은 본문이 필요할 때 확장 폭 적용.
+ */
 export function Modal({
   title,
   onClose,
@@ -67,6 +83,7 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
 }) {
+  // Escape 키 입력 시 모달을 닫는다.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -91,11 +108,13 @@ export function Modal({
 }
 
 // ---------------------------------------------------------------- 상태 배지
+/** 센서 상태 코드(`alarm`/`lost`/`warn` 등)를 한글 라벨과 상태 색상 클래스로 표시하는 배지. */
 export function StateBadge({ state }: { state: string | null | undefined }) {
   const s = state || "idle";
   return <span className={`state state-${s}`}>{STATE_LABEL[s] || s}</span>;
 }
 
+/** 처음(«) · 이전(‹) · 현재/전체 · 다음(›) · 끝(») 페이지 이동 컴포넌트. 총 1쪽 이하면 렌더링하지 않는다. */
 export function Pager({
   page,
   pages,
@@ -127,10 +146,12 @@ export function Pager({
   );
 }
 
+/** 목록·차트 데이터가 없을 때 안내 문구를 감싸는 빈 상태 박스. */
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty">{children}</div>;
 }
 
+/** API 오류 메시지를 표시하고 선택적으로 `다시 시도` 버튼을 제공하는 오류 배너. */
 export function ErrorBox({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   if (!error) return null;
   return (
@@ -146,7 +167,10 @@ export function ErrorBox({ error, onRetry }: { error: unknown; onRetry?: () => v
 }
 
 // ---------------------------------------------------------------- 훅
-/** 비동기 로드. deps가 바뀌면 다시 부른다. reload()로 수동 새로고침. */
+/**
+ * 의존성(`deps`) 변경 또는 수동 `reload()` 호출 시 비동기 로더를 실행하는 훅.
+ * `AbortController`를 사용해 재요청·언마운트 시 이전 요청을 취소하고 경쟁 조건을 방지한다.
+ */
 export function useLoad<T>(loader: (signal: AbortSignal) => Promise<T>, deps: unknown[]) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -180,7 +204,10 @@ export function useLoad<T>(loader: (signal: AbortSignal) => Promise<T>, deps: un
   return { data, error, loading, reload, setData };
 }
 
-/** 화면이 보일 때만 주기적으로 부른다(탭이 숨으면 멈춤). */
+/**
+ * 브라우저 탭이 보이는 상태(`!document.hidden`)일 때만 `intervalMs` 간격으로 콜백을 순차 재예약하는 폴링 훅.
+ * 이전 호출이 끝난 뒤에 다음 타이머를 거므로 응답 지연 시 요청이 중첩되지 않는다.
+ */
 export function usePolling(fn: () => void | Promise<void>, intervalMs: number, enabled = true) {
   const fnRef = useRef(fn);
   fnRef.current = fn;
@@ -207,7 +234,9 @@ export function usePolling(fn: () => void | Promise<void>, intervalMs: number, e
   }, [intervalMs, enabled]);
 }
 
-/** 버튼 실행 중 표시 + 오류 알림. */
+/**
+ * 저장·삭제·명령 전송 등 사용자 액션의 중복 실행 방지(`busy`)와 성공/실패 토스트 알림을 자동 처리하는 훅.
+ */
 export function useAction() {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -231,7 +260,7 @@ export function useAction() {
   return { busy, run };
 }
 
-/** 탭 버튼 줄. */
+/** 공용 탭 버튼 스트립 컴포넌트(`hidden: true`인 항목은 렌더링에서 제외). */
 export function Tabs<T extends string>({
   tabs,
   value,

@@ -34,6 +34,15 @@ public class ModelService {
     private final InternalApiClient internal;
     private final SettingStore settings;
 
+    /**
+     * 진단모델 서비스를 초기화한다.
+     *
+     * @param modelMapper {@code ai_model}/{@code ai_model_packet} MyBatis 매퍼
+     * @param tx          동시 학습 직렬화용 트랜잭션 템플릿
+     * @param access      MAC 권한 검증 서비스
+     * @param internal    Compute-AI 내부 API 클라이언트
+     * @param settings    JSON 직렬화/파싱 헬퍼
+     */
     public ModelService(
             ModelMapper modelMapper,
             TransactionTemplate tx,
@@ -60,17 +69,20 @@ public class ModelService {
         return m;
     }
 
+    /** {@code ai_model} 조회 행의 JSON 컬럼({@code params}, {@code trainScores})을 파싱하고 {@code isDefault}를 불리언으로 정규화한다. */
     public void normalizeRow(Map<String, Object> m) {
         settings.parseJsonFields(m, "params", "trainScores");
         Object d = m.get("isDefault");
         m.put("isDefault", d instanceof Number n ? n.intValue() != 0 : Boolean.TRUE.equals(d));
     }
 
+    /** 모델이 삭제·수정 불가한 시스템 기본 공용 모델인지 판별한다. */
     public static boolean isDefault(Map<String, Object> model) {
         return Boolean.TRUE.equals(model.get("isDefault")) || DEFAULT_FILE_KEY.equals(model.get("fileKey"));
     }
 
     // ---------------- 학습 시작 ----------------
+    /** 진단모델 학습 시작 요청 파라미터 묶음 레코드. */
     public record TrainRequest(String mac, String name, List<Long> packetIds, Map<String, Object> params) {}
 
     /**
@@ -130,6 +142,15 @@ public class ModelService {
     }
 
     // ---------------- 학습 취소 ----------------
+    /**
+     * 진행 중인 모델 학습을 취소한다.
+     * <p>
+     * Compute-AI에 취소 신호를 보낸 뒤 DB 상태를 {@code canceled}로 갱신한다.
+     * Compute-AI가 일시 중단(503) 상태여도 DB 상태는 정상적으로 {@code canceled}로 정리한다.
+     *
+     * @param modelId 취소할 모델 ID
+     * @return 취소 결과 및 Compute-AI 통지 여부
+     */
     public Map<String, Object> cancelTraining(long modelId) {
         boolean computeCalled = true;
         try {
@@ -146,6 +167,15 @@ public class ModelService {
     }
 
     // ---------------- 삭제 (DB 먼저, 파일은 compute-ai 위임) ----------------
+    /**
+     * 학습 중이 아닌 진단모델을 DB에서 삭제하고 Compute-AI에 가중치 파일 정리를 위임한다.
+     * <p>
+     * 삭제 경쟁 상태를 막기 위해 조건부 DELETE({@code status <> 'training'})를 사용하며,
+     * Compute-AI 파일 삭제가 실패해도 DB 삭제는 유지하고 재기동 시 고아 파일 정리에 위임한다.
+     *
+     * @param model 삭제 대상 모델 메타데이터 맵
+     * @return 삭제 결과 및 파일 정리 상태
+     */
     public Map<String, Object> deleteModel(Map<String, Object> model) {
         long id = ((Number) model.get("id")).longValue();
         String fileKey = String.valueOf(model.get("fileKey"));

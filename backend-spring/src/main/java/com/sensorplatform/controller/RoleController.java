@@ -16,7 +16,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 동적 역할 · 페이지/탭 권한 관리 API (/api/admin/roles, ADMIN 전용). */
+/**
+ * 동적 역할({@code app_role}) 및 페이지/탭 권한 관리 REST API 컨트롤러({@code /api/admin/roles}).
+ * <p>
+ * {@code SecurityConfig}에 의해 {@code ROLE_ADMIN} 전용으로 보호되며,
+ * 역할 생성·수정·삭제 시 {@link RoleService} 캐시를 즉시 갱신하고 {@code audit_log}에 기록한다.
+ */
 @RestController
 @RequestMapping("/api/admin/roles")
 public class RoleController {
@@ -24,11 +29,18 @@ public class RoleController {
     private final RoleService roleService;
     private final AuditService auditService;
 
+    /**
+     * 역할 관리 컨트롤러를 초기화한다.
+     *
+     * @param roleService  동적 역할·권한 카탈로그 서비스
+     * @param auditService 감사 로그 기록 서비스
+     */
     public RoleController(RoleService roleService, AuditService auditService) {
         this.roleService = roleService;
         this.auditService = auditService;
     }
 
+    /** 전체 역할 목록과 화면·하위 탭 권한 카탈로그를 함께 조회한다. */
     @GetMapping
     public Map<String, Object> listRoles() {
         return Map.of(
@@ -37,6 +49,7 @@ public class RoleController {
         );
     }
 
+    /** 신규 사용자 정의 역할을 생성하고 감사 로그를 남긴다. */
     @PostMapping
     public Map<String, Object> createRole(
             @AuthenticationPrincipal AppUserPrincipal admin,
@@ -54,6 +67,7 @@ public class RoleController {
         return created;
     }
 
+    /** 기존 역할의 표시 이름·설명·조작 권한·허용 페이지 목록을 수정한다. */
     @PatchMapping("/{code}")
     public Map<String, Object> updateRole(
             @AuthenticationPrincipal AppUserPrincipal admin,
@@ -69,6 +83,7 @@ public class RoleController {
         return updated;
     }
 
+    /** 기본 시스템 역할이 아니고 배정된 사용자가 없는 사용자 정의 역할을 삭제한다. */
     @DeleteMapping("/{code}")
     public Map<String, Object> deleteRole(
             @AuthenticationPrincipal AppUserPrincipal admin,

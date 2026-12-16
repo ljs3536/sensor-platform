@@ -1,158 +1,79 @@
 /**
- * 센서 데이터 분석 (기존 web_db studio.html + partials/drawer.html 이식).
- * - 왼쪽 설정 서랍: 📌 왼쪽에 고정(기본) · 접기(아이콘 줄만) · ☰ 메뉴로 띄우기(그래프 위에 겹침) · 닫기.
- *   고른 방식은 브라우저에 기억한다(localStorage 'analysis-drawer').
- * - 위쪽: 센서 종류(PIEZO · MEMS · 초음파) → MAC · 최근 N개/기간 조회 → ◀ 이전 / 다음 ▶ 패킷 이동 → 축 조작.
- * - 계산은 compute-ai에 packetIds만 넘긴다(Spring이 MAC 권한 검증). 서랍 설정을 바꾸면 지금 패킷을 바로 다시 계산한다.
- * - 초음파는 패킷 하나씩 넘겨 보거나, 서랍 '목록'에서 여러 개(최대 20)를 체크해 겹쳐 그린다.
+ * 센서 데이터 분석 스튜디오 페이지 (`/analysis`, 기존 web_db `studio.html` + `partials/drawer.html` 이식).
+ * - 담당 기능: PIEZO · MEMS(ADXL) · 초음파 과거 저장 패킷/세트 조회(최근 N개 또는 기간),
+ *   좌측 접이식/고정/오버레이 설정 서랍(`VibSettingsFields`) 및 패킷 목록(`ListPane`),
+ *   RAW·FFT/PSD 및 초음파 M·추정 dB SPL(최대 20개 겹쳐 그리기) 인터랙티브 차트,
+ *   속도 RMS 시간 이력 및 CSV·ZIP 내보내기 모달(`HistoryModal`), 관리자용 MEMS 보정·SRSS 한계 즉시 저장.
+ * - 주요 연동 API: `GET /api/analysis/defaults`, `GET /api/analysis/sets`, `POST /api/analysis/vibration`,
+ *   `POST /api/analysis/ultrasonic`, `POST /api/analysis/vibration/history`, `POST /api/analysis/vibration/export`,
+ *   `PUT /api/analysis/mems-correction`, `PUT /api/devices/{mac}/srss-limit`.
+ * - 주요 하위 컴포넌트: `GraphCard`, `AxisBar`, `VibSettingsFields`, `VibResultInfo`, `SettingsPane`, `ListPane`, `HistoryModal`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, qs } from "../api/client";
-import type { AdxlSet, PacketBrief, SetsResponse, UltrasonicItem, VibrationResult } from "../api/types";
+import type { AdxlSet, ExportResult, PacketBrief, SetsResponse, UltrasonicItem, VelocityHistory, VibrationResult } from "../api/types";
+import { useAuth } from "../auth/AuthContext";
 import { AxisBar, GraphCard } from "../components/Graph";
-import { Empty, ErrorBox, useAction, useLoad } from "../components/ui";
+import { Empty, ErrorBox, Modal, useAction, useLoad, useToast } from "../components/ui";
+import {
+  BASE_OPTS,
+  buildOptions,
+  corrFrom,
+  corrToJson,
+  optsFromDefaults,
+  VibResultInfo,
+  VibSettingsFields,
+  vibFftSeries,
+  type AnalysisDefaults,
+  type VibOpts,
+} from "../components/VibOptions";
 import { deviceLabel, fmtTime } from "../lib/format";
 import { isUltra, sensorKind, useDevices } from "../lib/devices";
 import { SERIES_COLORS, toPoints, xText, yText, type GraphChart, type SeriesSpec } from "../lib/graph";
 
 type Kind = "PIEZO" | "ADXL" | "ULTRASONIC";
 type DrawerTab = "settings" | "list";
+type Defaults = AnalysisDefaults;
 
 const MAX_OVERLAY = 20;
+const MAX_GROUPS = 500;
 const DRAWER_KEY = "analysis-drawer";
 const KIND_LABEL: Record<Kind, string> = { PIEZO: "PIEZO", ADXL: "MEMS", ULTRASONIC: "초음파" };
 
-interface Defaults {
-  analysis: Record<string, unknown> & { piezo: Record<string, unknown>; adxl: Record<string, unknown>; psd: Record<string, unknown> };
-  options: { windows: string[]; windowCorrections: string[]; psdSegments: string[] };
+/** FFT 평균 · PSD 누적 범위(레거시 avg_window): 지금 패킷부터 목록 아래쪽으로, 끝이면 위쪽으로 채운다. */
+function avgSlice<T>(items: T[], index: number, o: VibOpts): { groups: T[]; at: number } {
+  if (!o.avg || !items.length) return { groups: items.slice(index, index + 1), at: 0 };
+  const amount = Math.min(MAX_GROUPS, o.avgCount === "전체" ? items.length : Math.max(1, Number(o.avgCount) || 16));
+  const forward = Math.min(amount, items.length - index);
+  const start = Math.max(0, index - (amount - forward));
+  return { groups: items.slice(start, index + forward), at: index - start };
 }
 
-interface FilterOpt {
-  raw: boolean;
-  fft: boolean;
-  freq: string;
-}
-
-interface VibOpts {
-  raw_unit: string;
-  fft_unit: string;
-  window: string;
-  window_correction: string;
-  window_n: string;
-  beta: string;
-  vmax: string;
-  amax: string;
-  sensitivity: string;
-  hpf: FilterOpt;
-  lpf: FilterOpt;
-  notch: FilterOpt;
-  axes: { X: boolean; Y: boolean; Z: boolean; gN: boolean; SRSS: boolean };
-  psd: boolean;
-  psdSegment: string;
-  psdOverlap: string;
-  psdTarget: string;
-  logX: boolean;
-  logY: boolean;
-}
-
-const BASE_OPTS: VibOpts = {
-  raw_unit: "자동 (g/mg/µg)",
-  fft_unit: "자동 (g RMS)",
-  window: "Blackman",
-  window_correction: "진폭 보정",
-  window_n: "전체",
-  beta: "8.6",
-  vmax: "3.89",
-  amax: "4096",
-  sensitivity: "100",
-  hpf: { raw: false, fft: false, freq: "10" },
-  lpf: { raw: false, fft: false, freq: "1000" },
-  notch: { raw: false, fft: false, freq: "975" },
-  axes: { X: true, Y: true, Z: true, gN: true, SRSS: true },
-  psd: false,
-  psdSegment: "전체",
-  psdOverlap: "50",
-  psdTarget: "30",
-  logX: false,
-  logY: false,
-};
-
-/** 서버 기본값(analysis.piezo / analysis.adxl)으로 서랍 값을 채운다. */
-function optsFromDefaults(d: Defaults | null, kind: Kind): VibOpts {
-  if (!d) return BASE_OPTS;
-  const block = (kind === "PIEZO" ? d.analysis.piezo : d.analysis.adxl) as Record<string, unknown>;
-  const f = (block.filters || {}) as Record<string, { raw?: boolean; fft?: boolean; freq?: number }>;
-  const filt = (k: string, fallback: FilterOpt): FilterOpt => ({
-    raw: !!f[k]?.raw,
-    fft: !!f[k]?.fft,
-    freq: f[k]?.freq != null ? String(f[k].freq) : fallback.freq,
-  });
-  const s = (v: unknown, fallback: string) => (v === undefined || v === null || v === "" ? fallback : String(v));
-  const psd = (d.analysis.psd || {}) as Record<string, unknown>;
-  const axes = (block.axes || {}) as Partial<VibOpts["axes"]>;
-  return {
-    ...BASE_OPTS,
-    raw_unit: s(block.raw_unit, BASE_OPTS.raw_unit),
-    fft_unit: s(block.fft_unit, BASE_OPTS.fft_unit),
-    window: s(block.window, BASE_OPTS.window),
-    window_correction: s(block.window_correction, BASE_OPTS.window_correction),
-    window_n: s(block.window_n, "전체"),
-    beta: s(block.beta, BASE_OPTS.beta),
-    vmax: s(block.vmax, BASE_OPTS.vmax),
-    amax: s(block.amax, BASE_OPTS.amax),
-    sensitivity: s(block.sensitivity, BASE_OPTS.sensitivity),
-    hpf: filt("HPF", BASE_OPTS.hpf),
-    lpf: filt("LPF", { ...BASE_OPTS.lpf, freq: kind === "PIEZO" ? "3000" : "1000" }),
-    notch: filt("Notch", BASE_OPTS.notch),
-    axes: { ...BASE_OPTS.axes, ...axes },
-    psd: !!psd.on,
-    psdSegment: s(psd.segment, "전체"),
-    psdOverlap: s(psd.overlap, "50"),
-    psdTarget: s(psd.target, "30"),
-    logX: !!d.analysis.fft_log_x,
-    logY: !!d.analysis.fft_log_y,
-  };
-}
-
-/** 서랍 값 → compute-ai 옵션(서버 기본값 위에 덮어쓴다). */
-function buildOptions(d: Defaults | null, kind: Kind, o: VibOpts) {
-  const base = d?.analysis || ({} as Defaults["analysis"]);
-  const key = kind === "PIEZO" ? "piezo" : "adxl";
-  const block = { ...((base[key] as Record<string, unknown>) || {}) };
-  const filters = JSON.parse(JSON.stringify(block.filters || {})) as Record<string, Record<string, unknown>>;
-  const nf = (v: string) => Number(v);
-  filters.HPF = { ...(filters.HPF || {}), raw: o.hpf.raw, fft: o.hpf.fft, freq: nf(o.hpf.freq) };
-  filters.LPF = { ...(filters.LPF || {}), raw: o.lpf.raw, fft: o.lpf.fft, freq: nf(o.lpf.freq), auto: false };
-  filters.Notch = { ...(filters.Notch || {}), raw: o.notch.raw, fft: o.notch.fft, freq: nf(o.notch.freq) };
-  const common = {
-    raw_unit: o.raw_unit,
-    fft_unit: o.fft_unit,
-    window: o.window,
-    window_correction: o.window_correction,
-    window_n: o.window_n,
-    filters,
-  };
-  const extra =
-    kind === "PIEZO"
-      ? { vmax: nf(o.vmax), amax: nf(o.amax), sensitivity: nf(o.sensitivity) }
-      : { beta: nf(o.beta), axes: o.axes };
-  return {
-    ...base,
-    fft_log_x: o.logX,
-    fft_log_y: o.logY,
-    psd: { ...((base.psd as Record<string, unknown>) || {}), on: o.psd, segment: o.psdSegment, overlap: nf(o.psdOverlap), target: nf(o.psdTarget) },
-    [key]: { ...block, ...common, ...extra },
-  };
+/** Base64로 인코딩된 바이너리 응답(예: 분석 ZIP 파일)을 브라우저 파일 다운로드로 트리거한다. */
+function downloadBase64(name: string, b64: string, type = "application/zip") {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
 // ---------------------------------------------------------------- 서랍 상태(고정·접기·메뉴)
+/** 좌측 설정 서랍의 표시 모드(고정/오버레이 메뉴), 접힘 및 열림 상태. */
 interface DrawerState {
   mode: "pin" | "menu";
   collapsed: boolean;
   open: boolean;
 }
 
+/** `localStorage('analysis-drawer')`에서 마지막 서랍 배치 모드를 복원한다. */
 function loadDrawer(): DrawerState {
   try {
     const raw = JSON.parse(localStorage.getItem(DRAWER_KEY) || "null") as Partial<DrawerState> | null;
@@ -163,6 +84,7 @@ function loadDrawer(): DrawerState {
   return { mode: "pin", collapsed: false, open: true };
 }
 
+/** 좌측 설정 서랍의 고정/메뉴 전환·접기/펴기 상태와 localStorage 영속화를 관리하는 훅. */
 function useDrawer() {
   const [st, setSt] = useState<DrawerState>(loadDrawer);
   useEffect(() => {
@@ -229,6 +151,10 @@ interface Query {
 
 type Item = { key: string; ids: number[]; at: string; text: string; sub: string; partial?: boolean };
 
+/**
+ * 데이터 분석 스튜디오 메인 페이지 컴포넌트.
+ * URL 쿼리(`?mac=&kind=`) 진입을 지원하며, 서랍 설정 변경 시 0.35초 디바운스로 현재 패킷을 자동 재계산한다.
+ */
 export default function AnalysisPage() {
   const [params, setParams] = useSearchParams();
   const { devices } = useDevices();
@@ -251,7 +177,10 @@ export default function AnalysisPage() {
   const [ultra, setUltra] = useState<UltrasonicItem[]>([]);
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [charts, setCharts] = useState<Record<string, GraphChart | null>>({});
+  const [history, setHistory] = useState(false);
   const { busy, run } = useAction();
+  const { isAdmin } = useAuth();
+  const toast = useToast();
 
   const kindOf = useCallback((d: { lastSensor?: string | null; kindView?: Record<string, boolean> | null }): Kind | "" => {
     const k = sensorKind(d);
@@ -281,7 +210,7 @@ export default function AnalysisPage() {
 
   // 서버 기본값으로 서랍 값 채우기(종류가 바뀔 때마다)
   useEffect(() => {
-    setOpts(optsFromDefaults(defaults.data, kind));
+    setOpts(optsFromDefaults(defaults.data, kind === "PIEZO" ? "PIEZO" : "ADXL"));
   }, [defaults.data, kind]);
 
   const sets = useLoad(
@@ -334,7 +263,11 @@ export default function AnalysisPage() {
   const current = items[index] || null;
   const optsRef = useRef(opts);
   optsRef.current = opts;
+  const posRef = useRef({ items, index });
+  posRef.current = { items, index };
+  const vibKind = kind === "PIEZO" ? "PIEZO" : "ADXL";
 
+  // 선택된 패킷/세트 ID 목록을 센서 종류에 맞는 백엔드 계산 API로 전송해 차트 데이터를 갱신한다.
   const compute = useCallback(
     (ids: number[]) =>
       run(async () => {
@@ -343,12 +276,53 @@ export default function AnalysisPage() {
           const res = await api.post<{ items: UltrasonicItem[] }>("/api/analysis/ultrasonic", { packetIds: ids });
           setUltra(res.items);
         } else {
-          const options = buildOptions(defaults.data, kind, optsRef.current);
-          setResult(await api.post<VibrationResult>("/api/analysis/vibration", { packetIds: ids, options }));
+          const o = optsRef.current;
+          const options = buildOptions(defaults.data, vibKind, o);
+          // FFT 평균 · PSD 누적: 평균 범위의 세트 묶음과 그 안의 지금 위치를 같이 보낸다.
+          const { items: all, index: at } = posRef.current;
+          const slice = all.length ? avgSlice(all, at, o) : { groups: [{ ids }], at: 0 };
+          setResult(
+            await api.post<VibrationResult>("/api/analysis/vibration", {
+              packetIds: ids,
+              groups: slice.groups.map((g) => g.ids),
+              index: slice.at,
+              options,
+            }),
+          );
         }
       }),
-    [run, kind, defaults.data],
+    [run, kind, vibKind, defaults.data],
   );
+
+  // ---- 관리자: 서랍에서 바로 저장(MEMS 1 LSB · 보정 · 장치 SRSS 한계)
+  const saveMems = (what: "lsb" | "corr") =>
+    run(async () => {
+      const body = what === "lsb" ? { gPerLsb: Number(opts.gPerLsb) } : { correction: corrToJson(opts.corr) };
+      await api.put("/api/analysis/mems-correction", body);
+      defaults.reload();
+      toast.ok(what === "lsb" ? "1 LSB 값을 저장했습니다." : "MEMS 보정을 저장했습니다. 통계에는 새 통계 기준을 저장해야 반영됩니다.");
+    });
+  const [limitText, setLimitText] = useState("");
+  useEffect(() => {
+    const v = result?.srss_limit?.value;
+    if (v != null) setLimitText(String(v));
+  }, [result?.srss_limit?.value]);
+  const applyLimit = () =>
+    run(async () => {
+      const mac = result?.mac || query.mac;
+      const value = Number(limitText);
+      if (!mac) throw new Error("센서를 먼저 고르세요.");
+      if (!(value > 0)) throw new Error("한계값은 0보다 커야 합니다.");
+      const dev = devices.find((d) => d.mac === mac);
+      const keep = dev && dev.goodMmS != null && dev.cautionMmS != null && dev.cautionMmS < value;
+      await api.put(`/api/devices/${encodeURIComponent(mac)}/srss-limit`, {
+        limitMmS: value,
+        goodMmS: keep ? dev.goodMmS : null,
+        cautionMmS: keep ? dev.cautionMmS : null,
+      });
+      toast.ok(`${mac} SRSS 한계를 ${value} mm/s RMS로 적용했습니다.`);
+      if (current) await compute(current.ids);
+    });
 
   // 패킷을 옮기면 바로 계산
   useEffect(() => {
@@ -369,6 +343,7 @@ export default function AnalysisPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opts]);
 
+  // 패킷 목록 인덱스를 범위 내로 이동하고 번호 이동 입력 칸을 동기화한다.
   const move = useCallback(
     (to: number) => {
       if (!items.length) return;
@@ -414,14 +389,7 @@ export default function AnalysisPage() {
     () => Object.entries(result?.series || {}).map(([axis, s]) => ({ label: axis, points: toPoints(s.t, s.y) })),
     [result],
   );
-  const fftSeries: SeriesSpec[] = useMemo(() => {
-    const out: SeriesSpec[] = Object.entries(result?.fft || {}).map(([axis, s]) => ({ label: axis, points: toPoints(s.f, s.y) }));
-    if (result?.gn?.ok) out.push({ label: "XYZ 합성 gN", points: toPoints(result.gn.f, result.gn.y), color: "#7f7f7f" });
-    if (result?.srss?.ok && result.srss.f && result.srss.y && result.srss.f.length === result.srss.y.length) {
-      out.push({ label: "SRSS", points: toPoints(result.srss.f, result.srss.y), color: "#d62728", dashed: true });
-    }
-    return out;
-  }, [result]);
+  const fftSeries: SeriesSpec[] = useMemo(() => vibFftSeries(result), [result]);
   const ultraLabel = (it: UltrasonicItem) => fmtTime(it.receivedAt).slice(5) + (ultra.length > 1 ? ` #${it.packetId}` : "");
   const magSeries: SeriesSpec[] = ultra.map((it, i) => ({ label: ultraLabel(it), points: toPoints(it.freqKhz, it.magnitude), color: SERIES_COLORS[i % SERIES_COLORS.length] }));
   const dbSeries: SeriesSpec[] = ultra.map((it, i) => ({ label: ultraLabel(it), points: toPoints(it.freqKhz, it.dbSpl), color: SERIES_COLORS[i % SERIES_COLORS.length] }));
@@ -463,7 +431,29 @@ export default function AnalysisPage() {
               </button>
             </div>
             {drawerTab === "settings" ? (
-              <SettingsPane kind={kind} opts={opts} setOpts={setOpts} defaults={defaults.data} onReset={() => setOpts(optsFromDefaults(defaults.data, kind))} />
+              <SettingsPane
+                kind={kind}
+                opts={opts}
+                setOpts={setOpts}
+                defaults={defaults.data}
+                onReset={() => setOpts(optsFromDefaults(defaults.data, vibKind))}
+                windowFactor={result?.window_factor}
+                busy={busy}
+                canHistory={!!items.length}
+                onHistory={() => setHistory(true)}
+                isAdmin={isAdmin}
+                onSaveMems={saveMems}
+                onFactory={() =>
+                  setOpts({
+                    ...opts,
+                    corr: corrFrom(defaults.data?.mems?.factoryCorrection),
+                    gPerLsb: String(defaults.data?.mems?.factoryGPerLsb ?? opts.gPerLsb),
+                  })
+                }
+                limitText={limitText}
+                setLimitText={setLimitText}
+                onApplyLimit={applyLimit}
+              />
             ) : (
               <ListPane
                 kind={kind}
@@ -479,6 +469,17 @@ export default function AnalysisPage() {
           </>
         )}
       </aside>
+
+      {history && kind !== "ULTRASONIC" && (
+        <HistoryModal
+          kind={vibKind}
+          items={items}
+          index={index}
+          options={buildOptions(defaults.data, vibKind, opts)}
+          onClose={() => setHistory(false)}
+          onGo={(i) => move(i)}
+        />
+      )}
 
       {/* ---------------- 그래프 무대 ---------------- */}
       <section className="studio-stage">
@@ -577,16 +578,7 @@ export default function AnalysisPage() {
         {kind !== "ULTRASONIC" ? (
           result ? (
             <>
-              <div className="packet-info">
-                {result.srss?.text && <span className="info-chip">{result.srss.text}</span>}
-                {result.srss_limit && (
-                  <span className="info-chip">
-                    한계값 {result.srss_limit.value} mm/s{result.srss_limit.ok ? " (센서별)" : " (기본)"}
-                  </span>
-                )}
-                {result.window_correction && <span className="info-chip">{result.window_correction}</span>}
-                <span className="info-line">{result.info}</span>
-              </div>
+              <VibResultInfo result={result} />
               <div className="studio-charts">
                 <GraphCard title="RAW" series={rawSeries} xLabel={xText(result.x_label)} yLabel={yText(result.y_label)} height={chartH} onChart={register("RAW")} />
                 <GraphCard
@@ -641,18 +633,39 @@ export default function AnalysisPage() {
 }
 
 // ---------------------------------------------------------------- 서랍: 설정
+/** 서랍 '설정' 탭 본문: 초음파는 안내 문구만, 진동(PIEZO/MEMS)은 `VibSettingsFields`와 이력/한계 도구를 렌더링한다. */
 function SettingsPane({
   kind,
   opts,
   setOpts,
   defaults,
   onReset,
+  windowFactor,
+  busy,
+  canHistory,
+  onHistory,
+  isAdmin,
+  onSaveMems,
+  onFactory,
+  limitText,
+  setLimitText,
+  onApplyLimit,
 }: {
   kind: Kind;
   opts: VibOpts;
   setOpts: (o: VibOpts) => void;
   defaults: Defaults | null;
   onReset: () => void;
+  windowFactor?: string;
+  busy: boolean;
+  canHistory: boolean;
+  onHistory: () => void;
+  isAdmin: boolean;
+  onSaveMems: (what: "lsb" | "corr") => void;
+  onFactory: () => void;
+  limitText: string;
+  setLimitText: (v: string) => void;
+  onApplyLimit: () => void;
 }) {
   if (kind === "ULTRASONIC") {
     return (
@@ -666,59 +679,6 @@ function SettingsPane({
     );
   }
   const piezo = kind === "PIEZO";
-  const set = <K extends keyof VibOpts>(k: K, v: VibOpts[K]) => setOpts({ ...opts, [k]: v });
-  const rawUnits = piezo
-    ? [
-        ["자동 (g/mg/µg)", "자동 가속도 (g/mg/µg)"],
-        ["Count", "ADC (Count)"],
-        ["mV", "전압 (mV)"],
-        ["g", "가속도 (g)"],
-        ["mg", "가속도 (mg)"],
-        ["µg", "가속도 (µg)"],
-      ]
-    : [
-        ["자동 (g/mg/µg)", "자동 가속도 (g/mg/µg)"],
-        ["Count", "ADC (Count)"],
-        ["g", "가속도 (g)"],
-        ["mg", "가속도 (mg)"],
-        ["µg", "가속도 (µg)"],
-      ];
-  const fftUnits = piezo
-    ? [
-        ["자동 (g RMS)", "자동 가속도 (g RMS)"],
-        ["Count Peak", "ADC (Count Peak)"],
-        ["mV Peak", "전압 (mV Peak)"],
-        ["g Peak", "가속도 (g Peak)"],
-        ["g RMS", "가속도 (g RMS)"],
-        ["mm/s RMS", "속도 (mm/s RMS)"],
-      ]
-    : [
-        ["자동 (g RMS)", "자동 가속도 (g RMS)"],
-        ["Count Peak", "ADC (Count Peak)"],
-        ["g Peak", "가속도 (g Peak)"],
-        ["g RMS", "가속도 (g RMS)"],
-        ["mm/s RMS", "속도 (mm/s RMS)"],
-      ];
-  const windows = defaults?.options.windows || ["Blackman", "Hann", "Hamming", "Rectangular"];
-  const corrections = defaults?.options.windowCorrections || ["보정 없음", "진폭 보정", "에너지 보정"];
-  const segments = defaults?.options.psdSegments || ["전체", "8192", "4096", "2048", "1024", "512", "256", "128"];
-
-  const filterRow = (label: string, key: "hpf" | "lpf" | "notch") => (
-    <div className="filter-row">
-      <b>{label}</b>
-      <label className="check">
-        <input type="checkbox" checked={opts[key].raw} onChange={(e) => set(key, { ...opts[key], raw: e.target.checked })} />
-        <span>RAW</span>
-      </label>
-      <label className="check">
-        <input type="checkbox" checked={opts[key].fft} onChange={(e) => set(key, { ...opts[key], fft: e.target.checked })} />
-        <span>FFT</span>
-      </label>
-      <input className="w-num" value={opts[key].freq} inputMode="decimal" onChange={(e) => set(key, { ...opts[key], freq: e.target.value })} />
-      <small>Hz</small>
-    </div>
-  );
-
   return (
     <div className="drawer-page">
       <div className="row center" style={{ justifyContent: "space-between" }}>
@@ -727,152 +687,44 @@ function SettingsPane({
           기본값
         </button>
       </div>
-      <p className="hint">값을 바꾸면 지금 패킷을 바로 다시 계산합니다(저장하지 않음).</p>
-
-      {!piezo && (
-        <fieldset>
-          <legend>표시</legend>
-          <div className="checks">
-            {(["X", "Y", "Z", "gN", "SRSS"] as const).map((a) => (
-              <label key={a} className="check">
-                <input type="checkbox" checked={opts.axes[a]} onChange={(e) => set("axes", { ...opts.axes, [a]: e.target.checked })} />
-                <span>{a}</span>
+      <p className="hint">값을 바꾸면 지금 패킷을 바로 다시 계산합니다(저장 버튼을 누르기 전에는 저장하지 않음).</p>
+      <VibSettingsFields
+        kind={piezo ? "PIEZO" : "ADXL"}
+        opts={opts}
+        setOpts={setOpts}
+        defaults={defaults}
+        windowFactor={windowFactor}
+        showAvg
+        showRotation
+        busy={busy}
+        psdExtra={
+          <button type="button" className="ghost small" disabled={!canHistory || busy} onClick={onHistory}>
+            {piezo ? "PIEZO 속도 RMS 시간 이력" : "X/Y/Z 속도 RMS 시간 이력"}
+          </button>
+        }
+        limitTool={
+          isAdmin ? (
+            <div className="pair">
+              <label className="field">
+                <span>장치 SRSS 한계 (mm/s RMS)</span>
+                <input value={limitText} inputMode="decimal" onChange={(e) => setLimitText(e.target.value)} />
               </label>
-            ))}
-          </div>
-        </fieldset>
-      )}
-
-      <fieldset>
-        <legend>단위</legend>
-        <label className="field">
-          <span>RAW 단위</span>
-          <select value={opts.raw_unit} onChange={(e) => set("raw_unit", e.target.value)}>
-            {rawUnits.map(([v, t]) => (
-              <option key={v} value={v}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
-          <span>FFT 단위</span>
-          <select value={opts.fft_unit} onChange={(e) => set("fft_unit", e.target.value)}>
-            {fftUnits.map(([v, t]) => (
-              <option key={v} value={v}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </label>
-        {piezo && (
-          <div className="pair three">
-            <label className="field">
-              <span>Vmax (V)</span>
-              <input value={opts.vmax} onChange={(e) => set("vmax", e.target.value)} />
-            </label>
-            <label className="field">
-              <span>Amax</span>
-              <input value={opts.amax} onChange={(e) => set("amax", e.target.value)} />
-            </label>
-            <label className="field">
-              <span>감도 mV/g</span>
-              <input value={opts.sensitivity} onChange={(e) => set("sensitivity", e.target.value)} />
-            </label>
-          </div>
-        )}
-      </fieldset>
-
-      <fieldset>
-        <legend>FFT 창</legend>
-        <div className="pair">
-          <label className="field">
-            <span>Window</span>
-            <select value={opts.window} onChange={(e) => set("window", e.target.value)}>
-              {windows.map((w) => (
-                <option key={w}>{w}</option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>Window N</span>
-            <select value={opts.window_n} onChange={(e) => set("window_n", e.target.value)}>
-              {["전체", "1024", "2048", "4096", "8192"].map((n) => (
-                <option key={n}>{n}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <div className="pair">
-          <label className="field">
-            <span>Window 보정</span>
-            <select value={opts.window_correction} onChange={(e) => set("window_correction", e.target.value)}>
-              {corrections.map((w) => (
-                <option key={w}>{w}</option>
-              ))}
-            </select>
-          </label>
-          {!piezo && (
-            <label className="field">
-              <span>Kaiser β</span>
-              <input value={opts.beta} disabled={opts.window !== "Kaiser"} onChange={(e) => set("beta", e.target.value)} />
-            </label>
-          )}
-        </div>
-      </fieldset>
-
-      <fieldset>
-        <legend>필터</legend>
-        {filterRow("HPF", "hpf")}
-        {filterRow("LPF", "lpf")}
-        {filterRow("Notch", "notch")}
-      </fieldset>
-
-      <fieldset>
-        <legend>FFT 표시 · PSD</legend>
-        <div className="checks">
-          <label className="check">
-            <input type="checkbox" checked={opts.logX} onChange={(e) => set("logX", e.target.checked)} />
-            <span>FFT X 로그</span>
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={opts.logY} onChange={(e) => set("logY", e.target.checked)} />
-            <span>FFT Y 로그</span>
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={opts.psd} onChange={(e) => set("psd", e.target.checked)} />
-            <span>PSD (Welch)</span>
-          </label>
-        </div>
-        <div className="pair">
-          <label className="field">
-            <span>PSD 구간 N</span>
-            <select value={opts.psdSegment} disabled={!opts.psd} onChange={(e) => set("psdSegment", e.target.value)}>
-              {segments.map((s) => (
-                <option key={s}>{s}</option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>Overlap (%)</span>
-            <select value={opts.psdOverlap} disabled={!opts.psd} onChange={(e) => set("psdOverlap", e.target.value)}>
-              {["0", "25", "50", "75"].map((s) => (
-                <option key={s}>{s}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <label className="field">
-          <span>PSD 평균 목표 구간</span>
-          <input value={opts.psdTarget} disabled={!opts.psd} inputMode="numeric" onChange={(e) => set("psdTarget", e.target.value)} />
-        </label>
-        <p className="field-note">켜면 FFT 그래프 자리에 PSD 밀도(단위²/Hz)를 그립니다. 예: N=8192, 구간=512, Overlap=50% → 31구간 중 목표 30구간 사용.</p>
-      </fieldset>
+              <button type="button" className="ghost small self-end" disabled={busy} onClick={onApplyLimit}>
+                한계값 적용
+              </button>
+            </div>
+          ) : undefined
+        }
+        onSaveLsb={isAdmin ? () => onSaveMems("lsb") : undefined}
+        onSaveCorrection={isAdmin ? () => onSaveMems("corr") : undefined}
+        onFactoryCorrection={onFactory}
+      />
     </div>
   );
 }
 
 // ---------------------------------------------------------------- 서랍: 목록
+/** 서랍 '목록' 탭 본문: 조회된 세트/패킷 목록을 표시하고, 초음파인 경우 다중 체크박스 기반 겹쳐 그리기를 지원한다. */
 function ListPane({
   kind,
   items,
@@ -947,5 +799,214 @@ function ListPane({
         </table>
       </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- 속도 RMS 시간 이력 (partials/psd-history.html · velocity-history.js)
+const AXIS_LIMIT_KEY = "velocity-axis-limits";
+const HISTORY_COLORS = { X: "#1f77b4", Y: "#2ca02c", Z: "#d62728", SRSS: "#9467bd", limit: "#b45309", PIEZO: "#1f77b4" };
+const AXIS_LIMIT_COLORS: Record<string, string> = { X: "#5a98c4", Y: "#5eb56a", Z: "#e77a7a" };
+type AxisLimits = Record<"X" | "Y" | "Z", { value: string; show: boolean }>;
+
+function loadAxisLimits(): AxisLimits {
+  const base: AxisLimits = { X: { value: "", show: false }, Y: { value: "", show: false }, Z: { value: "", show: false } };
+  try {
+    const saved = JSON.parse(localStorage.getItem(AXIS_LIMIT_KEY) || "{}") as Partial<AxisLimits>;
+    (["X", "Y", "Z"] as const).forEach((a) => {
+      if (saved[a]) base[a] = { value: String(saved[a]?.value ?? ""), show: !!saved[a]?.show };
+    });
+  } catch {
+    /* 기억 못 하면 기본 */
+  }
+  return base;
+}
+
+/**
+ * 다중 세트/패킷의 속도 RMS(mm/s) 시간 이력을 계산·시각화하고 CSV·JSON ZIP으로 내보내는 모달.
+ * 행 클릭 시 메인 분석 화면을 해당 패킷/세트로 즉시 이동시킨다.
+ */
+function HistoryModal({
+  kind,
+  items,
+  index,
+  options,
+  onClose,
+  onGo,
+}: {
+  kind: "PIEZO" | "ADXL";
+  items: Item[];
+  index: number;
+  options: Record<string, unknown>;
+  onClose: () => void;
+  onGo: (i: number) => void;
+}) {
+  const piezo = kind === "PIEZO";
+  const unit = piezo ? "패킷" : "세트";
+  const [start, setStart] = useState(String(index + 1));
+  const [count, setCount] = useState("");
+  const [data, setData] = useState<{ res: VelocityHistory; from: number } | null>(null);
+  const [limits, setLimits] = useState<AxisLimits>(loadAxisLimits);
+  const { busy, run } = useAction();
+  const toast = useToast();
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AXIS_LIMIT_KEY, JSON.stringify(limits));
+    } catch {
+      /* 화면 전용 */
+    }
+  }, [limits]);
+
+  const range = () => {
+    const from = Math.max(1, Math.min(items.length, Math.floor(Number(start) || 1)));
+    const want = count.trim() ? Math.max(1, Math.floor(Number(count) || 1)) : items.length - from + 1;
+    const n = Math.min(want, MAX_GROUPS, items.length - from + 1);
+    return { from, groups: items.slice(from - 1, from - 1 + n).map((it) => it.ids) };
+  };
+
+  const calc = () =>
+    run(async () => {
+      const { from, groups } = range();
+      const res = await api.post<VelocityHistory>("/api/analysis/vibration/history", { groups, options });
+      setData({ res, from });
+    });
+
+  const exportZip = () =>
+    run(async () => {
+      const { groups } = range();
+      const res = await api.post<ExportResult>("/api/analysis/vibration/export", { groups, options });
+      downloadBase64(res.filename, res.contentBase64);
+      toast.ok(`${res.good}/${res.requested}${unit} 분석 데이터를 저장했습니다(${(res.size / 1024).toFixed(0)} KB).`);
+    });
+
+  useEffect(() => {
+    void calc();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const rows = data?.res.rows || [];
+  const series: SeriesSpec[] = [];
+  if (rows.length) {
+    const pts = (key: "x" | "y" | "z" | "srss" | "vrms") => rows.map((r) => ({ x: r.t, y: Number(r[key] ?? NaN) }));
+    if (piezo) series.push({ label: "PIEZO vRMS", points: pts("vrms"), color: HISTORY_COLORS.PIEZO, point: 2 });
+    else {
+      series.push({ label: "X", points: pts("x"), color: HISTORY_COLORS.X, point: 2 });
+      series.push({ label: "Y", points: pts("y"), color: HISTORY_COLORS.Y, point: 2 });
+      series.push({ label: "Z", points: pts("z"), color: HISTORY_COLORS.Z, point: 2 });
+      series.push({ label: "SRSS", points: pts("srss"), color: HISTORY_COLORS.SRSS, point: 2, width: 2 });
+      const first = rows[0].t;
+      const last = rows[rows.length - 1].t;
+      if (data?.res.limit != null) {
+        series.push({ label: `SRSS 한계 ${data.res.limit}`, points: [{ x: first, y: data.res.limit }, { x: last, y: data.res.limit }], color: HISTORY_COLORS.limit, dashed: true, width: 2 });
+      }
+      (["X", "Y", "Z"] as const).forEach((a) => {
+        const v = Number(limits[a].value);
+        if (limits[a].show && v > 0) series.push({ label: `${a} 허용치 ${v}`, points: [{ x: first, y: v }, { x: last, y: v }], color: AXIS_LIMIT_COLORS[a], dashed: true });
+      });
+    }
+  }
+  const fmt = (v?: number) => (v == null || !Number.isFinite(v) ? "-" : v.toFixed(4));
+
+  return (
+    <Modal title={piezo ? "PIEZO 속도 RMS 시간 이력 (수신 시각)" : "ADXL X/Y/Z 속도 RMS 시간 이력 (수신 시각)"} onClose={onClose} wide>
+      <div className="history-bar">
+        <label className="inline">
+          시작 {unit}
+          <input className="w-num" value={start} inputMode="numeric" onChange={(e) => setStart(e.target.value)} />
+        </label>
+        <label className="inline">
+          {unit} 수
+          <input className="w-num" value={count} placeholder="끝까지" inputMode="numeric" onChange={(e) => setCount(e.target.value)} />
+        </label>
+        <button type="button" disabled={busy} onClick={() => void calc()}>
+          다시 계산
+        </button>
+        <button type="button" className="ghost" disabled={busy} onClick={() => void exportZip()} title="같은 범위·설정으로 계산해 CSV 4개 + 설정 JSON을 ZIP으로 저장">
+          분석 데이터 저장 (CSV·ZIP)
+        </button>
+        <span className="muted small">
+          목록 1번이 최신 · 최대 {MAX_GROUPS}
+          {unit}
+          {data ? ` · ${rows.length}/${data.res.count}${unit} 계산 · 구간 N=${data.res.settings.segment}, Overlap ${data.res.settings.overlap}%, 목표 ${data.res.settings.target}구간` : ""}
+        </span>
+      </div>
+      {!piezo && (
+        <fieldset className="history-axis-limits">
+          <legend>축별 허용치 (mm/s RMS) · 체크한 것만 그래프에 표시 · 장치 SRSS 한계와 별개(화면 전용)</legend>
+          {(["X", "Y", "Z"] as const).map((a) => (
+            <span key={a} className="row center" style={{ gap: 4 }}>
+              <label className="inline">
+                {a}
+                <input className="w-num" value={limits[a].value} inputMode="decimal" onChange={(e) => setLimits({ ...limits, [a]: { ...limits[a], value: e.target.value } })} />
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={limits[a].show} onChange={(e) => setLimits({ ...limits, [a]: { ...limits[a], show: e.target.checked } })} />
+                <span>표시</span>
+              </label>
+            </span>
+          ))}
+        </fieldset>
+      )}
+      <p className="field-note">
+        {unit}마다 PSD를 따로 구해({unit}끼리 평균하지 않음) vRMS = √(Σ Pv×Δf){piezo ? "" : ", SRSS = √(X²+Y²+Z²)"}. PSD 구간 N·Overlap·목표 구간과 창·필터·보정은 서랍 값을 씁니다.
+        표의 줄을 누르면 그 {unit}로 이동합니다.
+      </p>
+      <GraphCard title="속도 RMS (mm/s)" series={series} xLabel="수신 시각" yLabel="mm/s RMS" height={300} timeAxis="hour" empty={busy ? "계산 중…" : "계산 결과가 없습니다."} />
+      <div className="table-wrap" style={{ maxHeight: 260 }}>
+        <table className="data">
+          <thead>
+            <tr>
+              <th className="num">{unit}</th>
+              <th>수신 시각</th>
+              {piezo ? (
+                <th className="num">vRMS (mm/s)</th>
+              ) : (
+                <>
+                  <th className="num">X</th>
+                  <th className="num">Y</th>
+                  <th className="num">Z</th>
+                  <th className="num">SRSS</th>
+                  <th>판정</th>
+                </>
+              )}
+              <th>구간</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const at = (data?.from || 1) - 1 + r.set - 1;
+              return (
+                <tr key={r.set} className={`click${at === index ? " sel" : ""}`} onClick={() => onGo(at)}>
+                  <td className="num">{at + 1}</td>
+                  <td>{fmtTime(r.received_at)}</td>
+                  {piezo ? (
+                    <td className="num">{fmt(r.vrms)}</td>
+                  ) : (
+                    <>
+                      <td className="num">{fmt(r.x)}</td>
+                      <td className="num">{fmt(r.y)}</td>
+                      <td className="num">{fmt(r.z)}</td>
+                      <td className="num">
+                        <b>{fmt(r.srss)}</b>
+                      </td>
+                      <td className={r.over ? "error-text" : "ok-text"}>{r.over ? "초과" : "정상"}</td>
+                    </>
+                  )}
+                  <td className="muted small">{Object.entries(r.segments).map(([a, k]) => `${a} ${k}`).join(" · ")}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {!!data?.res.skipped.length && (
+        <details className="fold">
+          <summary>
+            제외 {unit} {data.res.skipped.length}건
+          </summary>
+          <pre>{data.res.skipped.join("\n")}</pre>
+        </details>
+      )}
+    </Modal>
   );
 }

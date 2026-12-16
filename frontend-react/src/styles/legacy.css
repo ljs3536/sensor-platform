@@ -437,7 +437,9 @@ html[data-theme="dark"] .pill.on { background: #163322; color: #4ade80; border-c
 .underline-tabs button:hover:not(:disabled) { color: var(--text); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .underline-tabs button.active { color: var(--accent); border-bottom-color: var(--accent); background: transparent; }
 .model-two-col { display: grid; grid-template-columns: minmax(430px, 39fr) minmax(0, 61fr); gap: 10px; align-items: start; }
-@media (max-width: 1120px) { .model-two-col { grid-template-columns: 1fr; } }
+.model-two-col.narrow { grid-template-columns: minmax(330px, 26fr) minmax(0, 74fr); }
+@media (max-width: 1120px) { .model-two-col, .model-two-col.narrow { grid-template-columns: 1fr; } }
+.layout-bar { gap: 12px; padding: 2px 2px 0; }
 
 /* ============================================================================
  * 4. 통계 대시보드 (dashboard2.html · dashboard.html)
@@ -632,3 +634,62 @@ input.w-num { width: 70px; }
   .studio.pinned { grid-template-columns: 1fr; }
   .studio.pinned .studio-settings { position: static; max-height: none; }
 }
+
+/* ============================================================================
+ * 7. 분석 결과 · PSD · 시간 이력 · 실시간 그래프 설정 (studio.html formula-fold · psd-history.html)
+ * ============================================================================ */
+.drawer-page .filter-block { display: grid; gap: 4px; padding: 4px 0 6px; border-bottom: 1px dashed var(--card-border); }
+.drawer-page .filter-block:last-child { border-bottom: 0; }
+.drawer-page .filter-block .filter-row { grid-template-columns: 46px auto auto 1fr; }
+input.locked, input[readonly].locked { background: var(--chip); color: var(--muted); }
+.self-end { align-self: end; }
+.window-factor { font-variant-numeric: tabular-nums; }
+.vib-result { display: flex; flex-direction: column; gap: 6px; }
+.psd-result { border: 1px solid var(--card-border); border-radius: 8px; padding: 6px 10px; display: grid; gap: 4px; background: var(--chip); }
+.psd-result.ok { border-color: color-mix(in srgb, #2ca02c 50%, var(--card-border)); }
+.psd-result.over { border-color: color-mix(in srgb, #d62728 60%, var(--card-border)); }
+.psd-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.psd-judge { font-weight: 800; padding: 2px 10px; border-radius: 999px; font-size: 12px; background: var(--card); border: 1px solid var(--card-border); }
+.psd-judge.ok { color: #1a7f37; border-color: #1a7f37; }
+.psd-judge.over { color: #fff; background: #d62728; border-color: #d62728; }
+.psd-warn { margin: 0; font-size: 12px; color: var(--muted); }
+.psd-warn.warn { color: #b45309; font-weight: 650; }
+details.fold { border: 1px solid var(--card-border); border-radius: 8px; padding: 4px 10px; background: var(--card); }
+details.fold summary { cursor: pointer; font-size: 12px; font-weight: 700; color: var(--muted); }
+details.fold pre { margin: 6px 0 4px; white-space: pre-wrap; word-break: break-all; font-size: 12px; line-height: 1.5; max-height: 260px; overflow: auto; }
+.rotation { color: var(--title); }
+.history-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.history-axis-limits { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; border: 1px solid var(--card-border); border-radius: 8px; padding: 4px 10px 6px; margin: 0 0 6px; }
+.history-axis-limits legend { font-size: 12px; font-weight: 700; color: var(--muted); padding: 0 4px; }
+.mon-view { border: 1px solid var(--card-border); border-radius: 8px; background: var(--card); }
+.mon-view > summary { cursor: pointer; padding: 8px 12px; font-weight: 700; }
+.mon-view .drawer-page { padding: 0 12px 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; align-items: start; }
+.mon-view .drawer-page > .row { grid-column: 1 / -1; }
+.collect-badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, #b45309 15%, var(--chip)); color: #b45309; font-size: 11px; font-weight: 700; }
+.json-edit { width: 100%; min-height: 160px; font-family: Consolas, "D2Coding", monospace; font-size: 12px; background: #12202e; color: #d7e4f0; border-radius: 8px; border: 1px solid var(--card-border); padding: 8px; resize: vertical; }
+.json-edit.bad { outline: 2px solid #d62728; }
+
+/* 센서 현황 플로팅 카드: 개별 센서 최근 상태 이력(레거시 card-history) · 빠른 통계 버튼 */
+.site-card .card-history { margin-top: 8px; border-top: 1px dashed var(--site-line); padding-top: 6px; }
+.site-card .card-history summary { cursor: pointer; font-size: 12px; font-weight: 700; color: var(--site-sub); }
+.site-card .card-history ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: 150px; overflow: auto; display: grid; gap: 4px; }
+.site-card .card-history li { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 12px; }
+.card-links .link-btn { padding: 3px 9px; border-radius: 6px; border: 1px solid var(--site-accent); background: transparent; color: var(--site-accent); font-size: 12px; font-weight: 700; box-shadow: none; cursor: pointer; }
+.card-links .link-btn:hover { background: var(--site-plan-bg); }
+
+/* 장치 표 인라인 일괄 편집 · 통계 기준 묶음 */
+table.data input.cell-input { width: 100%; min-width: 110px; padding: 3px 6px; font-size: 13px; }
+table.data tr.row-dirty td { background: color-mix(in srgb, var(--accent, #2f7cf6) 9%, transparent); }
+button.link-like { background: none; border: 0; padding: 0; box-shadow: none; color: var(--accent, #2f7cf6); font: inherit; cursor: pointer; text-decoration: underline; }
+fieldset.profile-group { border: 1px solid var(--card-border); border-radius: 8px; padding: 6px 10px 10px; margin: 10px 0 0; }
+fieldset.profile-group legend { font-size: 12px; font-weight: 700; color: var(--muted); padding: 0 4px; }
+.note.warn { border-color: #e0a800; }
+
+/* 모델 학습 경과 진행 막대 */
+.train-progress { display: inline-flex; align-items: center; gap: 8px; min-width: 220px; }
+.train-bar { position: relative; flex: 1; min-width: 120px; height: 8px; border-radius: 4px; background: var(--card-border); overflow: hidden; }
+.train-bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent, #2f7cf6); border-radius: 4px; transition: width 0.8s linear; }
+.train-bar i.indeterminate { width: 30%; animation: train-slide 1.4s ease-in-out infinite; }
+@keyframes train-slide { from { left: -30%; } to { left: 100%; } }
+/* 빠른 진동 통계 팝업은 플로팅 센서 카드(z 70) 위에 */
+.site-stat-layer { position: relative; z-index: 90; }

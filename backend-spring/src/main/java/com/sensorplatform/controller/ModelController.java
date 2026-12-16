@@ -71,6 +71,9 @@ public class ModelController {
     }
 
     // ---------------- 상태 · 전역 자동 추론 ----------------
+    /**
+     * AI 추론/학습 서버 상태({@code /health/ready}), 전역 자동 추론 스위치, 기본 모델, 진행 중 학습 작업 현황을 조회한다.
+     */
     @GetMapping("/status")
     public Map<String, Object> status() {
         Map<String, Object> ready = internal.probeReady(true, Duration.ofSeconds(4));
@@ -105,6 +108,7 @@ public class ModelController {
         return out;
     }
 
+    /** 전역 초음파 자동 AI 추론 활성화 여부({@code app_setting.auto_infer})를 변경한다(ADMIN 전용). */
     @PutMapping("/auto-infer")
     public Map<String, Object> setAutoInfer(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -119,6 +123,11 @@ public class ModelController {
     }
 
     // ---------------- 초음파 패킷 목록 · 단건 ----------------
+    /**
+     * 학습·수동 추론 대상 초음파 패킷 목록을 조건 필터(기간·분석 여부·이상 여부·점수 범위·학습셋)로 조회한다.
+     * <p>
+     * {@code ids != 0}이면 페이지네이션 대신 일괄 선택용 {@code [id, receivedAt]} 목록(최대 5,000건)을 반환한다.
+     */
     @GetMapping("/packets")
     public Map<String, Object> listPackets(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -132,9 +141,16 @@ public class ModelController {
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(defaultValue = "0") long manualModel,
+            @RequestParam(defaultValue = "0") long trainOf,
             @RequestParam(defaultValue = "0") int ids) {
         String norm = Values.requireMac(mac);
         access.requireMacAccess(user, norm);
+        // trainOf: 그 모델 학습에 쓰인 패킷만(레거시 train_of · model-goto). 모델 접근 권한도 확인한다.
+        Long trainFilter = null;
+        if (trainOf > 0) {
+            models.requireModel(user, trainOf);
+            trainFilter = trainOf;
+        }
 
         String s = Values.dateParam(start, false, "start");
         String e = Values.dateParam(end, true, "end");
@@ -144,11 +160,11 @@ public class ModelController {
         Double smin = Values.optDouble(scoreMin, "scoreMin");
         Double smax = Values.optDouble(scoreMax, "scoreMax");
 
-        long totalVal = modelMapper.countUltraPackets(norm, s, e, analyzedFlag, anomalyFlag, smin, smax);
+        long totalVal = modelMapper.countUltraPackets(norm, s, e, analyzedFlag, anomalyFlag, smin, smax, trainFilter);
         if (ids != 0) {
             List<List<Object>> idRows = new ArrayList<>();
             for (Map<String, Object> r : modelMapper.selectUltraPacketIds(
-                    norm, s, e, analyzedFlag, anomalyFlag, smin, smax, IDS_LIMIT)) {
+                    norm, s, e, analyzedFlag, anomalyFlag, smin, smax, trainFilter, IDS_LIMIT)) {
                 idRows.add(List.of(
                     ((Number) r.get("id")).longValue(),
                     Values.fmt(Values.toLdt(r.get("receivedAt")))
@@ -161,7 +177,7 @@ public class ModelController {
         long pages = Math.max(1, (totalVal + safeSize - 1) / safeSize);
         long safePage = Math.max(1, Math.min(page, pages));
         List<Map<String, Object>> rows = modelMapper.selectUltraPackets(
-            norm, s, e, analyzedFlag, anomalyFlag, smin, smax, manualModel, safeSize, (safePage - 1) * safeSize);
+            norm, s, e, analyzedFlag, anomalyFlag, smin, smax, trainFilter, manualModel, safeSize, (safePage - 1) * safeSize);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("total", totalVal);
@@ -172,6 +188,7 @@ public class ModelController {
         return out;
     }
 
+    /** 단일 초음파 패킷의 스펙트럼/dB 분석 결과(Compute-AI 위임)와 모델별 추론 이력을 함께 조회한다. */
     @GetMapping("/packets/{packetId}")
     public Map<String, Object> packetDetail(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -192,6 +209,7 @@ public class ModelController {
     }
 
     // ---------------- 모델 목록 · 상세 ----------------
+    /** 사용자 권한 스코프 내 진단모델 목록을 조회한다({@code mac} 지정 시 해당 장치 활성 모델 표시 포함). */
     @GetMapping
     public Map<String, Object> listModels(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -219,6 +237,7 @@ public class ModelController {
         return out;
     }
 
+    /** 단일 진단모델의 상세 정보(정상 점수 분포·학습 패킷 수·적용 장치 목록·추론 통계)를 조회한다. */
     @GetMapping("/{id}")
     public Map<String, Object> modelDetail(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -233,6 +252,7 @@ public class ModelController {
         return m;
     }
 
+    /** 특정 진단모델 학습에 투입된 초음파 패킷 목록을 조회한다. */
     @GetMapping("/{id}/packets")
     public Map<String, Object> modelPackets(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -242,6 +262,11 @@ public class ModelController {
     }
 
     // ---------------- 학습 ----------------
+    /**
+     * 선택된 초음파 패킷(5~500건, 단일 MAC)으로 새 CNN 진단모델 비동기 학습을 시작한다(운영자 이상).
+     * <p>
+     * 패킷 존재·초음파 종류·MAC 권한·하이퍼파라미터 범위를 검증한 뒤 {@link ModelService#startTraining}으로 직렬화 시작한다.
+     */
     @PostMapping("/train")
     public ResponseEntity<Map<String, Object>> train(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -284,6 +309,7 @@ public class ModelController {
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(res);
     }
 
+    /** 특정 모델의 학습 진행 상태·소요 시간·Compute-AI 실행 여부를 폴링 조회한다(운영자 이상). */
     @GetMapping("/train/{id}")
     public Map<String, Object> trainStatus(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -306,6 +332,7 @@ public class ModelController {
         return out;
     }
 
+    /** 진행 중인({@code training}) 진단모델 학습을 취소하고 감사 로그를 남긴다(운영자 이상). */
     @PostMapping("/train/{id}/cancel")
     public Map<String, Object> cancelTrain(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -322,6 +349,7 @@ public class ModelController {
     }
 
     // ---------------- 이름 · 임계치 · 삭제 ----------------
+    /** 사용자 학습 모델의 이름을 변경한다(기본 모델 불가, 운영자 이상). */
     @PatchMapping("/{id}/name")
     public Map<String, Object> rename(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -338,6 +366,7 @@ public class ModelController {
         return Map.of("ok", true, "id", id, "name", name);
     }
 
+    /** 진단모델의 이상 판정 임계값({@code threshold})을 조정한다(기본 모델은 ADMIN 전용, 학습 중 불가). */
     @PatchMapping("/{id}/threshold")
     public Map<String, Object> threshold(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -361,6 +390,7 @@ public class ModelController {
         return Map.of("ok", true, "id", id, "threshold", th);
     }
 
+    /** 학습 중이 아닌 사용자 정의 진단모델을 DB와 Compute-AI 파일에서 삭제한다(운영자 이상). */
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -379,6 +409,7 @@ public class ModelController {
     }
 
     // ---------------- 수동 추론 · 이력 ----------------
+    /** 지정된 {@code ready} 모델로 단일 초음파 패킷을 Compute-AI에 수동 추론 요청한다(운영자 이상). */
     @PostMapping("/infer")
     public Map<String, Object> infer(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -398,6 +429,7 @@ public class ModelController {
         return internal.callCompute(HttpMethod.POST, "/internal/ai/infer", reqBody, Duration.ofSeconds(60));
     }
 
+    /** 자동/수동 추론 이력({@code ai_infer})을 모델·MAC·소스·기간·이상 여부 필터로 페이징 조회한다. */
     @GetMapping("/history")
     public Map<String, Object> history(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -475,6 +507,7 @@ public class ModelController {
         return Map.of("ok", true, "deleted", deleted);
     }
 
+    /** 감사 로그의 {@code target_mac} 기록용: 공용 모델({@code *})은 빈 문자열로 정규화한다. */
     private static String macOf(Map<String, Object> m) {
         String mac = String.valueOf(m.get("mac"));
         return "*".equals(mac) ? "" : mac;

@@ -1,10 +1,15 @@
 /**
- * 통합 통계 (기존 web_db dashboard2.html + web_ultrasonic dashboard.html 이식).
- * - 진동 SRSS: 구간 KPI · MEMS/PIEZO 세로 막대 순위(양호·주의 상한 점선, 위험 기준 선) ·
- *   센서 카드마다 속도 RMS·RMS·PEAK 미니 그래프 · 센서 통계 창(지표·기간·시간별/일별, 요약 카드, 추이, 표)
- * - 초음파 dB·ΔdB: KPI · 지표별 세로 막대 · 센서 카드(최근 1시간·기간 피크·바닥, 대역 상자,
- *   피크·바닥 / ΔdB 미니 그래프) · 상세 창(피크·바닥 / ΔdB / 피크 주파수 / 대역, 기준 다시 잡기, 표)
- * 화면은 계산하지 않고 /api/stats/* 집계값만 그린다.
+ * 통합 통계 대시보드 페이지 (`/stats`, 기존 web_db `dashboard2.html` + web_ultrasonic `dashboard.html` 이식).
+ * - 담당 기능:
+ *   1) 권한 기반 탭(`stats.vibration`, `stats.ultrasonic`) 전환, 조회 기간(`24h`/`7d`/`30d`/`all`) 선택, 관리자 전체 재집계 트리거 및 폴링
+ *   2) 진동 SRSS 탭(`VibrationStats`): ISO 20816-3 구간 KPI, MEMS/PIEZO 세로 막대 순위(`RankPanel`),
+ *      센서별 스파크라인 카드(`VibCard`), 센서 상세 추이·표 모달(`VibDetail`, `SitePage` 빠른 통계에서도 재사용)
+ *   3) 초음파 dB·ΔdB 탭(`UltrasonicStats`): 5개 KPI, 지표별 비교 막대(`UltraBars`),
+ *      센서별 피크/바닥·ΔdB 미니 차트 카드(`UltraCard`), 상세 4뷰 모달(`UltraDetail`), 기준 기간 관리 모달(`BaselineModal`)
+ * - 주요 연동 API: `GET /api/stats/status`, `POST /api/stats/rebuild`, `GET /api/stats/vibration`,
+ *   `GET /api/stats/ultrasonic`, `GET/PUT /api/stats/ultrasonic/baseline`.
+ * - 주요 하위 컴포넌트: `VibrationStats`, `RankPanel`, `VibCard`, `VibDetail`, `UltrasonicStats`,
+ *   `UltraBars`, `UltraCard`, `UltraDetail`, `BaselineModal`, `GraphCard`, `MiniChart`.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -30,6 +35,10 @@ const PERIODS: { id: Period; label: string }[] = [
 ];
 const PERIOD_TEXT: Record<Period, string> = { "24h": "24시간", "7d": "7일", "30d": "30일", all: "전체" };
 
+/**
+ * 진동·초음파 통합 통계 최상위 페이지 컴포넌트.
+ * URL 쿼리(`?tab=&period=&mac=`)로 탭·기간·상세 모달 대상을 동기화하며, 재집계 진행 중에는 3초 간격으로 상태를 폴링한다.
+ */
 export default function StatsPage() {
   const [params, setParams] = useSearchParams();
   const { isAdmin, hasPage } = useAuth();
@@ -133,6 +142,7 @@ function spanLine(xs: number[], y: number, bucket: Bucket) {
   ];
 }
 
+/** 세그먼트 버튼 그룹 공용 UI 조각(기간 · 버킷 · 지표 전환용). */
 function Seg<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
   return (
     <div className="segmented">
@@ -165,6 +175,7 @@ function useCardFocus() {
 type ZoneKey = "good" | "caution" | "warn" | "alarm" | "none";
 type VibMetric = "vel" | "rms" | "peak";
 
+/** 진동 속도 RMS(`v`)를 센서의 ISO 평가 구간(`good`, `caution`, `limit`)과 비교해 등급 키와 한글 라벨을 반환한다. */
 function zoneOf(v: number | null | undefined, z: VibZones): { key: ZoneKey; label: string } {
   if (v === null || v === undefined || !Number.isFinite(v)) return { key: "none", label: "통계 없음" };
   if (v < z.good) return { key: "good", label: "양호" };
@@ -192,6 +203,7 @@ function vibValue(i: VibStatsItem): number | null {
   return (i.set_count ?? 0) > 0 && i.srss_mms != null && Number.isFinite(i.srss_mms) ? i.srss_mms : null;
 }
 
+/** 시계열 버킷별 세트 수(`set_count`)를 가중치로 적용해 기간 전체 가중 평균을 계산한다. */
 function weightedMean(series: VibStatsItem["series"], key: "x_mms" | "y_mms" | "z_mms" | "rms" | "srss_mms") {
   let sum = 0;
   let weight = 0;
@@ -208,6 +220,7 @@ function weightedMean(series: VibStatsItem["series"], key: "x_mms" | "y_mms" | "
 
 const vibKey = (i: VibStatsItem) => `${i.mac}-${i.sensor_type}`;
 
+/** 진동 SRSS 통계 탭 메인 컴포넌트(구간 KPI · MEMS/PIEZO 순위 막대 · 센서별 카드 그리드 · 상세 모달). */
 function VibrationStats({ period, focus, onFocus }: { period: Period; focus: string; onFocus: (mac: string) => void }) {
   const data = useLoad((signal) => api.get<VibStats>(`/api/stats/vibration${qs({ period })}`, { signal }), [period]);
   const items = useMemo(() => data.data?.items || [], [data.data]);
@@ -289,6 +302,7 @@ function VibrationStats({ period, focus, onFocus }: { period: Period; focus: str
   );
 }
 
+/** MEMS 또는 PIEZO 센서들의 기간 평균 속도 RMS를 높은 순 세로 막대와 평가 구간 기준선으로 비교하는 패널. */
 function RankPanel({ title, note, items, onPick }: { title: string; note: string; items: VibStatsItem[]; onPick: (i: VibStatsItem) => void }) {
   const sorted = [...items].sort((a, b) => (vibValue(b) ?? -1) - (vibValue(a) ?? -1));
   // 눈금 끝: 이 묶음의 값·위험 기준 중 가장 큰 값의 1.1배(묶음 안에서 같은 눈금).
@@ -366,6 +380,7 @@ function RankPanel({ title, note, items, onPick }: { title: string; note: string
   );
 }
 
+/** 단일 진동 센서의 구간 배지·요약 메타와 3종 스파크라인(속도 RMS·RMS·PEAK)을 렌더링하는 카드. */
 function VibCard({ item, period, bucket, flash, onOpen }: { item: VibStatsItem; period: Period; bucket: Bucket; flash: boolean; onOpen: () => void }) {
   const piezo = item.sensor_type === "PIEZO";
   const v = vibValue(item);
@@ -444,8 +459,9 @@ function VibCard({ item, period, bucket, flash, onOpen }: { item: VibStatsItem; 
   );
 }
 
-/** 센서 통계 창: 그 센서만 다시 읽는다(?mac=&bucket=). 지표·기간·묶음은 이 창에만 적용. */
-function VibDetail({ item: base, initialPeriod, onClose }: { item: VibStatsItem; initialPeriod: Period; onClose: () => void }) {
+/** 센서 통계 창: 그 센서만 다시 읽는다(?mac=&bucket=). 지표·기간·묶음은 이 창에만 적용.
+ *  센서 현황의 빠른 진동 통계 팝업(레거시 site-stat.js)도 이 창을 쓴다. */
+export function VibDetail({ item: base, initialPeriod, onClose }: { item: VibStatsItem; initialPeriod: Period; onClose: () => void }) {
   const [metric, setMetric] = useState<VibMetric>("vel");
   const [period, setPeriod] = useState<Period>(initialPeriod);
   const [bucket, setBucket] = useState<Bucket>(initialPeriod === "24h" ? "hour" : "day");
@@ -453,8 +469,8 @@ function VibDetail({ item: base, initialPeriod, onClose }: { item: VibStatsItem;
     (signal) => api.get<VibStats>(`/api/stats/vibration${qs({ period, mac: base.mac, bucket })}`, { signal }),
     [base.mac, period, bucket],
   );
-  const item = data.data?.items.find((i) => i.sensor_type === base.sensor_type) || null;
-  const piezo = base.sensor_type === "PIEZO";
+  const item = data.data?.items.find((i) => i.sensor_type === base.sensor_type) || data.data?.items[0] || null;
+  const piezo = (item?.sensor_type || base.sensor_type) === "PIEZO";
   const series = useMemo(() => item?.series || [], [item]);
   const zones = item?.zones || base.zones;
   const meta = VIB_METRIC[metric];
@@ -612,6 +628,7 @@ const uNum = (p: Record<string, unknown> | null | undefined, key: string): numbe
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 };
 
+/** ΔdB 변화량 크기(+6 이상 위험 강조, +3 이상 주의, -3 이하 감소)에 따른 CSS 강조 클래스를 반환한다. */
 function deltaClass(v: number | null | undefined) {
   if (v === null || v === undefined) return "";
   if (v >= 6) return "delta-hi";
@@ -620,6 +637,7 @@ function deltaClass(v: number | null | undefined) {
   return "";
 }
 
+/** 초음파 센서의 기준 기간(baseline) 수집 상태와 기준 피크·바닥 dB 안내 한 줄 문자열을 생성한다. */
 function baselineText(s: UltraSensorStats): string {
   const b = s.baseline;
   if (!b || !b.start) return "기준: 아직 집계 없음";
@@ -629,6 +647,7 @@ function baselineText(s: UltraSensorStats): string {
   return `기준: ${range}${tail} · 피크 ${num(b.peak_db, 1)} dB · 바닥 ${num(b.floor_db, 1)} dB`;
 }
 
+/** 초음파 카드의 '피크(Leq/L10/L90) · 바닥 잡음' 미니 차트 시리즈 배열을 생성한다. */
 function levelSeries(series: UltraPoint[], big = false): MiniSeries[] {
   const r = big ? 3 : 1.5;
   return [
@@ -639,6 +658,7 @@ function levelSeries(series: UltraPoint[], big = false): MiniSeries[] {
   ];
 }
 
+/** 초음파 카드의 '기준 대비 Δ피크 · Δ바닥' 미니 차트 시리즈 배열을 생성한다. */
 function deltaSeries(series: UltraPoint[], big = false): MiniSeries[] {
   const r = big ? 3 : 1.5;
   return [
@@ -647,6 +667,7 @@ function deltaSeries(series: UltraPoint[], big = false): MiniSeries[] {
   ];
 }
 
+/** 초음파 dB·ΔdB 통계 탭 메인 컴포넌트(KPI · 지표별 막대 비교 · 센서 카드 목록 · 상세/기준 기간 모달). */
 function UltrasonicStats({ period, focus, onFocus }: { period: Period; focus: string; onFocus: (mac: string) => void }) {
   const data = useLoad((signal) => api.get<UltraStats>(`/api/stats/ultrasonic${qs({ period })}`, { signal }), [period]);
   const [barMetric, setBarMetric] = useState<UltraBarMetric>("delta_peak_db");
@@ -751,6 +772,7 @@ function UltrasonicStats({ period, focus, onFocus }: { period: Period; focus: st
   );
 }
 
+/** 선택한 지표(`delta_peak_db`/`peak_db`/`floor_db`/`band_mid_db`) 기준으로 초음파 센서들을 내림차순 막대 그래프로 비교한다. */
 function UltraBars({ sensors, metric, loading, onPick }: { sensors: UltraSensorStats[]; metric: UltraBarMetric; loading: boolean; onPick: (s: UltraSensorStats) => void }) {
   const meta = ULTRA_BAR[metric];
   const rows = sensors
@@ -790,6 +812,7 @@ function UltraBars({ sensors, metric, loading, onPick }: { sensors: UltraSensorS
   );
 }
 
+/** 단일 초음파 센서의 최근 1시간·기간 요약 칩, 대역 참고 상자, 피크/바닥 및 ΔdB 미니 차트를 표시하는 카드. */
 function UltraCard({ sensor: s, flash, onOpen }: { sensor: UltraSensorStats; flash: boolean; onOpen: () => void }) {
   const navigate = useNavigate();
   const sum = s.summary;
@@ -888,6 +911,10 @@ function UltraCard({ sensor: s, flash, onOpen }: { sensor: UltraSensorStats; fla
 
 type UltraView = "level" | "delta" | "freq" | "bands";
 
+/**
+ * 단일 초음파 센서의 4종 뷰(피크·바닥 dB / 기준 대비 ΔdB / 피크 주파수 / 합산·대역) 인터랙티브 차트,
+ * 기준 기간 재설정(reset/auto), 시간·일별 상세 통계 표를 제공하는 모달.
+ */
 function UltraDetail({ base, initialPeriod, onClose, onChanged }: { base: UltraSensorStats; initialPeriod: Period; onClose: () => void; onChanged: () => void }) {
   const { canOperate } = useAuth();
   const [view, setView] = useState<UltraView>("level");
@@ -1067,6 +1094,7 @@ function UltraDetail({ base, initialPeriod, onClose, onChanged }: { base: UltraS
   );
 }
 
+/** 전체 초음파 센서의 ΔdB 기준 기간 일수(ADMIN) 및 센서별 기준 시점 재시작·자동 복원(OPERATOR+)을 관리하는 모달. */
 function BaselineModal({ sensors, onClose, onSaved }: { sensors: UltraSensorStats[]; onClose: () => void; onSaved: () => void }) {
   const { isAdmin, canOperate } = useAuth();
   const setting = useLoad((signal) => api.get<{ days: number; starts: Record<string, string> }>("/api/stats/ultrasonic/baseline", { signal }), []);

@@ -1,34 +1,57 @@
 /**
- * 센서 수신 모니터 (기존 web_db / web_ultrasonic index.html + monitor.js 이식).
- * - 최상단: 브로커 연결 바(Broker · Port · 구독 Topic · QoS · 연결/연결 해제 + CSV 저장 + CONNECTED/DISCONNECTED 배지)
- * - 중단(2열): 좌 수신 MAC 칩 그리드(체크=명령 대상, 클릭=그래프 대상) / 우 센서 명령(ADXL·PIEZO·초음파, 미리보기·retain 탭)
- * - 하단(2열): 최신 그래프(진동 RAW/FFT + IFFT 검증, 초음파 M/추정 dB SPL) + 축 조절 바
- * - 최하단: 구조화 수신 로그(MAC 필터 · 화면 멈춤 · 비우기)
+ * 실시간 센서 수신 모니터 및 원격 제어 페이지 (`/monitor`, 기존 `index.html` + `monitor.js` 이식).
+ * - 담당 기능:
+ *   1) 브로커 연결 바(ADMIN): MQTT Broker/Port/구독 Topic/QoS/CSV 저장 설정 및 연결·해제, DB·스풀 상태 표시
+ *   2) 수신 MAC 칩 그리드: 1.5초 폴링 기반 수신 건수·시각·retain 수집 대기 상태 표시, 클릭=그래프 대상, 체크=명령 대상
+ *   3) 센서 명령 패널(`CommandPanel`): 초음파·MEMS·PIEZO 프로토콜 명령 생성, JSON 미리보기/직접 수정/전송, 현재 retain 조회
+ *   4) 최신 실시간 그래프(`LatestGraphs`, `VibrationGraphs`, `MonitorViewPanel`): 초음파 M/dB 또는 진동 RAW/FFT/PSD + IFFT 검증
+ *   5) 구조화 수신 로그: MAC 필터, 화면 멈춤(폴링 일시 정지), 로그 비우기(ADMIN)
+ * - 주요 연동 API: `GET /api/monitor/state`, `POST /api/monitor/connect`, `POST /api/monitor/disconnect`,
+ *   `POST /api/monitor/command`, `POST /api/monitor/command/preview`, `GET/POST /api/monitor/view`,
+ *   `POST /api/monitor/fft-check`, `POST /api/monitor/logs/clear`, `PATCH/DELETE /api/devices/{mac}`.
+ * - 주요 하위 컴포넌트: `CommandPanel`, `LatestGraphs`, `VibrationGraphs`, `MonitorViewPanel`, `FftCheck`, `ClearLogsButton`.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorText } from "../api/client";
 import type { CommandResult, MonitorState, UltraView, VibrationResult } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { AxisBar, GraphCard } from "../components/Graph";
-import { ErrorBox, Modal, useAction, usePolling, useToast } from "../components/ui";
+import { ErrorBox, Modal, useAction, useLoad, usePolling, useToast } from "../components/ui";
+import {
+  buildOptions,
+  optsFromSaved,
+  VibResultInfo,
+  VibSettingsFields,
+  vibFftSeries,
+  type AnalysisDefaults,
+  type VibKind,
+  type VibOpts,
+} from "../components/VibOptions";
 import { toPoints, xText, yText, type GraphChart, type SeriesSpec } from "../lib/graph";
 
 type SensorKind = "ADXL" | "PIEZO" | "ULTRASONIC";
 
+/**
+ * 실시간 MQTT 수신 상태와 센서 원격 제어 UI를 통합 제공하는 모니터 페이지 컴포넌트.
+ * 1.5초 주기로 `/api/monitor/state`를 폴링하며, '화면 멈춤' 체크 시 폴링을 일시 중단한다.
+ */
 export default function MonitorPage() {
   const { isAdmin } = useAuth();
+  // 최신 모니터 스냅샷, 오류, 그래프 대상 MAC, 폴링 일시 정지, 명령 대상 체크 Set, 로그 필터, 미수신 MAC 수동 입력
   const [state, setState] = useState<MonitorState | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [device, setDevice] = useState("");
   const [paused, setPaused] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [logMac, setLogMac] = useState("");
+  const [manualMac, setManualMac] = useState("");
 
   // 상단 연결 바 폼(연결 중에는 서버 실제 값으로 동기화·잠금)
   const [conn, setConn] = useState({ host: "mosquitto", port: "1883", topic: "V/#,D/#", qos: "1", csv_enabled: true });
   const [connInit, setConnInit] = useState(false);
   const connAct = useAction();
 
+  // 선택 대상 MAC의 최신 상태·그래프·로그 스냅샷을 서버에서 조회한다.
   const load = async () => {
     try {
       const res = await api.get<MonitorState>(`/api/monitor/state${device ? `?device=${encodeURIComponent(device)}` : ""}`);
@@ -203,6 +226,11 @@ export default function MonitorPage() {
                     <div className="muted" style={{ fontSize: 11 }}>
                       {state?.configs[mac] ? configText(state.configs[mac]) : "설정 미확인"}
                     </div>
+                    {state?.collect_pending?.[mac] && (
+                      <span className="collect-badge" title="MODE 1 수집: 센서 데이터를 정해진 수만큼 받으면 retain을 자동 삭제합니다">
+                        수집 retain 자동 삭제 대기 {state.collect_pending[mac].packets}/{state.collect_pending[mac].need}
+                      </span>
+                    )}
                   </div>
                   <div className="right" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
                     <span className="mac-chip-count">{arrival?.count ?? 0}</span>
@@ -225,11 +253,17 @@ export default function MonitorPage() {
         </section>
 
         <CommandPanel
-          targets={[...checked].sort()}
+          targets={[...new Set([...checked, ...parseMacs(manualMac)])].sort()}
+          manualMac={manualMac}
+          setManualMac={setManualMac}
           activeTarget={activeTarget}
+          activeName={activeTarget ? state?.names[activeTarget] || "" : ""}
           profiles={state?.profiles || {}}
           retainState={activeTarget ? state?.retain_state[activeTarget] : undefined}
           savedConfig={activeTarget ? state?.configs[activeTarget] : undefined}
+          collectPending={state?.collect_pending || {}}
+          isAdmin={isAdmin}
+          onNamed={() => void load()}
         />
       </div>
 
@@ -278,6 +312,15 @@ export default function MonitorPage() {
   );
 }
 
+/** "AA..., BB..." 처럼 쉼표·공백으로 적은 MAC 목록(미수신 센서 직접 입력). */
+function parseMacs(text: string): string[] {
+  return text
+    .split(/[\s,;]+/)
+    .map((m) => m.trim().toUpperCase().replace(/[:-]/g, ""))
+    .filter((m) => m.length > 0);
+}
+
+/** 센서의 retain 설정 객체에서 요약 한 줄 텍스트(모드/센서타입·주기 등)를 생성한다. */
 function configText(cfg: Record<string, unknown>): string {
   if ("MODE" in cfg) return `초음파 MODE ${cfg.MODE} · ${cfg.SENSING_PERIOD ?? "-"}초`;
   if ("SENSORTYPE" in cfg) return `SENSORTYPE ${cfg.SENSORTYPE} · ${cfg.SENSING_PERIOD ?? "-"}초`;
@@ -287,6 +330,7 @@ function configText(cfg: Record<string, unknown>): string {
     .join(" ");
 }
 
+/** 관리자용 수신 로그 버퍼 비우기 버튼 컴포넌트(`POST /api/monitor/logs/clear`). */
 function ClearLogsButton({ onDone }: { onDone: () => void }) {
   const { busy, run } = useAction();
   return (
@@ -301,6 +345,9 @@ function ClearLogsButton({ onDone }: { onDone: () => void }) {
   );
 }
 
+/**
+ * 선택된 대상 MAC의 최신 수신 데이터 종류(초음파 vs 진동)에 따라 적절한 실시간 그래프 섹션을 렌더링한다.
+ */
 function LatestGraphs({ state }: { state: MonitorState | null }) {
   const [charts, setCharts] = useState<Record<string, GraphChart | null>>({});
   const [db, setDb] = useState(true);
@@ -351,9 +398,97 @@ function LatestGraphs({ state }: { state: MonitorState | null }) {
   }
 
   const computed = state?.latest_vibration_computed as VibrationResult | undefined;
-  return <VibrationGraphs target={target} targetName={state?.names[target]} receivedAt={latest.received_at} computed={computed} register={register} charts={charts} />;
+  return (
+    <VibrationGraphs
+      target={target}
+      targetName={state?.names[target]}
+      receivedAt={latest.received_at}
+      computed={computed}
+      register={register}
+      charts={charts}
+      kind={computed?.sensorType === "PIEZO" ? "PIEZO" : "ADXL"}
+    />
+  );
 }
 
+const SHARED_KEYS: (keyof VibOpts)[] = ["psd", "psdSegment", "psdOverlap", "psdTarget", "logX", "logY"];
+
+/**
+ * 실시간 진동 그래프 설정(레거시 POST /api/monitor/view): 단위·창·필터·보정·PSD·로그 축.
+ * 사용자별로 서버에 저장되고, 이후 모니터 그래프 계산에 바로 쓰인다(분석 화면 서랍과 같은 칸).
+ */
+function MonitorViewPanel({ kind, factor }: { kind: VibKind; factor?: string }) {
+  const defaults = useLoad((signal) => api.get<AnalysisDefaults>("/api/analysis/defaults", { signal }), []);
+  const saved = useLoad((signal) => api.get<{ options: Record<string, unknown> }>("/api/monitor/view", { signal }), []);
+  const [view, setView] = useState<Record<VibKind, VibOpts> | null>(null);
+  const toast = useToast();
+  const first = useRef(true);
+
+  useEffect(() => {
+    if (!defaults.data || !saved.data || view) return;
+    const s = saved.data.options || {};
+    setView({ PIEZO: optsFromSaved(defaults.data, "PIEZO", s), ADXL: optsFromSaved(defaults.data, "ADXL", s) });
+  }, [defaults.data, saved.data, view]);
+
+  // 바꾸면 0.6초 뒤 저장 → 다음 상태 조회부터 새 옵션으로 계산
+  useEffect(() => {
+    if (!view || !defaults.data) return;
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const shown = view[kind];
+      const options = { ...buildOptions(defaults.data, "ADXL", view.ADXL), piezo: buildOptions(defaults.data, "PIEZO", view.PIEZO).piezo };
+      Object.assign(options, {
+        fft_log_x: shown.logX,
+        fft_log_y: shown.logY,
+        fft_avg: false,
+        psd: { on: shown.psd, segment: shown.psdSegment, overlap: Number(shown.psdOverlap), target: Number(shown.psdTarget) },
+      });
+      api.post("/api/monitor/view", { options }).catch((err) => toast.error(err));
+    }, 600);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
+  const setOpts = (o: VibOpts) => {
+    if (!view) return;
+    const other: VibKind = kind === "PIEZO" ? "ADXL" : "PIEZO";
+    const synced = { ...view[other] } as VibOpts;
+    SHARED_KEYS.forEach((k) => {
+      (synced as unknown as Record<string, unknown>)[k] = o[k];
+    });
+    setView({ ...view, [kind]: o, [other]: synced } as Record<VibKind, VibOpts>);
+  };
+  const reset = () => {
+    if (!defaults.data) return;
+    setView({ PIEZO: optsFromSaved(defaults.data, "PIEZO", {}), ADXL: optsFromSaved(defaults.data, "ADXL", {}) });
+  };
+
+  return (
+    <details className="mon-view">
+      <summary>실시간 그래프 설정 · {kind === "PIEZO" ? "PIEZO" : "MEMS"} (단위 · 필터 · 창 · 보정 · PSD · 로그 축)</summary>
+      {view ? (
+        <div className="drawer-page">
+          <div className="row center" style={{ justifyContent: "space-between" }}>
+            <span className="hint">바꾸면 내 계정에 저장되고 다음 수신 그래프부터 적용됩니다(다른 사용자 화면에는 영향 없음).</span>
+            <button type="button" className="link small" onClick={reset}>
+              기본값
+            </button>
+          </div>
+          <VibSettingsFields kind={kind} opts={view[kind]} setOpts={setOpts} defaults={defaults.data} windowFactor={factor} />
+        </div>
+      ) : (
+        <div className="empty">설정을 불러오는 중…</div>
+      )}
+    </details>
+  );
+}
+
+/**
+ * 실시간 진동(RAW · FFT/PSD) 그래프 2열 카드, 사용자별 뷰 설정 접이식 패널, IFFT 검증 모달을 렌더링한다.
+ */
 function VibrationGraphs({
   target,
   targetName,
@@ -361,6 +496,7 @@ function VibrationGraphs({
   computed,
   register,
   charts,
+  kind,
 }: {
   target: string;
   targetName?: string;
@@ -368,11 +504,12 @@ function VibrationGraphs({
   computed: VibrationResult | undefined;
   register: (name: string) => (c: GraphChart | null) => void;
   charts: Record<string, GraphChart | null>;
+  kind: VibKind;
 }) {
   const [check, setCheck] = useState<Record<string, unknown> | null>(null);
   const { busy, run } = useAction();
   const raw: SeriesSpec[] = Object.entries(computed?.series || {}).map(([axis, s]) => ({ label: axis, points: toPoints(s.t, s.y) }));
-  const fft: SeriesSpec[] = Object.entries(computed?.fft || {}).map(([axis, s]) => ({ label: axis, points: toPoints(s.f, s.y) }));
+  const fft: SeriesSpec[] = vibFftSeries(computed);
   return (
     <div className="page">
       <div className="row center">
@@ -380,7 +517,6 @@ function VibrationGraphs({
         <span className="muted small">
           {computed?.sensorType || "진동"} · 수신 {receivedAt}
         </span>
-        {computed?.srss?.text && <span className="chip">{computed.srss.text}</span>}
         <span className="grow" />
         <button
           type="button"
@@ -391,10 +527,21 @@ function VibrationGraphs({
           IFFT 검증
         </button>
       </div>
+      <MonitorViewPanel kind={kind} factor={computed?.window_factor} />
       {!computed && <div className="note">진동 계산 서버(compute-ai)에 연결할 수 없어 그래프를 그리지 못했습니다. 수집은 계속됩니다.</div>}
+      {computed && <VibResultInfo result={computed} />}
       <div className="grid two">
-        <GraphCard title="RAW" series={raw} xLabel={xText(computed?.x_label)} yLabel={yText(computed?.y_label)} height={300} onChart={register("RAW")} footer={computed?.info} />
-        <GraphCard title="FFT" series={fft} xLabel={xText(computed?.fft_x_label)} yLabel={yText(computed?.fft_label)} height={300} onChart={register("FFT")} />
+        <GraphCard title="RAW" series={raw} xLabel={xText(computed?.x_label)} yLabel={yText(computed?.y_label)} height={300} onChart={register("RAW")} />
+        <GraphCard
+          title={computed?.psd?.on ? "PSD (Welch)" : "FFT"}
+          series={fft}
+          xLabel={xText(computed?.fft_x_label)}
+          yLabel={yText(computed?.fft_label)}
+          logX={!!computed?.fft_log_x}
+          logY={!!computed?.fft_log_y}
+          height={300}
+          onChart={register("FFT")}
+        />
       </div>
       <AxisBar charts={charts} />
       {check && (
@@ -406,6 +553,7 @@ function VibrationGraphs({
   );
 }
 
+/** `POST /api/monitor/fft-check` IFFT 역변환 오차 검증 결과를 PASS/FAIL 요약 텍스트로 표시한다. */
 function FftCheck({ data }: { data: Record<string, unknown> }) {
   const lines: string[] = [];
   if (!data.ok) {
@@ -423,18 +571,34 @@ function FftCheck({ data }: { data: Record<string, unknown> }) {
   );
 }
 
+/**
+ * MQTT retain(`S/{MAC}`) 센서 설정 명령 생성·미리보기·전송 및 JSON 직접 편집/retain 조회 패널.
+ * 초음파(`MODE`, `COMMPATH`, `SENSING_PERIOD`)와 진동(`SENSORTYPE`, `Fs+N`, `G Range`/`PIEZO GAIN`) 폼을 지원한다.
+ */
 function CommandPanel({
   targets,
+  manualMac,
+  setManualMac,
   activeTarget,
+  activeName,
   profiles,
   retainState,
   savedConfig,
+  collectPending,
+  isAdmin,
+  onNamed,
 }: {
   targets: string[];
+  manualMac: string;
+  setManualMac: (v: string) => void;
   activeTarget: string;
+  activeName: string;
   profiles: Record<string, string[]>;
   retainState?: { state: string; at?: string; detail?: string };
   savedConfig?: Record<string, unknown>;
+  collectPending: MonitorState["collect_pending"];
+  isAdmin: boolean;
+  onNamed: () => void;
 }) {
   const toast = useToast();
   const [sensor, setSensor] = useState<SensorKind>("ULTRASONIC");
@@ -453,8 +617,25 @@ function CommandPanel({
     ultra_period: "600",
   });
   const [preview, setPreview] = useState<{ payload: unknown; bytes: number; note: string } | null>(null);
+  const [sendText, setSendText] = useState("");
   const [result, setResult] = useState<CommandResult | null>(null);
+  const [nameText, setNameText] = useState(activeName);
   const { busy, run } = useAction();
+  useEffect(() => setNameText(activeName), [activeTarget, activeName]);
+
+  // 보낼 JSON 칸: 직접 고칠 수 있다. 바이트는 줄바꿈 없는 JSON + 종료 문자 기준.
+  let sendParsed: Record<string, unknown> | null = null;
+  let sendError = "";
+  if (sendText.trim()) {
+    try {
+      const v = JSON.parse(sendText) as unknown;
+      if (v && typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length) sendParsed = v as Record<string, unknown>;
+      else sendError = "비어 있지 않은 JSON 객체여야 합니다.";
+    } catch (err) {
+      sendError = `JSON 형식 오류: ${(err as Error).message}`;
+    }
+  }
+  const sendBytes = sendParsed ? new TextEncoder().encode(JSON.stringify(sendParsed)).length + 1 : 0;
 
   const labels = profiles[sensor] || [];
   useEffect(() => {
@@ -484,12 +665,47 @@ function CommandPanel({
   const doPreview = () =>
     run(async () => {
       setJsonTab("send");
-      setPreview(await api.post("/api/monitor/command/preview", body("apply")));
+      const res = await api.post<{ payload: unknown; bytes: number; note: string }>("/api/monitor/command/preview", body("apply"));
+      setPreview(res);
+      setSendText(JSON.stringify(res.payload, null, 2));
+    });
+
+  const sendRaw = () =>
+    run(async () => {
+      if (!targets.length) throw new Error("명령을 보낼 센서를 체크하거나 MAC을 직접 입력하세요.");
+      if (!sendParsed) throw new Error(sendError || "보낼 JSON을 먼저 입력하세요.");
+      if (sendBytes > 1024) throw new Error(`JSON이 ${sendBytes} B로 1024 B를 넘습니다.`);
+      if (!window.confirm(`${targets.length}대에 아래 JSON을 그대로 retain 전송할까요?\n${JSON.stringify(sendParsed)}`)) return;
+      const res = await api.post<CommandResult>("/api/monitor/command", { action: "raw", macs: targets, raw: sendParsed, label: "JSON 직접 전송" });
+      setResult(res);
+      const failed = res.results.filter((r) => !r.ok).length;
+      if (failed) toast.error(new Error(`${res.results.length}대 중 ${failed}대 전송 실패`));
+      else toast.ok(`${res.results.length}대에 JSON을 전송했습니다.`);
+    });
+
+  const copyRetain = () => {
+    if (!savedConfig) {
+      toast.error(new Error("선택된 센서의 현재 retain 기록이 없습니다."));
+      return;
+    }
+    setSendText(JSON.stringify(savedConfig, null, 2));
+    setPreview(null);
+    setJsonTab("send");
+  };
+
+  const saveName = () =>
+    run(async () => {
+      if (!activeTarget) throw new Error("이름을 붙일 센서를 왼쪽 목록에서 클릭하세요.");
+      const name = nameText.trim();
+      if (name) await api.patch(`/api/devices/${encodeURIComponent(activeTarget)}`, { displayName: name });
+      else await api.del(`/api/devices/${encodeURIComponent(activeTarget)}/name`);
+      toast.ok(name ? `${activeTarget} 이름을 '${name}'(으)로 저장했습니다.` : `${activeTarget} 이름을 지웠습니다.`);
+      onNamed();
     });
 
   const send = (action: string, confirmText?: string) =>
     run(async () => {
-      if (!targets.length) throw new Error("명령을 보낼 센서를 왼쪽 목록에서 체크하세요.");
+      if (!targets.length) throw new Error("명령을 보낼 센서를 왼쪽 목록에서 체크하거나 MAC을 직접 입력하세요.");
       if (confirmText && !window.confirm(confirmText)) return;
       const res = await api.post<CommandResult>("/api/monitor/command", body(action));
       setResult(res);
@@ -543,6 +759,7 @@ function CommandPanel({
           <label className="field">
             <span>SENSORTYPE</span>
             <select value={form.sensor_type} onChange={set("sensor_type")}>
+              <option value="0">0 정지 (STOP 3단계)</option>
               {sensor === "PIEZO" ? (
                 <>
                   <option value="1">1 일반</option>
@@ -607,6 +824,24 @@ function CommandPanel({
         </div>
       )}
 
+      <div className="cmd-grid" style={{ marginTop: 6 }}>
+        <label className="field" style={{ gridColumn: "1 / -1" }}>
+          <span>MAC 직접 입력 (아직 수신되지 않은 센서 · 쉼표로 여러 개)</span>
+          <input value={manualMac} placeholder="예: 0080E1AABBCC, 0080E1DDEEFF" onChange={(e) => setManualMac(e.target.value)} />
+        </label>
+        {isAdmin && (
+          <div className="row center" style={{ gridColumn: "1 / -1", gap: 6 }}>
+            <label className="field grow">
+              <span>표시 이름 · {activeTarget || "그래프 대상 센서를 클릭하세요"}</span>
+              <input value={nameText} disabled={!activeTarget} maxLength={100} placeholder="예: 1호기 펌프 모터" onChange={(e) => setNameText(e.target.value)} />
+            </label>
+            <button type="button" className="ghost self-end" disabled={busy || !activeTarget || nameText.trim() === activeName} onClick={() => void saveName()}>
+              이름 저장
+            </button>
+          </div>
+        )}
+      </div>
+
       <div className="cmd-actions">
         {sensor === "ULTRASONIC" ? (
           <button type="button" className="go" disabled={busy || !targets.length} onClick={() => void send("apply", `${targets.length}대에 MODE ${form.ultra_mode} 명령을 보낼까요?`)}>
@@ -614,10 +849,19 @@ function CommandPanel({
           </button>
         ) : (
           <>
-            <button type="button" className="go" disabled={busy || !targets.length} onClick={() => void send("start", `${targets.length}대에 START를 보낼까요?`)}>
+            <button
+              type="button"
+              className="go"
+              disabled={busy || !targets.length || form.sensor_type === "0"}
+              onClick={() => void send("start", `${targets.length}대에 START를 보낼까요?`)}
+            >
               START
             </button>
-            <button type="button" disabled={busy || !targets.length} onClick={() => void send("apply")}>
+            <button
+              type="button"
+              disabled={busy || !targets.length}
+              onClick={() => void (form.sensor_type === "0" ? send("stop", `SENSORTYPE 0: ${targets.length}대를 STOP(정지 → retain 삭제 → 일반) 할까요?`) : send("apply"))}
+            >
               설정 적용
             </button>
             <button type="button" className="danger" disabled={busy || !targets.length} onClick={() => void send("stop", `${targets.length}대를 STOP 할까요?`)}>
@@ -647,18 +891,42 @@ function CommandPanel({
               현재 retain ({activeTarget || "-"})
             </button>
           </div>
-          {preview && jsonTab === "send" && (
-            <span className="muted small">
-              {preview.bytes} / 1024 B {preview.note ? `· ${preview.note}` : ""}
+          {jsonTab === "send" && sendParsed && (
+            <span className={`small ${sendBytes > 1024 ? "error-text" : "muted"}`}>
+              {sendBytes} / 1024 B {preview?.note ? `· ${preview.note}` : ""}
             </span>
           )}
         </div>
         {jsonTab === "send" ? (
-          <pre className="json-view-dark">
-            {preview ? JSON.stringify(preview.payload, null, 2) : "‘JSON 미리보기’를 누르면 전송할 JSON과 바이트 크기를 확인할 수 있습니다."}
-          </pre>
+          <>
+            <textarea
+              className={`json-edit${sendError ? " bad" : ""}`}
+              value={sendText}
+              spellCheck={false}
+              placeholder="‘JSON 미리보기’를 누르거나 ‘현재 retain → 보낼 JSON’으로 채운 뒤 직접 고칠 수 있습니다."
+              onChange={(e) => setSendText(e.target.value)}
+            />
+            {sendError && <p className="error-text small">{sendError}</p>}
+            <div className="row" style={{ gap: 6, marginTop: 6 }}>
+              <button type="button" className="ghost small" disabled={busy || !sendParsed || !targets.length} onClick={() => void sendRaw()}>
+                이 JSON 그대로 전송
+              </button>
+              <button type="button" className="ghost small" disabled={!savedConfig} onClick={copyRetain}>
+                현재 retain → 보낼 JSON
+              </button>
+              <button type="button" className="ghost small" disabled={!sendText} onClick={() => setSendText("")}>
+                비우기
+              </button>
+            </div>
+          </>
         ) : (
           <>
+            {activeTarget && collectPending[activeTarget] && (
+              <div className="collect-badge" style={{ marginBottom: 6 }}>
+                MODE 1 수집 중 · 센서 데이터 {collectPending[activeTarget].packets}/{collectPending[activeTarget].need}건 받으면 retain 자동 삭제 (시작{" "}
+                {collectPending[activeTarget].since || "-"})
+              </div>
+            )}
             {retainState && (
               <div className="retain-badge">
                 <b data-state={retainState.state}>

@@ -32,15 +32,30 @@ public class SpaWebConfig implements WebMvcConfigurer {
     private static final ClassPathResource INDEX = new ClassPathResource("static/index.html");
     private final PagePermissionInterceptor pagePermissionInterceptor;
 
+    /**
+     * 웹 MVC 설정을 초기화한다.
+     *
+     * @param pagePermissionInterceptor {@code /api/**} 요청에 동적 페이지 권한을 검사하는 인터셉터
+     */
     public SpaWebConfig(PagePermissionInterceptor pagePermissionInterceptor) {
         this.pagePermissionInterceptor = pagePermissionInterceptor;
     }
 
+    /**
+     * 모든 API 경로({@code /api/**})에 페이지 기반 동적 권한 인터셉터를 등록한다.
+     *
+     * @param registry 인터셉터 레지스트리
+     */
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(pagePermissionInterceptor).addPathPatterns("/api/**");
     }
 
+    /**
+     * Vite 빌드 산출물({@code /assets/**})에 대해 1년 immutable 브라우저 캐시를 적용한다.
+     *
+     * @param registry 정적 리소스 핸들러 레지스트리
+     */
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
         registry.addResourceHandler("/assets/**")
@@ -48,10 +63,20 @@ public class SpaWebConfig implements WebMvcConfigurer {
             .setCacheControl(CacheControl.maxAge(Duration.ofDays(365)).cachePublic().immutable());
     }
 
-    /** SPA 화면 경로 → index.html. */
+    /**
+     * React Router SPA 화면 경로 요청에 {@code static/index.html}을 반환하는 컨트롤러.
+     */
     @Controller
     public static class SpaIndexController {
 
+        /**
+         * 등록된 SPA 프론트엔드 경로 요청에 {@code index.html}을 반환한다.
+         * <p>
+         * 배포 직후 브라우저가 구버전 해시 번들을 참조하지 않도록 {@code Cache-Control: no-cache}를 부여한다.
+         *
+         * @return {@code index.html} 본문 또는 빌드 파일 부재 시 404 텍스트 응답
+         * @throws IOException 클래스패스 리소스 읽기 실패 시
+         */
         @GetMapping({
             "/", "/login",
             "/site", "/site/**",
@@ -64,6 +89,7 @@ public class SpaWebConfig implements WebMvcConfigurer {
             "/settings", "/settings/**",
         })
         public ResponseEntity<String> index() throws IOException {
+            // 빌드된 SPA 정적 리소스가 없으면 안내 메시지와 함께 404 반환
             if (!INDEX.exists()) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .contentType(MediaType.TEXT_PLAIN)
