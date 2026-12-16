@@ -15,8 +15,8 @@ import org.springframework.stereotype.Service;
 /**
  * packetIds 기반 요청의 IDOR 차단.
  *
- * 분석·학습·추론 API는 클라이언트가 보낸 packet.id를 compute-ai에 그대로 넘긴다. 넘기기 전에 id가 모두 존재하는지,
- * 센서 종류가 맞는지, 사용자가 그 패킷의 MAC에 권한이 있는지 확인한다(1건이라도 비허용이면 전체 403).
+ * 분석·학습·추론 API는 클라이언트가 보낸 {@code packet.id}를 처리하기 전에 모든 ID가 존재하는지,
+ * 센서 종류가 맞는지, 사용자가 해당 패킷의 MAC에 권한이 있는지 검증한다(1건이라도 비허용이면 전체 403).
  */
 @Service
 public class PacketAccessService {

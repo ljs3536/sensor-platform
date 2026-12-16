@@ -9,7 +9,7 @@
   3. 화면과 같은 방식의 로그인(XSRF-TOKEN 쿠키 → X-XSRF-TOKEN 헤더) 후, 각 화면이 처음 불러오는 API가
      모두 200이고 화면이 기대하는 응답 필드가 있음(계약 점검)
   4. 역할별 화면 API 접근: VIEWER는 수신 모니터·사용자 관리 API 403, 조회 API 200
-  5. 장애 격리: spring-api와 compute-ai를 함께 중지해도 ingestor 수집·저장 계속,
+  5. 장애 격리: spring-api와 sensor-ai를 함께 중지해도 ingestor 수집·저장 계속,
      재기동 후 화면 다시 서빙 + 기존 로그인 세션 유지
 
 실행 전제: deploy/docker-compose.yml 전체 스택 기동 (docker compose up -d --build)
@@ -21,10 +21,10 @@ from __future__ import annotations
 import re
 import sys
 
-from verify_phase3 import (
+from _verify_common import (
     ADMIN_PW,
     ADMIN_USER,
-    COMPUTE_CONTAINER,
+    AI_CONTAINER,
     SPRING_CONTAINER,
     Client,
     db_query,
@@ -196,15 +196,15 @@ def main() -> int:
     expect(custom.call("GET", "/api/stats/status"), 403, "FORBIDDEN_ROLE", "커스텀 통계 차단")
     ok("동적 역할(P4_CUSTOM): 허용 메뉴(site) 200, 미허용 메뉴(analysis/stats) 403 FORBIDDEN_ROLE")
 
-    step("5. 장애 격리: spring-api + compute-ai 동시 중지 중 수집 지속")
+    step("5. 장애 격리: spring-api + sensor-ai 동시 중지 중 수집 지속")
     before = packet_count(U4)
-    docker("stop", SPRING_CONTAINER, COMPUTE_CONTAINER)
+    docker("stop", SPRING_CONTAINER, AI_CONTAINER)
     try:
         publish(ultra_packets(U4, 3, 96000))
         wait_until("spring·AI 중지 중 수집", lambda: packet_count(U4) == before + 3, timeout_s=30)
         ok("화면·API·AI가 모두 내려가도 ingestor 수집·저장 계속(+3건)")
     finally:
-        docker("start", COMPUTE_CONTAINER, SPRING_CONTAINER)
+        docker("start", AI_CONTAINER, SPRING_CONTAINER)
     wait_until("spring-api 재기동", lambda: anon.call("GET", "/api/health/ready")[0] == 200, timeout_s=150, interval_s=1.0)
     st, h, raw = anon.raw("GET", "/site", None, {})
     assert st == 200 and b'<div id="root"></div>' in raw, "재기동 후 화면 서빙 안 됨"
@@ -213,7 +213,7 @@ def main() -> int:
     pk2 = expect(admin.call("GET", f"/api/models/packets?mac={U4}&page=1&size=20"), 200)
     assert pk2["total"] == 5, f"중지 중 수집분이 화면 조회에 안 보임: {pk2['total']}"
     ok("재기동 후 화면 서빙 복귀, 기존 로그인 세션 유지, 중지 중 수집분 조회됨(5건)")
-    wait_until("compute-ai 복귀", lambda: admin.call("GET", "/api/models/status")[1]["aiServer"]["reachable"],
+    wait_until("sensor-ai 복귀", lambda: admin.call("GET", "/api/models/status")[1]["aiServer"]["reachable"],
                timeout_s=120, interval_s=2.0)
 
     step("정리")

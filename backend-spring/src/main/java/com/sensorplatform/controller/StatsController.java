@@ -129,7 +129,7 @@ public class StatsController {
 
     /**
      * 새 진동 통계 기준 저장 + 즉시 활성화 + 진동 전체 재집계.
-     * 검증은 compute-ai(단일 출처). 재집계 중이면 409(기준이 섞이지 않도록 저장 전에 거절).
+     * 검증은 {@link DspService}(Java DSP)가 수행하며, 재집계 중이면 409(기준이 섞이지 않도록 저장 전에 거절).
      */
     @PostMapping("/vibration/profiles")
     public ResponseEntity<Map<String, Object>> createProfile(

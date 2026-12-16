@@ -1,7 +1,7 @@
 """모델 파일 저장소 추상화 및 로컬/PVC 파일시스템 구현.
 
 역할 및 책임:
-- `/data/models` 볼륨을 `sensor-compute-ai` 단독 소유 모델 저장소로 관리하며,
+- `/data/models` 볼륨을 `sensor-ai` 단독 소유 모델 저장소로 관리하며,
   향후 K8s 전환 시 NFS PVC 또는 MinIO/S3로 교체 가능한 `ModelStorage` 추상 인터페이스를 제공한다.
 - `file_key` 경로 역참조(`..`, 숨김 파일 등)를 정규식으로 차단한다.
 - 기본 모델(`default.ckpt`, `default_prototype.npy`)은 삭제를 금지하고 기동 시 시드 폴더에서 원자적으로 복사한다.
@@ -22,7 +22,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Iterable
 
-logger = logging.getLogger("sensor_compute_ai.storage")
+logger = logging.getLogger("sensor_ai.storage")
 
 DEFAULT_MODEL_KEY = "default"
 _SAFE_FILE_KEY = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")

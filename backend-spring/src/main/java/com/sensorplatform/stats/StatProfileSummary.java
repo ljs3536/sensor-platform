@@ -6,8 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 진동 통계 기준(stat_profile.settings) 한 줄 설명. compute-ai settings_schema.stat_profile_summary와 같은 형식.
- * 목록 화면이 compute-ai 장애 중에도 기준 설명을 보여주도록 Spring에서 만든다(계산·검증은 하지 않음).
+ * 진동 통계 기준({@code stat_profile.settings}) 한 줄 요약 문자열 생성기.
  */
 public final class StatProfileSummary {
 

@@ -70,7 +70,7 @@ public class ApiException extends RuntimeException {
         return new ApiException(HttpStatus.CONFLICT, code, detail);
     }
 
-    /** 내부 업스트림(Ingestor/Compute-AI) 연동 실패용 예외를 생성한다. */
+    /** 내부 업스트림({@code sensor-ingestor} / {@code sensor-ai}) 연동 실패용 예외를 생성한다. */
     public static ApiException upstream(HttpStatus status, String detail) {
         return new ApiException(status, "UPSTREAM_ERROR", detail);
     }

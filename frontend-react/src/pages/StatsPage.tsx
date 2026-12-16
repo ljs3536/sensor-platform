@@ -94,7 +94,7 @@ export default function StatsPage() {
           <span className="muted small" style={{ marginBottom: 10 }}>
             마지막 계산 {fmtTime(tab === "vibration" ? st.vibrationUpdatedAt : st.ultrasonicUpdatedAt)}
             {st.rebuilding && <b> · 재집계 중({st.rebuildTarget})</b>}
-            {!st.computeAvailable && " · 계산 서버 연결 불가"}
+            {!st.computeAvailable && " · 통계 집계 불가"}
           </span>
         )}
         {isAdmin && (

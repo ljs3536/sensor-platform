@@ -22,7 +22,7 @@ from typing import Any
 
 import websockets
 
-from verify_phase3 import (
+from _verify_common import (
     ADMIN_PW,
     ADMIN_USER,
     INGESTOR_URL,

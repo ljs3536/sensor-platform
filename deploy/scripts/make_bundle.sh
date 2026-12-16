@@ -9,7 +9,7 @@
 #   install.sh                현장 설치·업데이트
 #   scripts/                  backup_db.sh · restore_db.sh · restore_files.sh
 #   mariadb/conf.d/custom.cnf · mosquitto/config/mosquitto.conf
-#   images/sensor-images-<tag>.tar   spring-api · ingestor · compute-ai · mariadb:11 (+ mosquitto)
+#   images/sensor-images-<tag>.tar   spring-api · ingestor · sensor-ai · mariadb:11 (+ mosquitto)
 #   docs/운영-배포-가이드.md · SHA256SUMS
 #
 # --no-build: 이미 만든 이미지(sensor-*:latest)를 그대로 태그해 넣는다.
@@ -33,13 +33,13 @@ while [ $# -gt 0 ]; do
 done
 case "$TAG" in *[!A-Za-z0-9._-]*|"") die "태그는 영문·숫자·. _ - 만 쓸 수 있습니다: $TAG" ;; esac
 
-APP_IMAGES=(sensor-spring-api sensor-ingestor sensor-compute-ai)
+APP_IMAGES=(sensor-spring-api sensor-ingestor sensor-ai)
 BASE_IMAGES=(mariadb:11)
 [ "$MOSQ" = 1 ] && BASE_IMAGES+=(eclipse-mosquitto:2)
 
 if [ "$BUILD" = 1 ] && [ "$DRY" = 0 ]; then
   log "이미지 빌드 (개발 compose)"
-  (cd "$DEPLOY_DIR" && docker compose -f docker-compose.yml build spring-api ingestor compute-ai)
+  (cd "$DEPLOY_DIR" && docker compose -f docker-compose.yml build spring-api ingestor sensor-ai)
 fi
 
 NAME="sensor-platform-$TAG"

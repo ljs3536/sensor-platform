@@ -29,9 +29,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 데이터 분석 API (/api/analysis, API 명세 1.6).
  *
- * - 신호 계산은 packetIds만 compute-ai에 넘긴다(Spring은 HEX를 디코드하지 않음).
- * - 분석 기본값·보정 설정의 기본값과 검증 규칙은 compute-ai가 단일 출처다(/internal/compute/defaults, /validate).
- *   저장 자체는 Spring이 app_setting에 한다.
+ * - 진동·초음파 신호 계산과 분석 기본값·보정 설정 검증은 Spring 내부 {@link DspService}(Java DSP)가 수행한다.
+ * - 보정 설정 저장은 Spring이 {@code app_setting}에 기록하고 필요 시 {@link StatsJob} 재집계를 비동기 트리거한다.
  */
 @RestController
 @RequestMapping("/api/analysis")
@@ -253,9 +252,9 @@ public class AnalysisController {
     }
 
     /**
-     * 초음파 dB SPL 보정 설정을 Compute-AI로 검증 후 {@code app_setting}에 저장한다(ADMIN 전용).
+     * 초음파 dB SPL 보정 설정을 검증 후 {@code app_setting}에 저장한다(ADMIN 전용).
      * <p>
-     * 저장 후 Ingestor 설정 리로드와 Compute-AI 초음파 통계 재집계(rebuild)를 비차단 통지한다.
+     * 저장 후 {@link StatsJob}에 초음파 통계 재집계(rebuild)를 비동기 요청한다.
      */
     @PutMapping("/ultrasonic-db")
     public Map<String, Object> putUltrasonicDb(
@@ -304,7 +303,7 @@ public class AnalysisController {
         return out;
     }
 
-    /** MEMS 보정 계수 및 {@code g/LSB} 스케일을 Compute-AI로 검증 후 저장하고 감사 로그를 남긴다(ADMIN 전용). */
+    /** MEMS 보정 계수 및 {@code g/LSB} 스케일을 검증 후 저장하고 감사 로그를 남긴다(ADMIN 전용). */
     @PutMapping("/mems-correction")
     public Map<String, Object> putMems(
             @AuthenticationPrincipal AppUserPrincipal user,

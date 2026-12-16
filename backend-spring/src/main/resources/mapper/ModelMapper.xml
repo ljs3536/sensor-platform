@@ -66,7 +66,7 @@
         </foreach>
     </insert>
 
-    <!-- Compute-AI 학습 큐 등록 실패 시 training 행을 failed로 즉시 전환 -->
+    <!-- sensor-ai 학습 큐 등록 실패 시 training 행을 failed로 즉시 전환 -->
     <update id="markTrainingFailed">
         UPDATE ai_model
         SET status = 'failed', error = #{error}

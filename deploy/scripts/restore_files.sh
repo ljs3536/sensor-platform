@@ -25,7 +25,7 @@ gzip -t "$FILE" || die "백업 파일이 손상되었습니다: $FILE"
 
 case "$(basename "$FILE")" in
   files_*_site_files.tar.gz) DIR=site_files; CONTAINER="$SPRING_CONTAINER" ;;
-  files_*_models.tar.gz) DIR=models; CONTAINER="$COMPUTE_CONTAINER" ;;
+  files_*_models.tar.gz) DIR=models; CONTAINER="$AI_CONTAINER" ;;
   *) die "files_<시각>_site_files.tar.gz 또는 files_<시각>_models.tar.gz 파일이어야 합니다." ;;
 esac
 container_running "$CONTAINER" || die "$CONTAINER 가 실행 중이어야 합니다(docker compose up -d $CONTAINER)."

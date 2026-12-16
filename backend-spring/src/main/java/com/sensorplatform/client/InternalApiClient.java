@@ -17,7 +17,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
 /**
- * 내부 마이크로서비스({@code sensor-ingestor}, {@code sensor-compute-ai})와의 동기 HTTP 통신을 담당하는 프록시 클라이언트.
+ * 내부 마이크로서비스({@code sensor-ingestor}, {@code sensor-ai})와의 동기 HTTP 통신을 담당하는 프록시 클라이언트.
  * <p>
  * 모든 요청에 내부 인증 헤더({@code X-Internal-Token})를 자동 주입하고,
  * 업스트림의 HTTP 4xx/5xx 및 네트워크 연결 실패를 플랫폼 표준 {@link ApiException}으로 변환한다.
@@ -80,7 +80,7 @@ public class InternalApiClient {
     }
 
     /**
-     * {@code sensor-compute-ai} 내부 API를 호출한다.
+     * {@code sensor-ai} 내부 API를 호출한다.
      *
      * @param method  HTTP 메서드
      * @param path    요청 경로(쿼리스트링 포함 가능)
@@ -89,7 +89,7 @@ public class InternalApiClient {
      * @return 응답 JSON 맵
      */
     public Map<String, Object> callCompute(HttpMethod method, String path, Object body, Duration timeout) {
-        return execute(props.getComputeAiUrl(), "sensor-compute-ai", method, path, body, timeout);
+        return execute(props.getComputeAiUrl(), "sensor-ai", method, path, body, timeout);
     }
 
     /**
@@ -98,7 +98,7 @@ public class InternalApiClient {
      * 503 응답도 본문을 그대로 유지하여 준비 불가 사유를 화면에 노출하며,
      * 연결 실패 시 예외를 던지지 않고 {@code {ok: false, reachable: false}}를 반환해 헬스 화면이 정상 응답하도록 보장한다.
      *
-     * @param compute {@code true}이면 Compute-AI, {@code false}이면 Ingestor 점검
+     * @param compute {@code true}이면 {@code sensor-ai}, {@code false}이면 {@code sensor-ingestor} 점검
      * @param timeout 헬스 프로브 타임아웃
      * @return 준비 상태·도달 가능 여부를 포함한 맵
      */

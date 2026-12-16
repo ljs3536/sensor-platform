@@ -205,7 +205,7 @@ export function optsFromDefaults(d: AnalysisDefaults | null, kind: VibKind): Vib
   };
 }
 
-/** 옵션 → compute-ai 옵션 객체(서버 기본값 위에 덮어쓴다). */
+/** 옵션 → 서버 분석 옵션 객체(서버 기본값 위에 덮어쓴다). */
 export function buildOptions(d: AnalysisDefaults | null, kind: VibKind, o: VibOpts) {
   const base = d?.analysis || ({} as AnalysisDefaults["analysis"]);
   const key = kind === "PIEZO" ? "piezo" : "adxl";

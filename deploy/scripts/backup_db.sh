@@ -58,7 +58,7 @@ backup_dir_of() {
 }
 if [ "$WITH_FILES" = 1 ]; then
   backup_dir_of "$SPRING_CONTAINER" site_files
-  backup_dir_of "$COMPUTE_CONTAINER" models
+  backup_dir_of "$AI_CONTAINER" models
 fi
 
 # 보관 기간 정리(0이면 정리 안 함)

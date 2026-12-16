@@ -88,7 +88,7 @@ public class MonitorController {
      * 실시간 수신 모니터의 전체 상태를 조회한다(운영자 이상).
      * <p>
      * Ingestor에서 현재 수신 상태를 가져온 뒤 비관리자의 경우 허용 MAC 범위로 장치·로그·설정을 필터링하고,
-     * 최신 진동 프레임이 있으면 Compute-AI 변환 결과를 인메모리 캐시하여 첨부한다.
+     * 최신 진동 프레임이 있으면 Java DSP 변환 결과를 인메모리 캐시하여 첨부한다.
      */
     @GetMapping("/state")
     public Map<String, Object> monitorState(
@@ -186,7 +186,7 @@ public class MonitorController {
     }
 
     /**
-     * 최신 수신 진동 프레임(또는 요청에 포함된 프레임)의 FFT→IFFT 복원 정합성을 Compute-AI로 검증한다(운영자 이상).
+     * 최신 수신 진동 프레임(또는 요청에 포함된 프레임)의 FFT→IFFT 복원 정합성을 Java DSP로 검증한다(운영자 이상).
      */
     @PostMapping("/fft-check")
     @SuppressWarnings("unchecked")

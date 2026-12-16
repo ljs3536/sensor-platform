@@ -27,7 +27,7 @@ from typing import Any
 
 import numpy as np
 
-logger = logging.getLogger("sensor_compute_ai.worker_pool")
+logger = logging.getLogger("sensor_ai.worker_pool")
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 

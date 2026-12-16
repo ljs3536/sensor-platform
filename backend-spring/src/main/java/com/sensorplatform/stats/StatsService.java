@@ -19,7 +19,7 @@ import org.springframework.stereotype.Service;
 
 /**
  * 통계 대시보드 조회 (API 명세 1.8). 저장된 measurement / ultra_stat만 읽는다(원본 패킷 재계산 없음).
- * compute-ai가 내려가 있어도 과거 통계 조회는 동작한다(아키텍처 3장).
+ * {@code sensor-ai}가 내려가 있어도 통계 조회와 재집계는 Spring 내부에서 정상 동작한다(아키텍처 3장).
  */
 @Service
 public class StatsService {
@@ -28,7 +28,7 @@ public class StatsService {
     public static final int DEFAULT_BASELINE_DAYS = 7;
     private static final DateTimeFormatter HOUR_KEY = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:00:00");
 
-    // ISO 20816-3 Group 2 기본 구간 비율 (compute-ai limits.py와 동일)
+    // ISO 20816-3 Group 2 기본 구간 비율
     private static final double ZONE_LIMIT_DEFAULT = 4.5;
     private static final double ZONE_GOOD_RATIO = 1.4 / 4.5;
     private static final double ZONE_CAUTION_RATIO = 2.8 / 4.5;
@@ -232,7 +232,7 @@ public class StatsService {
             profile.put("note", row.get("note"));
             profile.put("createdAt", row.get("created_at"));
         } else {
-            profile.put("summary", "통계 기준 없음(compute-ai 첫 집계 전)");
+            profile.put("summary", "통계 기준 없음(첫 집계 전)");
         }
 
         Map<String, Object> out = new LinkedHashMap<>();

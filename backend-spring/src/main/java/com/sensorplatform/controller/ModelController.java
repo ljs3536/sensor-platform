@@ -319,7 +319,7 @@ public class ModelController {
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(res);
     }
 
-    /** 특정 모델의 학습 진행 상태·소요 시간·Compute-AI 실행 여부를 폴링 조회한다(운영자 이상). */
+    /** 특정 모델의 학습 진행 상태·소요 시간·{@code sensor-ai} 실행 여부를 폴링 조회한다(운영자 이상). */
     @GetMapping("/train/{id}")
     public Map<String, Object> trainStatus(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -404,7 +404,7 @@ public class ModelController {
         return Map.of("ok", true, "id", id, "threshold", th);
     }
 
-    /** 학습 중이 아닌 사용자 정의 진단모델을 DB와 Compute-AI 파일에서 삭제한다(운영자 이상). */
+    /** 학습 중이 아닌 사용자 정의 진단모델을 DB와 {@code sensor-ai} 모델 저장소에서 삭제한다(운영자 이상). */
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -423,7 +423,7 @@ public class ModelController {
     }
 
     // ---------------- 수동 추론 · 이력 ----------------
-    /** 지정된 {@code ready} 모델로 단일 초음파 패킷을 Compute-AI에 수동 추론 요청한다(운영자 이상). */
+    /** 지정된 {@code ready} 모델로 단일 초음파 패킷을 {@code sensor-ai}에 수동 추론 요청한다(운영자 이상). */
     @PostMapping("/infer")
     public Map<String, Object> infer(
             @AuthenticationPrincipal AppUserPrincipal user,

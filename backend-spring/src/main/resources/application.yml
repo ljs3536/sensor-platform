@@ -49,7 +49,7 @@ spring:
 app:
   internal-token: ${INTERNAL_TOKEN:dev-internal-token-change-me}
   ingestor-url: ${INGESTOR_URL:http://ingestor:8100}
-  compute-ai-url: ${COMPUTE_AI_URL:http://compute-ai:8000}
+  compute-ai-url: ${AI_URL:${COMPUTE_AI_URL:http://sensor-ai:8000}}
   site-files-dir: ${SITE_FILES_DIR:/data/site_files}
   init-admin-username: ${INIT_ADMIN_USERNAME:admin}
   init-admin-password: ${INIT_ADMIN_PASSWORD:admin1234!}
@@ -58,7 +58,7 @@ app:
   lockout-minutes: 15
   # Phase D 신호 계산 엔진: java | shadow(compute 값 응답 + Java 병행 비교 로그) | compute(되돌림)
   dsp-engine: ${DSP_ENGINE:java}
-  # Phase B 백그라운드 작업(통합-설계-보완사항 3.3·8장). compute-ai의 같은 플래그와 동시에 켜지 않는다.
+  # 백그라운드 작업(통합-설계-보완사항 3.3·8장). 현장 감시·보관 삭제·통계·자동 추론을 Spring에서 단일 관리한다.
   jobs:
     site-watch-enabled: ${SITE_WATCH_ENABLED:true}
     site-watch-interval-s: ${SITE_WATCH_INTERVAL_S:60}

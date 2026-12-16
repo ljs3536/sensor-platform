@@ -562,7 +562,7 @@ function VibrationGraphs({
         </button>
       </div>
       <MonitorViewPanel kind={kind} factor={computed?.window_factor} />
-      {!computed && <div className="note">진동 계산 서버(compute-ai)에 연결할 수 없어 그래프를 그리지 못했습니다. 수집은 계속됩니다.</div>}
+      {!computed && <div className="note">진동 신호 계산 결과를 불러오지 못해 그래프를 그리지 못했습니다. 수집은 계속됩니다.</div>}
       {computed && <VibResultInfo result={computed} />}
       <div className="grid two">
         <GraphCard title="RAW" series={raw} xLabel={xText(computed?.x_label)} yLabel={yText(computed?.y_label)} height={300} onChart={register("RAW")} />

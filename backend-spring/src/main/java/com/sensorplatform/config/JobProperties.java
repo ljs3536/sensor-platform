@@ -4,12 +4,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * 백그라운드 작업({@code app.jobs.*}) 설정. Phase B에서 Python {@code sensor-compute-ai}로부터 옮겨 온
- * 현장 상태 감시({@code site_watch})와 원본 패킷 보관 삭제({@code retention}) 작업을 켜고 끈다.
+ * 백그라운드 작업({@code app.jobs.*}) 설정.
+ * 현장 상태 감시({@code site_watch}), 원본 패킷 보관 삭제({@code retention}),
+ * 매시간 통계 집계({@code stats}), AI 자동 추론({@code auto_infer}) 작업을 켜고 끈다.
  * <p>
- * 과도기 이중 실행 방지(통합-설계-보완사항 8장): 같은 작업을 Python 워커와 동시에 켜지 않는다.
- * Spring 쪽을 기본 ON, compute 쪽을 기본 OFF로 두고, 되돌릴 때만 양쪽 플래그를 바꾼다.
- * 혹시 둘 다 켜져도 작업 1회 실행마다 MariaDB 이름 잠금을 잡으므로 같은 시각에 두 곳이 동시에 쓰지는 않는다.
+ * 다중 인스턴스 기동 시에도 작업 1회 실행마다 MariaDB 이름 잠금을 잡아 중복 실행을 방지한다.
  */
 @Configuration
 @ConfigurationProperties(prefix = "app.jobs")

@@ -3,14 +3,14 @@
  * - 담당 기능: dB 오프셋 및 주파수(kHz)별 직선 보간 보정표 조회·편집, 공장 기본값 불러오기, 관리자 저장.
  * - 주요 연동 API: `GET /api/analysis/ultrasonic-db`, `PUT /api/analysis/ultrasonic-db`.
  * - 주요 사용처: `pages/SettingsPage.tsx`(초음파 dB 보정 탭), `pages/ModelsPage.tsx`(패킷 그래프 하단 접이식 패널).
- * 저장(ADMIN)하면 ingestor가 바로 다시 읽고 초음파 통계를 다시 집계한다.
+ * 저장(ADMIN)하면 Spring 백엔드에 즉시 반영되고 초음파 통계를 다시 집계한다.
  */
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { ErrorBox, useAction, useLoad } from "./ui";
 
-/** `GET /api/analysis/ultrasonic-db` 응답 타입(현재 설정·공장 기본값·환산 수식·계산 서버 가용성). */
+/** `GET /api/analysis/ultrasonic-db` 응답 타입(현재 설정·공장 기본값·환산 수식·검증 가용성). */
 interface UltraDb {
   config: { offset_db: number; corrections: [number, number][] };
   factory: { offset_db: number; corrections: [number, number][] };
@@ -57,7 +57,7 @@ export default function UltraDbEditor({ onSaved, compact }: { onSaved?: () => vo
       {data.data && (
         <>
           <div className="note">{data.data.formula}</div>
-          {data.data.computeAvailable === false && <div className="error-box">계산 서버에 연결할 수 없어 저장된 값을 보여 줍니다. 저장은 계산 서버가 살아 있어야 합니다.</div>}
+          {data.data.computeAvailable === false && <div className="error-box">보정 설정을 검증할 수 없어 저장된 값을 보여 줍니다.</div>}
           <div className="row" style={{ marginTop: 8 }}>
             <label className="field">
               <span>오프셋 (dB)</span>

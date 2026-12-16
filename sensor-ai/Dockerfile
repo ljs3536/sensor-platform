@@ -26,5 +26,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"
 
-# 워커 풀 및 백그라운드 워커는 단일 프로세스 메모리에서 관리하므로 --workers 1 고정
+# 추론·학습 워커 풀과 진행 상태는 단일 프로세스 메모리에서 관리하므로 --workers 1 고정
 CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--log-level", "info"]

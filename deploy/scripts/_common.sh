@@ -32,7 +32,7 @@ DATA_DIR="$(abs_path "$(env_get DATA_DIR ./data)")"
 BACKUP_DIR="$(abs_path "$(env_get BACKUP_DIR "$DATA_DIR/backup")")"
 MARIADB_CONTAINER="$(env_get MARIADB_CONTAINER sensor-mariadb)"
 SPRING_CONTAINER="$(env_get SPRING_CONTAINER sensor-spring-api)"
-COMPUTE_CONTAINER="$(env_get COMPUTE_CONTAINER sensor-compute-ai)"
+AI_CONTAINER="$(env_get AI_CONTAINER "$(env_get COMPUTE_CONTAINER sensor-ai)")"
 INGESTOR_CONTAINER="$(env_get INGESTOR_CONTAINER sensor-ingestor)"
 
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }

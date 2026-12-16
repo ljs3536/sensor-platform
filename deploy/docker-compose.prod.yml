@@ -7,10 +7,10 @@
 #       data/site_files  평면도·센서 사진     (spring-api 소유)
 #       data/csv         수신 CSV 백업        (ingestor 소유)
 #       data/spool       DB 장애 시 임시 적재  (ingestor 소유)
-#       data/models      AI 모델 파일         (compute-ai 소유)
+#       data/models      AI 모델 파일         (sensor-ai 소유)
 #       data/backup      일일 DB·파일 백업     (scripts/backup_db.sh)
 #       data/mosquitto   테스트 브로커 데이터  (dev 프로필일 때만)
-#   - 내부 서비스(ingestor·compute-ai) 포트는 밖으로 열지 않는다. 외부 진입점은 spring-api 하나
+#   - 내부 서비스(ingestor·sensor-ai) 포트는 밖으로 열지 않는다. 외부 진입점은 spring-api 하나
 #   - 테스트 브로커(mosquitto)는 기본으로 뜨지 않는다(현장 외부 브로커와 충돌 방지).
 #     현장 점검용으로 띄우려면: docker compose --profile dev up -d
 #   - 컨테이너 로그는 크기 제한(10MB × 5개)으로 디스크가 차지 않게 한다
@@ -69,7 +69,7 @@ services:
       SPRING_FLYWAY_ENABLED: "true"
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN을 .env에 지정하세요}
       INGESTOR_URL: http://ingestor:8100
-      COMPUTE_AI_URL: http://compute-ai:8000
+      AI_URL: http://sensor-ai:8000
       SITE_FILES_DIR: /data/site_files
       INIT_ADMIN_USERNAME: ${INIT_ADMIN_USERNAME:-admin}
       INIT_ADMIN_PASSWORD: ${INIT_ADMIN_PASSWORD:?INIT_ADMIN_PASSWORD를 .env에 지정하세요}
@@ -164,9 +164,9 @@ services:
     networks:
       - sensor-net
 
-  compute-ai:
-    image: sensor-compute-ai:${APP_TAG:-latest}
-    container_name: sensor-compute-ai
+  sensor-ai:
+    image: sensor-ai:${APP_TAG:-latest}
+    container_name: sensor-ai
     restart: unless-stopped
     # Phase D4: 순수 AI 추론·학습 엔진(DB 미접근). mariadb·spring-api 기동에 의존하지 않는다.
     environment:
@@ -191,38 +191,8 @@ services:
     networks:
       - sensor-net
 
-  # ── 웹/작업 분리(선택) ─────────────────────────────────────────────────────────
-  # AI 학습 부하가 통계·자동 추론을 방해하면, .env에 COMPUTE_ROLE=api 를 두고 아래 서비스 주석을 풀어
-  # 작업(통계·자동추론)을 별도 컨테이너로 돌린다. 두 컨테이너는 같은 models 폴더를 공유한다.
-  # 현장 감시·보관 삭제는 Phase B부터 spring-api가 하므로 AI 부하와 무관하다.
-  # 통계 재집계·고아 학습 정리의 프로세스 간 경합은 DB 이름 잠금으로 막혀 있다(Phase A ③).
-  #
-  # compute-worker:
-  #   image: sensor-compute-ai:${APP_TAG:-latest}
-  #   container_name: sensor-compute-worker
-  #   restart: unless-stopped
-  #   depends_on:
-  #     mariadb: { condition: service_healthy }
-  #     spring-api: { condition: service_healthy }
-  #   environment:
-  #     TZ: ${TZ:-Asia/Seoul}
-  #     COMPUTE_ROLE: worker
-  #     DB_HOST: mariadb
-  #     DB_PORT: "3306"
-  #     DB_NAME: ${MARIADB_DATABASE:-sensor_platform}
-  #     DB_USER: ${MARIADB_USER:-sensor_app}
-  #     DB_PASSWORD: ${MARIADB_PASSWORD}
-  #     INTERNAL_TOKEN: ${INTERNAL_TOKEN}
-  #     INGESTOR_URL: http://ingestor:8100
-  #     MODEL_DIR: /data/models
-  #     FAST_INFER_WORKERS: ${FAST_INFER_WORKERS:-2}
-  #     AUTO_INFER_MAX_PER_SEC: ${AUTO_INFER_MAX_PER_SEC:-10.0}
-  #     ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
-  #     OMP_NUM_THREADS: "2"
-  #   volumes:
-  #     - ${DATA_DIR:-./data}/models:/data/models
-  #   logging: *default-logging
-  #   networks: [sensor-net]
+  # 참고: Phase B·D 이후 현장 감시·보관 삭제·통계 집계·AI 자동 추론은 모두 spring-api(Java) 내부
+  # 전용 스레드 풀 및 DB 이름 잠금으로 동작하며, sensor-ai는 DB에 연결하지 않는 순수 추론·학습 엔진이다.
 
 networks:
   sensor-net:

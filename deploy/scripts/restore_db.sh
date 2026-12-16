@@ -2,7 +2,7 @@
 # DB 백업 복구 / 복구 리허설.
 #
 #   scripts/restore_db.sh data/backup/db_20261216_040000.sql.gz
-#       운영 DB를 백업 시점으로 되돌린다. 순서: 현재 DB 안전 백업 → 앱 서비스(spring-api·ingestor·compute-ai) 정지
+#       운영 DB를 백업 시점으로 되돌린다. 순서: 현재 DB 안전 백업 → 앱 서비스(spring-api·ingestor·sensor-ai) 정지
 #       → DB 비우고 복구 → 앱 서비스 기동. 수신이 잠시 멈추므로 확인을 묻는다(--yes로 생략).
 #
 #   scripts/restore_db.sh data/backup/db_....sql.gz --target-db sensor_restore_test [--drop-after]
@@ -77,7 +77,7 @@ if [ "$SAFETY" = 1 ]; then
   log "복구 전 현재 DB 안전 백업"
   "$SCRIPT_DIR/backup_db.sh" --db-only
 fi
-APPS=("$SPRING_CONTAINER" "$INGESTOR_CONTAINER" "$COMPUTE_CONTAINER")
+APPS=("$SPRING_CONTAINER" "$INGESTOR_CONTAINER" "$AI_CONTAINER")
 log "앱 서비스 정지: ${APPS[*]}"
 for c in "${APPS[@]}"; do docker stop "$c" >/dev/null 2>&1 || true; done
 restart_apps() {
