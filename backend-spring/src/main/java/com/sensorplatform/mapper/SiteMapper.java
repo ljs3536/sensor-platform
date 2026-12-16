@@ -30,6 +30,12 @@ public interface SiteMapper {
     /** 허용 MAC 집합에 해당하는 센서 배치 좌표만 조회한다. */
     List<Map<String, Object>> selectPlacementsByMacs(@Param("macs") Collection<String> macs);
 
+    /**
+     * 백그라운드 작업 생존 신호({@code worker_heartbeat}) 1행과 DB 시계 기준 경과 초({@code ageS})를 조회한다.
+     * 없으면 {@code null}.
+     */
+    Map<String, Object> selectWorkerHeartbeat(@Param("name") String name);
+
     /** 현장 현황 화면에 표시할 장치별 실시간 상태·임계값·설치 메타·최근 설정을 조회한다. */
     List<Map<String, Object>> selectSiteStatusSensors(
             @Param("isAdmin") boolean isAdmin,

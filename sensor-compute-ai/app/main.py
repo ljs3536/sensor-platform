@@ -76,9 +76,13 @@ def create_app(
     async def lifespan(_app: FastAPI):
         """FastAPI 기동·종료 시 모델 시드 복사, 고아 정리, 워커 4종 및 AI 서브프로세스 풀을 순차 제어한다."""
         logger.info("Starting sensor-compute-ai (COMPUTE_ROLE=%s)", cfg.compute_role)
-        # 기동 시 기본 모델 시드 복사 + (worker/all 역할 시) 고아 training/파일 정리
-        if cfg.run_worker:
+        # 고아 training 행·모델 파일 정리는 학습을 실제로 돌리는 역할(api/all)만 한다.
+        # 웹/작업 분리 시 worker가 정리하면 api에서 진행 중인 학습을 failed로 바꾸고 파일을 지우는 경합이 생긴다.
+        if cfg.run_api:
             ai_service.startup_cleanup()
+        else:
+            model_storage.seed_default_model()
+        if cfg.run_worker:
             if auto_infer_worker is not None:
                 auto_infer_worker.start()
             stats_worker.start()
@@ -86,8 +90,6 @@ def create_app(
                 site_watch_worker.start()
             if retention_worker is not None:
                 retention_worker.start()
-        else:
-            model_storage.seed_default_model()
 
         try:
             yield

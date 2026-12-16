@@ -4,6 +4,14 @@
 <!-- 현장 평면도(floor_plan), 센서 배치(sensor_placement), 실시간 상태(site_state), 상태 이력 알림(site_state_history) MyBatis SQL 매퍼 -->
 <mapper namespace="com.sensorplatform.mapper.SiteMapper">
 
+    <!-- 작업 생존 신호(worker_heartbeat). 경과 시간은 앱 서버 시계가 아니라 DB 시계로 계산해 시계 차이 오판을 막는다. -->
+    <select id="selectWorkerHeartbeat" resultType="java.util.LinkedHashMap">
+        SELECT name, beat_at AS beatAt, interval_s AS intervalS, status, host,
+               TIMESTAMPDIFF(SECOND, beat_at, NOW(3)) AS ageS
+        FROM worker_heartbeat
+        WHERE name = #{name}
+    </select>
+
     <!-- 비관리자 평면도 이미지 접근 검증: 해당 평면도에 허용 MAC이 1개 이상 배치되어 있는지 확인 -->
     <select id="countPlanAccess" resultType="int">
         SELECT COUNT(*)

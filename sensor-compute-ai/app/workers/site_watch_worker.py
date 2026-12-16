@@ -29,6 +29,7 @@ from typing import Any
 from app import limits
 from app.config import Settings, now_kst, parse_dt_naive_kst
 from app.db import Database
+from app.workers.heartbeat import Heartbeat
 
 logger = logging.getLogger("sensor_compute_ai.site_watch")
 
@@ -270,6 +271,7 @@ class SiteWatchWorker:
             self.notifiers.append(WebhookAlertNotifier(settings.alert_webhook_url))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self.heartbeat = Heartbeat(db, "site_watch", settings.site_watch_interval_s, settings.compute_role)
 
     def start(self) -> None:
         """현장 상태 감시 데몬 스레드(`worker-site-watch`)를 시작한다."""
@@ -357,10 +359,23 @@ class SiteWatchWorker:
                         logger.warning("AlertNotifier error: %s", exc)
         return events
 
+    def run_cycle(self) -> tuple[str, dict[str, Any]]:
+        """점검 1회 + 생존 신호. 수신기가 끊겨 점검을 보류한 경우도 신호는 남긴다(status=receiver_down)."""
+        status, detail = "ok", {}
+        try:
+            if not self.is_receiver_connected():
+                status = "receiver_down"
+            else:
+                events = self.check_once(receiver_connected=True)
+                detail = {"events": len(events)}
+        except Exception as exc:
+            logger.warning("SiteWatchWorker error: %s", exc)
+            status, detail = "error", {"error": str(exc)[:200]}
+        self.heartbeat.beat(status, detail, force=True)
+        return status, detail
+
     def _loop(self) -> None:
-        """`site_watch_interval_s` 주기로 `check_once()`를 반복 실행한다."""
+        """`site_watch_interval_s` 주기로 점검을 반복하고 매 주기 생존 신호를 남긴다."""
+        self.heartbeat.beat("starting", force=True)
         while not self._stop.wait(self.settings.site_watch_interval_s):
-            try:
-                self.check_once()
-            except Exception as exc:
-                logger.warning("SiteWatchWorker error: %s", exc)
+            self.run_cycle()

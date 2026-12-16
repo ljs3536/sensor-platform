@@ -14,3 +14,8 @@ backend-spring/src/main/resources/static/
 frontend-react/node_modules/
 frontend-react/dist/
 frontend-react/*.tsbuildinfo
+
+# 납품 번들 산출물 (deploy/scripts/make_bundle.sh)
+dist/
+# 운영 compose 데이터 (deploy/docker-compose.prod.yml)
+deploy/data/

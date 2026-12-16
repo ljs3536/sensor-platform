@@ -162,6 +162,64 @@ class Database:
                 (key, text),
             )
 
+    # ---------------- worker_heartbeat / 프로세스 간 이름 잠금 ----------------
+    def beat(self, name: str, interval_s: float, status: str = "ok", detail: Any = None, host: str = "") -> None:
+        """작업 생존 신호를 `worker_heartbeat`에 UPSERT한다(시각은 DB 시계 `NOW(3)`)."""
+        text = None if detail is None else json.dumps(detail, ensure_ascii=False, separators=(",", ":"), default=str)
+        with self.transaction() as cur:
+            cur.execute(
+                """
+                INSERT INTO worker_heartbeat (name, beat_at, interval_s, status, detail, host)
+                VALUES (%s, NOW(3), %s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE beat_at = NOW(3), interval_s = VALUES(interval_s),
+                    status = VALUES(status), detail = VALUES(detail), host = VALUES(host)
+                """,
+                (name, max(1, int(round(interval_s))), status[:20], text, host[:64]),
+            )
+
+    def get_beat(self, name: str) -> dict[str, Any] | None:
+        """`worker_heartbeat` 1행과 DB 기준 경과 초(`age_s`)를 읽는다."""
+        with self.cursor() as cur:
+            cur.execute(
+                """
+                SELECT name, beat_at, interval_s, status, detail, host,
+                       TIMESTAMPDIFF(MICROSECOND, beat_at, NOW(3)) / 1000000 AS age_s
+                FROM worker_heartbeat WHERE name = %s
+                """,
+                (name,),
+            )
+            row = cur.fetchone()
+        if row is None:
+            return None
+        row["detail"] = _json_loads(row.get("detail"), None)
+        return row
+
+    def _lock_name(self, name: str) -> str:
+        # GET_LOCK 이름은 서버 전역이므로 DB 이름으로 구분한다(최대 64자).
+        return f"{self.settings.db_name}.{name}"[:64]
+
+    def try_named_lock(self, name: str, timeout_s: float = 0.0) -> bool:
+        """현재 스레드 연결로 MariaDB 이름 잠금(`GET_LOCK`)을 시도한다. 연결이 끊기면 잠금도 자동 해제된다."""
+        with self.cursor() as cur:
+            cur.execute("SELECT GET_LOCK(%s, %s) AS got", (self._lock_name(name), max(0.0, float(timeout_s))))
+            row = cur.fetchone()
+        return bool(row and row.get("got") == 1)
+
+    def release_named_lock(self, name: str) -> None:
+        """현재 스레드 연결이 가진 이름 잠금을 푼다(실패는 무시: 연결 종료 시 자동 해제)."""
+        try:
+            with self.cursor() as cur:
+                cur.execute("SELECT RELEASE_LOCK(%s)", (self._lock_name(name),))
+        except Exception:
+            pass
+
+    def named_lock_in_use(self, name: str) -> bool:
+        """어느 프로세스든 이름 잠금을 쥐고 있으면 True."""
+        with self.cursor() as cur:
+            cur.execute("SELECT IS_USED_LOCK(%s) AS holder", (self._lock_name(name),))
+            row = cur.fetchone()
+        return bool(row and row.get("holder"))
+
     # ---------------- packet 조회 ----------------
     def fetch_packets_by_ids(self, packet_ids: list[int]) -> list[dict[str, Any]]:
         """지정한 `packet.id` 목록에 해당하는 패킷 행을 수신 시각(`received_at`, `id`) 오름차순으로 조회한다."""

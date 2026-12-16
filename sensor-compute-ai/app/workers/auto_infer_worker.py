@@ -22,6 +22,7 @@ from typing import Any
 from app.ai.ai_service import AiService
 from app.config import Settings
 from app.db import Database
+from app.workers.heartbeat import Heartbeat
 
 logger = logging.getLogger("sensor_compute_ai.auto_infer_worker")
 
@@ -41,6 +42,7 @@ class AutoInferWorker:
         self._last_infer_ts = 0.0
         self.total_inferred = 0
         self.total_skipped = 0
+        self.heartbeat = Heartbeat(db, "auto_infer", max(5.0, settings.auto_infer_poll_s), settings.compute_role, min_gap_s=15.0)
 
     def start(self) -> None:
         """자동 추론 데몬 스레드(`worker-auto-infer`)를 시작한다(이미 실행 중이면 무시)."""
@@ -133,12 +135,15 @@ class AutoInferWorker:
 
     def _loop(self) -> None:
         """중지 신호 전까지 배치를 반복 처리한다(밀린 배치가 가득 차면 대기 없이 즉시 이어서 처리)."""
+        self.heartbeat.beat("starting", force=True)
         while not self._stop.is_set():
             try:
                 res = self.run_once()
+                self.heartbeat.beat("ok", {"inferred": self.total_inferred, "skipped": self.total_skipped})
                 # 밀린 배치가 가득 찼으면 대기 없이 다음 배치로 계속 따라잡기(속도 제한은 내부 적용)
                 if res["fetched"] >= self.settings.auto_infer_batch_size and res["cursor"] > 0:
                     continue
             except Exception as exc:
                 logger.warning("AutoInferWorker cycle error: %s", exc)
+                self.heartbeat.beat("error", {"error": str(exc)[:200]})
             self._stop.wait(self.settings.auto_infer_poll_s)

@@ -94,6 +94,7 @@ export default function SitePage() {
   const planList = plans.data?.plans || [];
   const placements = plans.data?.placements || [];
   const receiver = status.data?.receiver;
+  const watcher = status.data?.watcherHealth;
 
   useEffect(() => {
     if (!planList.length) return;
@@ -269,6 +270,19 @@ export default function SitePage() {
           실시간 수신 연결이 꺼져 있습니다({receiver.active ? "재연결 시도 중" : "연결 끊김"}).{" "}
           {canOperate && <Link to="/monitor">센서 수신 모니터에서 연결 확인 →</Link>}
         </div>
+      )}
+
+      {watcher && !watcher.alive && (
+        <div className="site-banner danger" role="alert">
+          <b>현장 상태 감시 중단</b> — {watcher.lastCheckedAt ? `마지막 점검 ${fmtTime(watcher.lastCheckedAt)} (${ago(watcher.lastCheckedAt)})` : "점검 기록이 없습니다"}.
+          {" "}표시된 센서 상태·알림이 최신이 아닐 수 있습니다. 계산 서버(sensor-compute-ai) 상태를 확인하세요.
+        </div>
+      )}
+      {watcher && watcher.alive && watcher.status === "receiver_down" && receiver?.connected && (
+        <div className="site-banner">수신 연결 확인 중이라 감시가 상태 판정을 잠시 보류했습니다. 다음 점검에서 갱신됩니다.</div>
+      )}
+      {watcher && watcher.alive && watcher.status === "error" && (
+        <div className="site-banner">현장 상태 감시 중 오류가 났습니다(마지막 시도 {watcher.lastCheckedAt ? fmtTime(watcher.lastCheckedAt) : "-"}). 다음 점검에서 다시 시도합니다.</div>
       )}
 
       <ErrorBox error={status.error || plans.error} onRetry={() => (status.reload(), plans.reload())} />

@@ -5,6 +5,7 @@ import com.sensorplatform.client.InternalApiClient;
 import com.sensorplatform.error.ApiException;
 import com.sensorplatform.mapper.SiteMapper;
 import com.sensorplatform.security.AppUserPrincipal;
+import com.sensorplatform.support.Values;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -80,8 +81,14 @@ public class SiteService {
     public Map<String, Object> buildStatus(AppUserPrincipal user) {
         Map<String, Object> receiver = fetchReceiverBadge();
         Set<String> allowed = user.isAdmin() ? Set.of() : access.allowedMacs(user);
+        Map<String, Object> watcher = watcherHealth();
         if (!user.isAdmin() && allowed.isEmpty()) {
-            return Map.of("receiver", receiver, "sensors", List.of(), "counts", Map.of("total", 0));
+            Map<String, Object> empty = new LinkedHashMap<>();
+            empty.put("receiver", receiver);
+            empty.put("sensors", List.of());
+            empty.put("counts", Map.of("total", 0));
+            empty.put("watcherHealth", watcher);
+            return empty;
         }
 
         List<Map<String, Object>> rows = siteMapper.selectSiteStatusSensors(user.isAdmin(), allowed);
@@ -99,7 +106,52 @@ public class SiteService {
         counts.put("total", rows.size());
         counts.put("state", byState);
 
-        return Map.of("receiver", receiver, "sensors", rows, "counts", counts);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("receiver", receiver);
+        out.put("sensors", rows);
+        out.put("counts", counts);
+        out.put("watcherHealth", watcher);
+        return out;
+    }
+
+    /** 감시 중단 판정 하한(초). 주기가 짧아도 일시적 DB 지연으로 경고가 깜빡이지 않게 한다. */
+    static final long WATCHER_STALE_MIN_S = 120L;
+
+    /**
+     * 현장 상태 감시 작업의 생존 여부(통합-설계-보완사항 3.2).
+     * <ul>
+     *   <li>{@code alive}: 마지막 신호가 max(4 × 주기, 120초) 이내</li>
+     *   <li>{@code status}: ok · starting · receiver_down(수신 끊김으로 점검 보류) · error · unknown(기록 없음)</li>
+     * </ul>
+     * 신호 테이블 조회가 실패해도 현황 화면은 계속 보이도록 {@code unknown}으로 돌려준다.
+     */
+    Map<String, Object> watcherHealth() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        Map<String, Object> row = null;
+        try {
+            row = siteMapper.selectWorkerHeartbeat("site_watch");
+        } catch (RuntimeException ex) {
+            row = null;
+        }
+        if (row == null) {
+            out.put("alive", false);
+            out.put("status", "unknown");
+            out.put("lastCheckedAt", null);
+            out.put("staleSeconds", null);
+            out.put("intervalSeconds", null);
+            out.put("thresholdSeconds", WATCHER_STALE_MIN_S);
+            return out;
+        }
+        long age = row.get("ageS") instanceof Number n ? n.longValue() : Long.MAX_VALUE;
+        long interval = row.get("intervalS") instanceof Number n ? n.longValue() : 60L;
+        long threshold = Math.max(4L * interval, WATCHER_STALE_MIN_S);
+        out.put("alive", age <= threshold);
+        out.put("status", row.get("status") == null ? "unknown" : String.valueOf(row.get("status")));
+        out.put("lastCheckedAt", Values.fmt(Values.toLdt(row.get("beatAt"))));
+        out.put("staleSeconds", age == Long.MAX_VALUE ? null : age);
+        out.put("intervalSeconds", interval);
+        out.put("thresholdSeconds", threshold);
+        return out;
     }
 
     /**

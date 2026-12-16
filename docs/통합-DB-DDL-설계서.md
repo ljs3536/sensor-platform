@@ -6,7 +6,7 @@
 
 ---
 
-## 1. 테이블 목록 요약 (총 26개)
+## 1. 테이블 목록 요약 (총 27개)
 
 | 도메인 | 테이블 수 | 테이블 목록 | 핵심 역할 |
 | --- | :-: | --- | --- |
@@ -16,7 +16,7 @@
 | **센서 현황·평면도** | 4 | `floor_plan`, `sensor_placement`, `site_state`, `site_state_history` | 평면도, 배치(`mac` 단일 PK), 현재 상태, 변화 이력 + 조치 메모(`ack_note`) |
 | **진동 통계** | 4 | `stat_profile`, `measurement`, `srss_limit`, `stat_meta` | ISO 20816-3 기준 버전, 1시간 SRSS 통계, MAC별 평가 구간, 집계 메타 |
 | **진단모델·초음파 통계** | 5 | `ai_model`, `ai_model_packet`, `ai_infer`, `ultra_stat`, `ultra_stat_meta` | 진단모델, 학습 패킷 목록, 자동/수동 추론 이력(보존 정책), 초음파 1시간 통계·메타 |
-| **통합 워커 커서** | 1 | `worker_cursor` | 자동 추론·진동 통계·초음파 통계의 마지막 처리 `packet.id` 통합 관리 |
+| **통합 워커 커서·생존 신호** | 2 | `worker_cursor`, `worker_heartbeat` | 자동 추론·진동 통계·초음파 통계의 마지막 처리 `packet.id` 통합 관리, 백그라운드 작업 생존 신호(`V3`, 감시 중단 판정) |
 
 ---
 
@@ -478,6 +478,21 @@ ALTER TABLE app_user DROP CONSTRAINT IF EXISTS chk_app_user_role;
 ALTER TABLE app_user MODIFY COLUMN role VARCHAR(32) NOT NULL;
 ALTER TABLE app_user
     ADD CONSTRAINT fk_app_user_role FOREIGN KEY (role) REFERENCES app_role(code);
+```
+
+### 3.3 작업 생존 신호 (`V3__worker_heartbeat.sql`, Phase A)
+
+각 백그라운드 작업(`site_watch`, `stats`, `stats_rebuild`, `retention`, `auto_infer`)이 주기마다 1행을 갱신합니다. `GET /api/site/status`의 `watcherHealth`는 `site_watch` 행의 경과 시간(DB 시계 기준)이 `max(4 × interval_s, 120초)`를 넘으면 감시 중단으로 판정합니다([통합-설계-보완사항.md](./통합-설계-보완사항.md) 3.2절).
+
+```sql
+CREATE TABLE worker_heartbeat (
+    name       VARCHAR(40)  CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+    beat_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    interval_s INT          NOT NULL DEFAULT 60,
+    status     VARCHAR(20)  NOT NULL DEFAULT 'ok',   -- ok · starting · receiver_down · error · running · idle
+    detail     JSON         NULL,
+    host       VARCHAR(64)  NOT NULL DEFAULT ''     -- 컨테이너 호스트명:역할
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
 ---

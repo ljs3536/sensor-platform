@@ -8,6 +8,9 @@
 3. 초음파 dB 보정 설정 해시(`config_hash`) 변경을 감지하면 자동으로 `ultra_stat` 전체 재집계를 수행한다.
 4. 진동 통계 갱신 후 영향받은 장치의 `device.last_measurement_id` 캐시를 최신 `measurement.id`로 동기화한다.
 5. `POST /internal/stats/rebuild` 요청을 받아 비동기 전체 재집계를 단일 실행으로 조율한다.
+6. 웹/작업 분리(`COMPUTE_ROLE=api|worker`) 시에도 두 프로세스가 같은 통계를 동시에 쓰지 않도록
+   MariaDB 이름 잠금(`stats_compute`: 증분·재집계 직렬화, `stats_rebuild`: 재집계 1건)으로 조율하고,
+   재집계 진행 여부는 잠금 보유 여부로 판정해 어느 프로세스에서 조회해도 같게 보인다.
 
 주요 연동 대상:
 - MariaDB(`packet`, `measurement`, `ultra_stat`, `stat_profile`, `stat_meta`, `ultra_stat_meta`, `worker_cursor`, `device`),
@@ -21,6 +24,7 @@ import json
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -28,6 +32,7 @@ import numpy as np
 
 from app import ultrasonic_db
 from app.config import Settings, format_dt_ms, format_hour_dt, now_kst, parse_dt_naive_kst
+from app.workers.heartbeat import Heartbeat
 from app.db import Database
 from app.decode import decode_ultrasonic_hex, group_adxl_complete_sets
 from app.vibration_service import (
@@ -255,6 +260,11 @@ def _hour_range(hour_str: str) -> tuple[str, str]:
     return format_dt_ms(start), format_dt_ms(end)
 
 
+LOCK_COMPUTE = "stats_compute"
+LOCK_REBUILD = "stats_rebuild"
+COMPUTE_LOCK_WAIT_S = 600.0
+
+
 class StatsWorker:
     """진동/초음파 통합 매시간 통계 워커 + 비동기 재집계 관리자."""
 
@@ -268,14 +278,42 @@ class StatsWorker:
         self._rebuild_lock = threading.Lock()
         self._rebuilding = False
         self._rebuild_target = ""
+        role = getattr(settings, "compute_role", "all")
+        self.heartbeat = Heartbeat(db, "stats", settings.stats_poll_s, role)
+        self.rebuild_beat = Heartbeat(db, "stats_rebuild", settings.stats_poll_s, role)
+
+    @contextmanager
+    def _compute_guard(self, wait: bool):
+        """같은 프로세스(스레드 락) + 다른 프로세스(DB 이름 잠금) 모두에서 통계 계산을 1건으로 직렬화한다.
+
+        증분(`wait=False`)은 잠금이 바쁘면 이번 주기를 건너뛰고(재집계가 어차피 다 덮음),
+        재집계(`wait=True`)는 진행 중인 증분이 끝날 때까지 최대 10분 기다린다.
+        """
+        with self._compute_lock:
+            got = self.db.try_named_lock(LOCK_COMPUTE, COMPUTE_LOCK_WAIT_S if wait else 0.0)
+            try:
+                yield got
+            finally:
+                if got:
+                    self.db.release_named_lock(LOCK_COMPUTE)
 
     def status(self) -> dict[str, Any]:
         """현재 비동기 재집계 진행 여부와 진동·초음파 최근 통계 갱신 시각을 반환한다."""
         vibe_meta = self.db.get_stat_meta("stat_meta", "updated_at")
         ultra_meta = self.db.get_stat_meta("ultra_stat_meta", "updated_at")
+        rebuilding, target = self._rebuilding, self._rebuild_target
+        if not rebuilding:
+            # 다른 프로세스(웹/작업 분리 시)가 재집계 중인지: 잠금 보유 여부가 기준
+            try:
+                if self.db.named_lock_in_use(LOCK_REBUILD):
+                    rebuilding = True
+                    beat = self.db.get_beat("stats_rebuild") or {}
+                    target = str((beat.get("detail") or {}).get("target") or "")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("stats rebuild lock check failed: %s", exc)
         return {
-            "rebuilding": self._rebuilding,
-            "rebuild_target": self._rebuild_target,
+            "rebuilding": rebuilding,
+            "rebuild_target": target,
             "vibration_updated_at": vibe_meta["value"] if vibe_meta else "",
             "ultrasonic_updated_at": ultra_meta["value"] if ultra_meta else "",
         }
@@ -314,7 +352,9 @@ class StatsWorker:
         `ultrasonic_db` 설정 해시가 변경되었거나 `full_rebuild=True`이면 기존 `ultra_stat`과 커서를 초기화하고
         전체 이력을 다시 집계한다.
         """
-        with self._compute_lock:
+        with self._compute_guard(full_rebuild) as locked:
+            if not locked:
+                return {"skipped": "busy"}
             db_cfg = ultrasonic_db.load_config(self.db)
             cfg_hash = _ultra_config_hash(db_cfg)
             stored_hash_row = self.db.get_stat_meta("ultra_stat_meta", "config_hash")
@@ -436,7 +476,9 @@ class StatsWorker:
 
         갱신된 장치의 `device.last_measurement_id` 캐시도 최신 `measurement.id`로 함께 동기화한다.
         """
-        with self._compute_lock:
+        with self._compute_guard(full_rebuild) as locked:
+            if not locked:
+                return {"skipped": "busy"}
             profile_id, profile_settings = self._ensure_stat_profile()
             if full_rebuild:
                 with self.db.transaction() as cur:
@@ -570,7 +612,8 @@ class StatsWorker:
     def trigger_rebuild_async(self, target: str = "all") -> bool:
         """지정 대상(`vibration`/`ultrasonic`/`all`)의 전체 재집계를 백그라운드 스레드로 1건 시작한다.
 
-        이미 다른 재집계가 실행 중이면 `False`를 반환한다(API에서 HTTP 409 변환).
+        이 프로세스나 다른 프로세스(웹/작업 분리 시)에서 이미 재집계 중이면 `False`(API에서 HTTP 409).
+        단일 실행 판정은 DB 이름 잠금(`stats_rebuild`)이 기준이며, 잠금을 얻었는지 확인한 뒤 반환한다.
         """
         t = str(target or "all").strip().lower()
         if t not in ("vibration", "ultrasonic", "all"):
@@ -581,25 +624,46 @@ class StatsWorker:
             self._rebuilding = True
             self._rebuild_target = t
 
+        decided = threading.Event()
+        outcome = {"started": False}
+
         def _run() -> None:
+            got = False
             try:
+                got = self.db.try_named_lock(LOCK_REBUILD, 0.0)
+                outcome["started"] = got
+                decided.set()
+                if not got:
+                    return
+                self.rebuild_beat.beat("running", {"target": t}, force=True)
                 if t in ("vibration", "all"):
                     self.update_vibration(full_rebuild=True)
                 if t in ("ultrasonic", "all"):
                     self.update_ultrasonic(full_rebuild=True)
+                self.rebuild_beat.beat("ok", {"target": t}, force=True)
             except Exception as exc:
                 logger.exception("Stats rebuild(%s) failed: %s", t, exc)
+                self.rebuild_beat.beat("error", {"target": t, "error": str(exc)[:200]}, force=True)
             finally:
+                decided.set()
+                if got:
+                    self.db.release_named_lock(LOCK_REBUILD)
+                # 재집계 스레드의 전용 DB 연결을 닫는다(스레드마다 연결이 남지 않게).
+                close = getattr(self.db, "close_thread_conn", None)
+                if callable(close):
+                    close()
                 with self._rebuild_lock:
                     self._rebuilding = False
                     self._rebuild_target = ""
 
         threading.Thread(target=_run, name=f"stats-rebuild-{t}", daemon=True).start()
-        return True
+        decided.wait(10.0)
+        return bool(outcome["started"])
 
     def _loop(self) -> None:
         """기동 시 초기 증분 집계 후 `stats_poll_s` 주기로 정각 경과 및 초음파 설정 변경을 감시한다."""
         # 기동 시 초기 증분(또는 설정 변경 시 자동 재계산) 1회 수행
+        self.heartbeat.beat("starting", force=True)
         try:
             self.update_vibration(full_rebuild=False)
             self.update_ultrasonic(full_rebuild=False)
@@ -622,5 +686,7 @@ class StatsWorker:
                 hash_changed = stored_hash is None or str(stored_hash.get("value") or "") != cfg_hash
                 if u_last < hour_now or hash_changed:
                     self.update_ultrasonic(full_rebuild=hash_changed)
+                self.heartbeat.beat("ok", force=True)
             except Exception as exc:
                 logger.warning("Hourly stats scheduler error: %s", exc)
+                self.heartbeat.beat("error", {"error": str(exc)[:200]}, force=True)

@@ -693,3 +693,7 @@ fieldset.profile-group legend { font-size: 12px; font-weight: 700; color: var(--
 @keyframes train-slide { from { left: -30%; } to { left: 100%; } }
 /* 빠른 진동 통계 팝업은 플로팅 센서 카드(z 70) 위에 */
 .site-stat-layer { position: relative; z-index: 90; }
+
+/* 현장 상태 감시 중단 경고(worker_heartbeat 기준) */
+.site-banner.danger { background: #fdecec; color: #a61b1b; border-color: #f2b8b8; }
+html[data-theme="dark"] .site-banner.danger, html[data-theme="gray"] .site-banner.danger { background: #3a1515; color: #ff9c9c; border-color: #6b2323; }

@@ -102,9 +102,45 @@ class FakeDatabase:
         self.deleted_batches: list[tuple[int, int]] = []
         self._next_infer_id = 1
         self._lock = threading.Lock()
+        self.beats = {}
 
     def ping(self) -> bool:
         return True
+
+    # worker_heartbeat / 이름 잠금 (프로세스 간 잠금은 공유 dict로 모사)
+    beats: dict[str, dict[str, Any]] = {}
+
+    def beat(self, name: str, interval_s: float, status: str = "ok", detail: Any = None, host: str = "") -> None:
+        self.beats[name] = {"name": name, "interval_s": interval_s, "status": status, "detail": detail, "host": host, "age_s": 0}
+
+    def get_beat(self, name: str) -> dict[str, Any] | None:
+        return self.beats.get(name)
+
+    _named_locks: dict[str, int] = {}
+
+    def try_named_lock(self, name: str, timeout_s: float = 0.0) -> bool:
+        me = threading.get_ident()
+        deadline = time.monotonic() + timeout_s
+        while True:
+            with self._lock:
+                holder = self._named_locks.get(name)
+                if holder is None or holder == me:
+                    self._named_locks[name] = me
+                    return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+
+    def release_named_lock(self, name: str) -> None:
+        with self._lock:
+            if self._named_locks.get(name) == threading.get_ident():
+                self._named_locks.pop(name, None)
+
+    def named_lock_in_use(self, name: str) -> bool:
+        return name in self._named_locks
+
+    def close_thread_conn(self) -> None:
+        return None
 
     def get_setting(self, key: str, default: Any = None) -> Any:
         return self.settings_map.get(key, default)
@@ -434,11 +470,6 @@ class TestAiAutoInferAndHttpApi(unittest.TestCase):
                     "id": pid, "mac": "U1", "received_at": f"2026-12-15 10:0{pid}:00.000",
                     "sensor_type": "ULTRASONIC", "sensor_data_hex": _make_ultra_hex(0.5 + pid * 0.01),
                 }
-            db.models[2] = {
-                "id": 2, "name": "전용모델1", "mac": "U1", "file_key": "m_0123456789abcdef0123456789abcdef",
-                "params": '{"epochs": 2}', "threshold": None, "status": "training",
-            }
-
             cfg = _make_settings(Path(tmp), role="api")
             app = create_app(cfg, db=db)  # type: ignore[arg-type]
 
@@ -500,6 +531,11 @@ class TestAiAutoInferAndHttpApi(unittest.TestCase):
                     self.assertEqual(db.ai_infers[0]["created_by"], 7)
 
                 # 3) /internal/ai/train (202 Accepted -> 비동기 완료 후 ai_model='ready')
+                # Spring은 training 행을 만든 직후 학습을 요청한다(기동 전부터 있던 training 행은 고아로 정리되므로 여기서 만든다).
+                db.models[2] = {
+                    "id": 2, "name": "전용모델1", "mac": "U1", "file_key": "m_0123456789abcdef0123456789abcdef",
+                    "params": '{"epochs": 2}', "threshold": None, "status": "training",
+                }
                 req = urllib.request.Request(
                     f"{base}/internal/ai/train",
                     data=json.dumps({"modelId": 2, "packetIds": [1, 2, 3, 4, 5, 6, 7]}).encode(),

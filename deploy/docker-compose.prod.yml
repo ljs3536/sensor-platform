@@ -1,0 +1,228 @@
+# 통합 센서 플랫폼 — 현장 운영용 compose (통합-설계-보완사항 6장 · Phase A)
+#
+# 개발용 docker-compose.yml과 다른 점
+#   - 소스에서 빌드하지 않고 미리 만든 이미지(make_bundle.sh로 납품한 tar)를 쓴다: image 태그 = APP_TAG
+#   - 모든 데이터를 이 파일 옆 ./data 한 디렉터리에 둔다(bind mount). 서버 이관 = ./data 복사
+#       data/mariadb     DB 파일            (mariadb)
+#       data/site_files  평면도·센서 사진     (spring-api 소유)
+#       data/csv         수신 CSV 백업        (ingestor 소유)
+#       data/spool       DB 장애 시 임시 적재  (ingestor 소유)
+#       data/models      AI 모델 파일         (compute-ai 소유)
+#       data/backup      일일 DB·파일 백업     (scripts/backup_db.sh)
+#       data/mosquitto   테스트 브로커 데이터  (dev 프로필일 때만)
+#   - 내부 서비스(ingestor·compute-ai) 포트는 밖으로 열지 않는다. 외부 진입점은 spring-api 하나
+#   - 테스트 브로커(mosquitto)는 기본으로 뜨지 않는다(현장 외부 브로커와 충돌 방지).
+#     현장 점검용으로 띄우려면: docker compose --profile dev up -d
+#   - 컨테이너 로그는 크기 제한(10MB × 5개)으로 디스크가 차지 않게 한다
+#
+# 실행: (이 파일이 납품 번들에서는 docker-compose.yml 이름으로 들어간다)
+#   cp .env.example .env   # 비밀번호·토큰 변경 필수
+#   docker compose up -d
+#
+# 데이터 경로를 바꾸려면 .env의 DATA_DIR(기본 ./data)을 지정한다.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  mariadb:
+    image: mariadb:11
+    container_name: sensor-mariadb
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?MARIADB_ROOT_PASSWORD를 .env에 지정하세요}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-sensor_platform}
+      MARIADB_USER: ${MARIADB_USER:-sensor_app}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:?MARIADB_PASSWORD를 .env에 지정하세요}
+    ports:
+      # 현장 점검용(서버 안에서만). 외부 공개 금지
+      - "127.0.0.1:${MARIADB_HOST_PORT:-13306}:3306"
+    volumes:
+      - ${DATA_DIR:-./data}/mariadb:/var/lib/mysql
+      - ./mariadb/conf.d/custom.cnf:/etc/mysql/conf.d/custom.cnf:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    logging: *default-logging
+    networks:
+      - sensor-net
+
+  spring-api:
+    image: sensor-spring-api:${APP_TAG:-latest}
+    container_name: sensor-spring-api
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      SPRING_DATASOURCE_URL: jdbc:mariadb://mariadb:3306/${MARIADB_DATABASE:-sensor_platform}?useUnicode=true&characterEncoding=utf8mb4&timezone=+09:00&connectionTimeZone=Asia/Seoul&forceConnectionTimeZoneToSession=true
+      SPRING_DATASOURCE_USERNAME: ${MARIADB_USER:-sensor_app}
+      SPRING_DATASOURCE_PASSWORD: ${MARIADB_PASSWORD}
+      SPRING_FLYWAY_ENABLED: "true"
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN을 .env에 지정하세요}
+      INGESTOR_URL: http://ingestor:8100
+      COMPUTE_AI_URL: http://compute-ai:8000
+      SITE_FILES_DIR: /data/site_files
+      INIT_ADMIN_USERNAME: ${INIT_ADMIN_USERNAME:-admin}
+      INIT_ADMIN_PASSWORD: ${INIT_ADMIN_PASSWORD:?INIT_ADMIN_PASSWORD를 .env에 지정하세요}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SESSION_TIMEOUT: ${SESSION_TIMEOUT:-8h}
+      JAVA_OPTS: ${SPRING_JAVA_OPTS:--XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0}
+    ports:
+      # 유일한 외부 진입점. 현장 PC에서 접속하려면 SPRING_HOST_BIND=0.0.0.0
+      - "${SPRING_HOST_BIND:-0.0.0.0}:${SPRING_HOST_PORT:-18083}:8083"
+    volumes:
+      - ${DATA_DIR:-./data}/site_files:/data/site_files
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8083/api/health/ready"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 60s
+    logging: *default-logging
+    networks:
+      - sensor-net
+
+  # 현장 점검용 테스트 브로커. 기본 기동 대상이 아니다(--profile dev 일 때만).
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: sensor-mosquitto
+    profiles: ["dev"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MOSQUITTO_HOST_PORT:-11883}:1883"
+    volumes:
+      - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ${DATA_DIR:-./data}/mosquitto:/mosquitto/data
+    logging: *default-logging
+    networks:
+      - sensor-net
+
+  ingestor:
+    image: sensor-ingestor:${APP_TAG:-latest}
+    container_name: sensor-ingestor
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      # 첫 기동 때 스키마(Flyway) 준비를 기다린다. Phase B에서 이 의존을 없앤다(보완사항 6장 기동 의존성 분리).
+      spring-api:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      DB_HOST: mariadb
+      DB_PORT: "3306"
+      DB_NAME: ${MARIADB_DATABASE:-sensor_platform}
+      DB_USER: ${MARIADB_USER:-sensor_app}
+      DB_PASSWORD: ${MARIADB_PASSWORD}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      CSV_DIR: /data/csv
+      SPOOL_DIR: /data/spool
+      DEDUP_BUCKET_MODE: ${DEDUP_BUCKET_MODE:-day}
+      SPOOL_REPLAY_INTERVAL_S: ${SPOOL_REPLAY_INTERVAL_S:-2.0}
+      PUBACK_DEADLINE_S: ${PUBACK_DEADLINE_S:-15.0}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-sensor-ingestor}
+      MQTT_CLEAN_SESSION: ${MQTT_CLEAN_SESSION:-false}
+    volumes:
+      - ${DATA_DIR:-./data}/csv:/data/csv
+      - ${DATA_DIR:-./data}/spool:/data/spool
+    extra_hosts:
+      # 같은 서버에서 도는 현장 브로커에 붙을 때: 브로커 주소 host.docker.internal
+      - "host.docker.internal:host-gateway"
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health/live', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging
+    networks:
+      - sensor-net
+
+  compute-ai:
+    image: sensor-compute-ai:${APP_TAG:-latest}
+    container_name: sensor-compute-ai
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      spring-api:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      # all: API + 백그라운드 작업 한 컨테이너(기본). 웹/작업 분리는 아래 compute-worker 주석 참고
+      COMPUTE_ROLE: ${COMPUTE_ROLE:-all}
+      DB_HOST: mariadb
+      DB_PORT: "3306"
+      DB_NAME: ${MARIADB_DATABASE:-sensor_platform}
+      DB_USER: ${MARIADB_USER:-sensor_app}
+      DB_PASSWORD: ${MARIADB_PASSWORD}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      INGESTOR_URL: http://ingestor:8100
+      MODEL_DIR: /data/models
+      FAST_INFER_WORKERS: ${FAST_INFER_WORKERS:-2}
+      FAST_TRAIN_WORKERS: ${FAST_TRAIN_WORKERS:-1}
+      AUTO_INFER_MAX_PER_SEC: ${AUTO_INFER_MAX_PER_SEC:-10.0}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+    volumes:
+      - ${DATA_DIR:-./data}/models:/data/models
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *default-logging
+    networks:
+      - sensor-net
+
+  # ── 웹/작업 분리(선택) ─────────────────────────────────────────────────────────
+  # AI 학습 부하가 현장 감시·통계를 방해하면, .env에 COMPUTE_ROLE=api 를 두고 아래 서비스 주석을 풀어
+  # 작업(감시·통계·보관·자동추론)을 별도 컨테이너로 돌린다. 두 컨테이너는 같은 models 폴더를 공유한다.
+  # 통계 재집계·고아 학습 정리의 프로세스 간 경합은 DB 이름 잠금으로 막혀 있다(Phase A ③).
+  #
+  # compute-worker:
+  #   image: sensor-compute-ai:${APP_TAG:-latest}
+  #   container_name: sensor-compute-worker
+  #   restart: unless-stopped
+  #   depends_on:
+  #     mariadb: { condition: service_healthy }
+  #     spring-api: { condition: service_healthy }
+  #   environment:
+  #     TZ: ${TZ:-Asia/Seoul}
+  #     COMPUTE_ROLE: worker
+  #     DB_HOST: mariadb
+  #     DB_PORT: "3306"
+  #     DB_NAME: ${MARIADB_DATABASE:-sensor_platform}
+  #     DB_USER: ${MARIADB_USER:-sensor_app}
+  #     DB_PASSWORD: ${MARIADB_PASSWORD}
+  #     INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+  #     INGESTOR_URL: http://ingestor:8100
+  #     MODEL_DIR: /data/models
+  #     FAST_INFER_WORKERS: ${FAST_INFER_WORKERS:-2}
+  #     AUTO_INFER_MAX_PER_SEC: ${AUTO_INFER_MAX_PER_SEC:-10.0}
+  #     ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+  #     OMP_NUM_THREADS: "2"
+  #   volumes:
+  #     - ${DATA_DIR:-./data}/models:/data/models
+  #   logging: *default-logging
+  #   networks: [sensor-net]
+
+networks:
+  sensor-net:
+    name: sensor-platform-net
+    driver: bridge

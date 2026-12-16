@@ -91,6 +91,18 @@ export interface SiteStatus {
   sensors: SiteSensor[];
   counts: { total: number; state?: Record<string, number> };
   receiver: { connected: boolean; active: boolean; dbOk: boolean };
+  /** 현장 상태 감시 작업 생존 신호(worker_heartbeat). 없으면 구버전 서버. */
+  watcherHealth?: WatcherHealth;
+}
+
+export interface WatcherHealth {
+  alive: boolean;
+  /** ok · starting · receiver_down(수신 끊김으로 점검 보류) · error · unknown(기록 없음) */
+  status: string;
+  lastCheckedAt: string | null;
+  staleSeconds: number | null;
+  intervalSeconds: number | null;
+  thresholdSeconds: number;
 }
 
 /** 평면도 메타 정보(`GET /api/site/plans`). */

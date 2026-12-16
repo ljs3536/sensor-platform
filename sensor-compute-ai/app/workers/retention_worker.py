@@ -19,6 +19,7 @@ from typing import Any
 
 from app.config import Settings, now_kst
 from app.db import Database
+from app.workers.heartbeat import Heartbeat
 
 logger = logging.getLogger("sensor_compute_ai.retention_worker")
 
@@ -33,6 +34,7 @@ class RetentionWorker:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_run_date = ""
+        self.heartbeat = Heartbeat(db, "retention", 60.0, settings.compute_role, min_gap_s=300.0)
 
     def start(self) -> None:
         """보관 삭제 스케줄러 데몬 스레드(`worker-retention`)를 시작한다."""
@@ -82,12 +84,16 @@ class RetentionWorker:
 
     def _loop(self) -> None:
         """60초 주기로 KST 시각을 확인해 지정 시(`retention_run_hour`)에 하루 1회 `run_once()`를 실행한다."""
+        self.heartbeat.beat("starting", force=True)
         while not self._stop.wait(60.0):
             try:
                 now = now_kst()
                 today = now.strftime("%Y-%m-%d")
                 if now.hour == self.settings.retention_run_hour and self._last_run_date != today:
                     self._last_run_date = today
-                    self.run_once()
+                    res = self.run_once()
+                    self.heartbeat.beat("ok", {"lastRun": today, "deleted": res.get("deleted", 0)}, force=True)
+                else:
+                    self.heartbeat.beat("idle", {"lastRun": self._last_run_date})
             except Exception as exc:
                 logger.warning("RetentionWorker error: %s", exc)
