@@ -12,12 +12,22 @@ public interface JobLock {
 
     <T> Optional<T> run(String name, Supplier<T> work);
 
-    /** 기다리지 않고 바로 포기하는 MariaDB 이름 잠금. */
+    /** 지정 시간(초)까지 대기하며 잠금을 잡는다(기본 구현은 즉시 시도 {@link #run(String, Supplier)}로 위임). */
+    default <T> Optional<T> run(String name, int waitSeconds, Supplier<T> work) {
+        return run(name, work);
+    }
+
+    /** MariaDB 이름 잠금 구현체. */
     static JobLock mariadb(JobDatabase db) {
         return new JobLock() {
             @Override
             public <T> Optional<T> run(String name, Supplier<T> work) {
                 return db.withNamedLock(name, 0, work);
+            }
+
+            @Override
+            public <T> Optional<T> run(String name, int waitSeconds, Supplier<T> work) {
+                return db.withNamedLock(name, waitSeconds, work);
             }
         };
     }

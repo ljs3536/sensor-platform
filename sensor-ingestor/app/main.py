@@ -35,6 +35,7 @@ from app.csv_writer import CsvWriter
 from app.db_writer import DbWriter
 from app.decode import ADXL_PROFILE_LABELS, PIEZO_PROFILE_LABELS
 from app.ingestor_service import IngestorService
+from app.live_push import LivePusher
 from app.spool import SpoolStore
 
 logging.basicConfig(
@@ -68,18 +69,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             svc.log(text, mac=mac, level=level)
 
     db_writer = DbWriter(cfg, spool, on_log=_on_db_log)
-    service = IngestorService(cfg, db_writer, csv_writer)
+    live = LivePusher(cfg.spring_internal_url, cfg.internal_token)
+    service = IngestorService(cfg, db_writer, csv_writer, live=live)
     service_holder["service"] = service
     csv_importer = CsvImportJob(db_writer, cfg.csv_dir)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         """FastAPI 서버 기동 시 자동 연결/설정을 로드하고 종료 시 MQTT·CSV·DB 큐를 안전 종료한다."""
+        live.start()
         service.startup()
         try:
             yield
         finally:
             service.shutdown()
+            live.stop()
 
     app = FastAPI(title="sensor-ingestor", version="1.0.0", lifespan=lifespan)
     app.state.settings = cfg
@@ -87,6 +91,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.db_writer = db_writer
     app.state.csv_writer = csv_writer
     app.state.service = service
+    app.state.live = live
     app.state.csv_importer = csv_importer
 
     def verify_internal_token(x_internal_token: str | None = Header(default=None, alias="X-Internal-Token")) -> None:
@@ -191,13 +196,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"payload": payload, "bytes": len(text.encode("utf-8")) + 1, "note": note}
-
-    @app.post("/internal/ingestor/reload-config", dependencies=[Depends(verify_internal_token)])
-    def internal_reload_config() -> dict[str, Any]:
-        """DB의 `app_setting.ultrasonic_db` 보정 설정을 즉시 다시 읽어 실시간 dB 계산 캐시에 반영한다."""
-        cfg_loaded = service.reload_ultrasonic_db_config()
-        service.log("초음파 dB 보정 설정 리로드 완료")
-        return {"ok": True, "ultrasonic_db": cfg_loaded}
 
     @app.get("/internal/ingestor/import/csv/status", dependencies=[Depends(verify_internal_token)])
     def internal_csv_import_status() -> dict[str, Any]:

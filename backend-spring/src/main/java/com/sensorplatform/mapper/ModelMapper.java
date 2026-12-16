@@ -41,8 +41,23 @@ public interface ModelMapper {
     /** 학습 큐 등록 실패 시 {@code training} 상태를 즉시 {@code failed}로 전환한다. */
     int markTrainingFailed(@Param("id") long id, @Param("error") String error);
 
+    /** 학습 실패 시 소요 시간({@code train_seconds})과 오류 메시지를 기록한다. */
+    int markTrainingFailedWithSeconds(@Param("id") long id, @Param("error") String error, @Param("trainSeconds") Double trainSeconds);
+
+    /** 학습 완료 시 {@code ready} 상태와 점수 통계·임계치·소요 시간을 기록한다. */
+    int markTrainingReady(Map<String, Object> param);
+
     /** 진행 중인 학습 모델의 상태를 {@code canceled}로 전환한다. */
     int markTrainingCanceled(@Param("id") long id);
+
+    /** 수동/자동 추론 결과 1건을 {@code ai_infer}에 삽입한다(생성 키는 {@code param.id}에 주입). */
+    int insertAiInfer(Map<String, Object> param);
+
+    /** DB에 존재하는 모든 모델의 {@code file_key} 목록을 조회한다(고아 파일 정리용). */
+    List<String> listAllModelFileKeys();
+
+    /** 현재 {@code status = 'training'}인 모델 목록을 조회한다(완료 동기화·고아 정리용). */
+    List<Map<String, Object>> selectTrainingModels();
 
     /** 모델 ID의 현재 상태 문자열({@code status})을 조회한다. */
     String findModelStatusById(@Param("id") long id);

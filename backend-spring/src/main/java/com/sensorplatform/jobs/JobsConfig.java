@@ -3,11 +3,16 @@ package com.sensorplatform.jobs;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sensorplatform.client.InternalApiClient;
 import com.sensorplatform.config.JobProperties;
+import com.sensorplatform.jobs.infer.AutoInferJob;
+import com.sensorplatform.jobs.infer.JdbcAutoInferStore;
 import com.sensorplatform.jobs.retention.JdbcRetentionStore;
 import com.sensorplatform.jobs.retention.RetentionJob;
 import com.sensorplatform.jobs.site.AlertNotifier;
 import com.sensorplatform.jobs.site.JdbcSiteWatchStore;
 import com.sensorplatform.jobs.site.SiteWatchJob;
+import com.sensorplatform.jobs.stats.JdbcStatsStore;
+import com.sensorplatform.jobs.stats.StatsJob;
+import com.sensorplatform.service.ModelService;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -22,25 +27,24 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.http.HttpMethod;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 /**
- * Phase B 백그라운드 작업 구성(통합-설계-보완사항 3.3 "작업별 전용 실행기").
+ * Phase B·D 백그라운드 작업 구성(통합-설계-보완사항 3.3 "작업별 전용 실행기").
  * <p>
- * 작업마다 스레드 1개짜리 전용 스케줄러를 둔다. 보관 삭제가 오래 걸려도 현장 감시 주기가 밀리지 않고,
- * 둘 다 웹 요청 스레드·커넥션 풀과 분리된다({@link JobDatabase}). 이후 Phase D의 통계·자동 추론 작업도
- * 같은 방식으로 스케줄러를 하나씩 추가한다.
- * <p>
- * 작업은 {@code ApplicationReadyEvent} 뒤에 시작한다(Flyway 마이그레이션이 끝난 뒤).
+ * 작업마다 스레드 1개짜리 전용 스케줄러({@code site_watch}, {@code retention}, {@code stats}, {@code auto_infer},
+ * {@code train_sync})를 둔다. 모든 작업은 웹 요청 스레드·커넥션 풀과 분리된 {@link JobDatabase}를 사용한다.
  */
 @Configuration
 public class JobsConfig {
 
     private static final Logger log = LoggerFactory.getLogger(JobsConfig.class);
-    /** 보관 작업 확인 주기(Python과 같은 60초). */
     static final Duration RETENTION_TICK = Duration.ofSeconds(60);
+    static final Duration TRAIN_SYNC_TICK = Duration.ofSeconds(3);
 
     private final AtomicBoolean stopping = new AtomicBoolean(false);
+    private volatile StatsJob statsJobRef;
 
     private static ThreadPoolTaskScheduler singleThread(String prefix) {
         ThreadPoolTaskScheduler s = new ThreadPoolTaskScheduler();
@@ -49,7 +53,6 @@ public class JobsConfig {
         s.setDaemon(true);
         s.setWaitForTasksToCompleteOnShutdown(true);
         s.setAwaitTerminationSeconds(10);
-        // 작업이 예외로 끝나도 다음 주기는 계속 돈다(각 작업이 예외를 먼저 잡지만 이중 안전장치).
         s.setErrorHandler(t -> log.warn("job error ({}): {}", prefix, t.toString()));
         return s;
     }
@@ -64,9 +67,24 @@ public class JobsConfig {
         return singleThread("job-retention-");
     }
 
+    @Bean(name = "statsTaskScheduler")
+    public ThreadPoolTaskScheduler statsTaskScheduler() {
+        return singleThread("job-stats-");
+    }
+
+    @Bean(name = "autoInferTaskScheduler")
+    public ThreadPoolTaskScheduler autoInferTaskScheduler() {
+        return singleThread("job-auto-infer-");
+    }
+
+    @Bean(name = "trainSyncTaskScheduler")
+    public ThreadPoolTaskScheduler trainSyncTaskScheduler() {
+        return singleThread("job-train-sync-");
+    }
+
     @Bean
     public Clock jobClock() {
-        return Clock.systemDefaultZone(); // 메인에서 Asia/Seoul로 고정
+        return Clock.systemDefaultZone();
     }
 
     @Bean
@@ -92,17 +110,50 @@ public class JobsConfig {
                 props.getRetentionBatchSize(), stopping::get, Thread::sleep);
     }
 
-    /** ingestor {@code /health/ready}의 {@code mqtt_connected}. 응답이 없으면 끊긴 것으로 본다. */
+    @Bean
+    public StatsJob statsJob(JdbcStatsStore store, JobDatabase db, ObjectMapper mapper,
+                             JobProperties props, Clock jobClock) {
+        WorkerHeartbeat hb = new WorkerHeartbeat(WorkerHeartbeat.jdbcSink(db), mapper, "stats",
+                props.getStatsPollS(), 0, System::currentTimeMillis);
+        WorkerHeartbeat rbhb = new WorkerHeartbeat(WorkerHeartbeat.jdbcSink(db), mapper, "stats_rebuild",
+                props.getStatsPollS(), 0, System::currentTimeMillis);
+        StatsJob job = new StatsJob(store, hb, rbhb, JobLock.mariadb(db), jobClock, props.getStableWindowS(), stopping::get);
+        this.statsJobRef = job;
+        return job;
+    }
+
+    @Bean
+    public AutoInferJob autoInferJob(JdbcAutoInferStore store, InternalApiClient internal, JobDatabase db,
+                                     ObjectMapper mapper, JobProperties props) {
+        WorkerHeartbeat hb = new WorkerHeartbeat(WorkerHeartbeat.jdbcSink(db), mapper, "auto_infer",
+                Math.max(5.0, props.getAutoInferPollS()), Duration.ofSeconds(15).toMillis(), System::currentTimeMillis);
+        AutoInferJob.InferClient client = (fileKey, features) -> {
+            Map<String, Object> res = internal.callCompute(
+                HttpMethod.POST, "/internal/ai/infer",
+                Map.of("fileKey", fileKey, "features", features),
+                Duration.ofSeconds(60)
+            );
+            Object sc = res.get("score");
+            if (!(sc instanceof Number n)) {
+                throw new IllegalStateException("AI 추론 응답에 score가 없습니다");
+            }
+            return n.doubleValue();
+        };
+        return new AutoInferJob(store, client, hb, JobLock.mariadb(db), props.getStableWindowS(),
+                props.getAutoInferBatchSize(), props.getAutoInferRateLimitHz(), stopping::get, Thread::sleep);
+    }
+
     static boolean receiverConnected(InternalApiClient internal) {
         Map<String, Object> ready = internal.probeReady(false, Duration.ofSeconds(3));
         return Boolean.TRUE.equals(ready.get("mqtt_connected"));
     }
 
-    /** 활성화된 작업만 등록한다. 첫 실행은 한 주기 뒤(Python 워커와 같음). */
+    /** 활성화된 백그라운드 작업을 기동한다(Flyway 완료 후). */
     @EventListener(ApplicationReadyEvent.class)
     public void startJobs(ApplicationReadyEvent event) {
         var ctx = event.getApplicationContext();
         JobProperties props = ctx.getBean(JobProperties.class);
+
         if (props.isSiteWatchEnabled()) {
             SiteWatchJob job = ctx.getBean(SiteWatchJob.class);
             ThreadPoolTaskScheduler s = ctx.getBean("siteWatchTaskScheduler", ThreadPoolTaskScheduler.class);
@@ -113,6 +164,7 @@ public class JobsConfig {
         } else {
             log.info("SiteWatchScheduler disabled (SITE_WATCH_ENABLED=false)");
         }
+
         if (props.isRetentionEnabled()) {
             RetentionJob job = ctx.getBean(RetentionJob.class);
             ThreadPoolTaskScheduler s = ctx.getBean("retentionTaskScheduler", ThreadPoolTaskScheduler.class);
@@ -122,11 +174,42 @@ public class JobsConfig {
         } else {
             log.info("RetentionScheduler disabled (RETENTION_ENABLED=false)");
         }
+
+        if (props.isStatsEnabled()) {
+            StatsJob job = ctx.getBean(StatsJob.class);
+            ThreadPoolTaskScheduler s = ctx.getBean("statsTaskScheduler", ThreadPoolTaskScheduler.class);
+            Duration interval = Duration.ofMillis(Math.round(props.getStatsPollS() * 1000));
+            s.execute(job::starting);
+            s.scheduleWithFixedDelay(job::runCycle, Instant.now().plus(Duration.ofSeconds(5)), interval);
+            log.info("StatsScheduler started (interval={}s)", props.getStatsPollS());
+        } else {
+            log.info("StatsScheduler disabled (STATS_ENABLED=false)");
+        }
+
+        if (props.isAutoInferEnabled()) {
+            AutoInferJob job = ctx.getBean(AutoInferJob.class);
+            ThreadPoolTaskScheduler s = ctx.getBean("autoInferTaskScheduler", ThreadPoolTaskScheduler.class);
+            Duration interval = Duration.ofMillis(Math.round(props.getAutoInferPollS() * 1000));
+            s.execute(job::starting);
+            s.scheduleWithFixedDelay(job::runCycle, Instant.now().plus(Duration.ofSeconds(5)), interval);
+            log.info("AutoInferScheduler started (interval={}s, rateLimit={}/s)",
+                props.getAutoInferPollS(), props.getAutoInferRateLimitHz());
+        } else {
+            log.info("AutoInferScheduler disabled (AUTO_INFER_ENABLED=false)");
+        }
+
+        // 기동 시 고아 학습 행/모델 파일 정리 + 3초 주기 학습 완료 상태 동기화
+        ModelService modelService = ctx.getBean(ModelService.class);
+        ThreadPoolTaskScheduler sync = ctx.getBean("trainSyncTaskScheduler", ThreadPoolTaskScheduler.class);
+        sync.execute(modelService::reconcileOrphansOnStartup);
+        sync.scheduleWithFixedDelay(modelService::syncAllTrainingModels, Instant.now().plus(TRAIN_SYNC_TICK), TRAIN_SYNC_TICK);
     }
 
-    /** 종료 시 보관 삭제 반복을 다음 배치 전에 멈춘다. */
     @EventListener(ContextClosedEvent.class)
     public void onClose() {
         stopping.set(true);
+        if (statsJobRef != null) {
+            statsJobRef.shutdown();
+        }
     }
 }

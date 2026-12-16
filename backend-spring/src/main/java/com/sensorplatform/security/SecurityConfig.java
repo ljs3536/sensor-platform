@@ -86,6 +86,8 @@ public class SecurityConfig {
                 .csrfTokenRequestHandler(csrfHandler)
                 // 최초 로그인 요청은 아직 세션/CSRF 쿠키가 없을 수 있으므로 예외 처리
                 .ignoringRequestMatchers("/api/auth/login")
+                // 내부 서비스 간 호출(ingestor → Spring 실시간 이벤트)은 브라우저 요청이 아니다. X-Internal-Token으로 보호.
+                .ignoringRequestMatchers("/internal/**")
             )
             .addFilterAfter(new CsrfCookieFilter(), BasicAuthenticationFilter.class)
             .authorizeHttpRequests(auth -> auth

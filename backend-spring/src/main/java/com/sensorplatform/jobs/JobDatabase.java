@@ -84,6 +84,16 @@ public class JobDatabase implements DisposableBean {
         });
     }
 
+    /** MariaDB 이름 잠금이 현재 다른 커넥션에 의해 보유 중인지 확인한다({@code IS_USED_LOCK}). */
+    public boolean isNamedLockInUse(String name) {
+        Boolean used = jdbc.getJdbcTemplate().queryForObject(
+            "SELECT IS_USED_LOCK(LEFT(CONCAT(DATABASE(), '.', ?), 64)) IS NOT NULL",
+            Boolean.class,
+            name
+        );
+        return Boolean.TRUE.equals(used);
+    }
+
     @Override
     public void destroy() {
         dataSource.close();

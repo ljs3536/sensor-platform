@@ -351,6 +351,48 @@
         LIMIT #{limit} OFFSET #{offset}
     </select>
 
+    <!-- 학습 실패 시 오류 메시지 및 소요 시간 기록 -->
+    <update id="markTrainingFailedWithSeconds">
+        UPDATE ai_model
+        SET status = 'failed',
+            error = #{error},
+            train_seconds = #{trainSeconds},
+            trained_at = NOW(3)
+        WHERE id = #{id} AND status = 'training'
+    </update>
+
+    <!-- 학습 완료 시 점수 분포 통계·임계치·소요 시간 기록 -->
+    <update id="markTrainingReady">
+        UPDATE ai_model
+        SET status = 'ready',
+            sample_count = #{sampleCount},
+            score_min = #{scoreMin},
+            score_max = #{scoreMax},
+            score_mean = #{scoreMean},
+            threshold = #{threshold},
+            train_scores = #{trainScores},
+            train_seconds = #{trainSeconds},
+            error = '',
+            trained_at = NOW(3)
+        WHERE id = #{id} AND status = 'training'
+    </update>
+
+    <!-- 수동/자동 추론 결과 1건 저장 -->
+    <insert id="insertAiInfer" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO ai_infer (packet_id, model_id, model_name, mac, source, score, threshold, anomaly, created_by)
+        VALUES (#{packetId}, #{modelId}, #{modelName}, #{mac}, #{source}, #{score}, #{threshold}, #{anomaly}, #{createdBy})
+    </insert>
+
+    <!-- DB 전체 모델 file_key 조회 (고아 모델 파일 정리용) -->
+    <select id="listAllModelFileKeys" resultType="string">
+        SELECT file_key FROM ai_model
+    </select>
+
+    <!-- 현재 training 상태 모델 목록 조회 (학습 상태 동기화 및 기동 고아 정리용) -->
+    <select id="selectTrainingModels" resultType="map">
+        SELECT id, file_key AS fileKey, name FROM ai_model WHERE status = 'training' ORDER BY id ASC
+    </select>
+
     <!-- 수동 추론(source='manual') 이력만 조건·권한 범위 내에서 삭제 (자동 추론 이력 보호) -->
     <delete id="deleteManualInferHistory">
         DELETE FROM ai_infer

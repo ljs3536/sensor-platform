@@ -29,7 +29,6 @@ from typing import Any
 import numpy as np
 import paho.mqtt.client as mqtt
 
-from app import ultrasonic_db
 from app.commands import (
     COMMAND_QOS,
     DEFAULT_SUBSCRIBE_QOS,
@@ -46,6 +45,7 @@ from app.commands import (
 from app.config import Settings, format_dt_ms, now_kst
 from app.csv_writer import CsvWriter
 from app.db_writer import DbWriter
+from app.live_push import LivePusher
 from app.decode import (
     ADXL_PROFILE_LABELS,
     PIEZO_PROFILE_LABELS,
@@ -58,7 +58,6 @@ from app.decode import (
     normalize_mac,
     normalize_sample_rate,
 )
-from app.view_pack import envelope_index, take
 
 logger = logging.getLogger("sensor_ingestor.service")
 
@@ -112,7 +111,9 @@ def _topic_mac(topic: str) -> str:
 class IngestorService:
     """진동(PIEZO·ADXL)·초음파(ULTRASONIC) 통합 MQTT 수신·명령 제어·실시간 상태 스냅샷 서비스."""
 
-    def __init__(self, settings: Settings, db_writer: DbWriter, csv_writer: CsvWriter) -> None:
+    def __init__(
+        self, settings: Settings, db_writer: DbWriter, csv_writer: CsvWriter, live: LivePusher | None = None
+    ) -> None:
         """서비스 상태 캐시, 스레드 잠금, 초음파 dB 기본 보정 설정을 초기화한다.
 
         Args:
@@ -123,6 +124,8 @@ class IngestorService:
         self.settings = settings
         self.db = db_writer
         self.csv = csv_writer
+        # Phase C: 실시간 모니터 이벤트를 Spring으로 밀어 보내는 비동기 브리지(없으면 아무 것도 안 함)
+        self.live = live or LivePusher("", "")
 
         self.lock = threading.Lock()
         self._conn_lock = threading.Lock()
@@ -161,12 +164,10 @@ class IngestorService:
 
         self._clearing: set[str] = set()
         self._collect: dict[str, dict[str, Any]] = {}
-        self._ultra_db_cfg: dict[str, Any] = ultrasonic_db.default_config()
 
     # ---------------- 초기화 / 종료 ----------------
     def startup(self) -> None:
-        """기동 시 DB 설정(ultrasonic_db, ultra_collect_pending, mqtt auto_connect)을 로드한다."""
-        self.reload_ultrasonic_db_config()
+        """기동 시 DB 설정(ultra_collect_pending, mqtt auto_connect)을 로드한다."""
         try:
             saved = self.db.get_setting(COLLECT_PENDING_KEY) or {}
             if isinstance(saved, dict):
@@ -185,24 +186,9 @@ class IngestorService:
         """SIGTERM 등 종료 시 MQTT 해제 -> CSV 플러시 -> DB 큐 드레인/스풀."""
         self.log("sensor-ingestor 정상 종료 시작", level="INFO")
         self.disconnect()
+        self.live.stop()
         self.csv.shutdown(timeout=5.0)
         self.db.shutdown(timeout=10.0)
-
-    def reload_ultrasonic_db_config(self) -> dict[str, Any]:
-        """app_setting.ultrasonic_db 변경 시 dB 보정 캐시를 즉시 갱신한다."""
-        try:
-            saved = self.db.get_setting(ultrasonic_db.SETTING_KEY)
-            cfg = ultrasonic_db.clean_config(saved) if isinstance(saved, dict) and saved else ultrasonic_db.default_config()
-        except Exception:
-            cfg = ultrasonic_db.default_config()
-        with self._db_cfg_lock:
-            self._ultra_db_cfg = cfg
-        return dict(cfg)
-
-    def _get_ultra_db_cfg(self) -> dict[str, Any]:
-        """현재 메모리에 캐시된 초음파 dB 보정 설정의 복사본을 스레드 안전하게 반환한다."""
-        with self._db_cfg_lock:
-            return dict(self._ultra_db_cfg)
 
     # ---------------- 구조화 로그 (API 1.5 / 2.2: {at, mac, level, text}) ----------------
     def log(self, text: str, mac: str = "", level: str = "INFO") -> None:
@@ -215,12 +201,28 @@ class IngestorService:
         }
         with self._log_lock:
             self.logs.append(entry)
+        self.live.emit({"type": "log", **entry})
 
     def clear_logs(self) -> None:
         """메모리 구조화 로그 버퍼를 초기화하고 삭제 이력 1건을 남긴다."""
         with self._log_lock:
             self.logs.clear()
         self.log("로그를 지웠습니다", level="INFO")
+
+    def _emit_broker(self) -> None:
+        """브로커 연결 상태 변경 이벤트(Phase C). 화면은 이 이벤트를 받으면 전체 스냅샷을 다시 받는다."""
+        self.live.emit(
+            {
+                "type": "broker",
+                "connected": self.connected,
+                "active": self.client is not None,
+                "mode": self.mode,
+                "host": self.host,
+                "port": self.port,
+                "topic": self.topic,
+                "qos": self.qos,
+            }
+        )
 
     # ---------------- MQTT 연결 관리 ----------------
     def _set_retain_locked(self, mac: str, state: str, how: str) -> None:
@@ -325,6 +327,7 @@ class IngestorService:
         )
         if folder:
             self.log(f"CSV 저장 시작 {folder}")
+        self._emit_broker()
 
     def _on_connect(self, client: mqtt.Client, _userdata: Any, _flags: Any, reason_code: Any, *_rest: Any) -> None:
         """Paho MQTT 연결 완료 콜백: retain 캐시를 초기화하고 설정된 토픽들을 구독한다."""
@@ -349,6 +352,7 @@ class IngestorService:
         self.connected = True
         self.mode = "MQTT"
         self.log(f"MQTT 구독 {', '.join(self._topics)} QoS={self.qos}")
+        self._emit_broker()
 
     def _on_disconnect(self, client: mqtt.Client, _userdata: Any, *args: Any) -> None:
         """Paho MQTT 연결 끊김 콜백: 연결 플래그를 내리고 자동 재연결 안내 로그를 남긴다."""
@@ -357,6 +361,7 @@ class IngestorService:
         reason = args[1] if len(args) > 1 else (args[0] if args else "")
         self.connected = False
         self.log(f"MQTT 연결 끊김 {reason} (1~30초 백오프로 자동 재연결 시도)", level="WARN")
+        self._emit_broker()
 
     def _disconnect_locked(self) -> None:
         """`_conn_lock` 보유 상태에서 MQTT 클라이언트 연결·루프와 CSV 세션을 안전하게 정리한다."""
@@ -380,6 +385,7 @@ class IngestorService:
         """MQTT 연결과 CSV 세션을 스레드 안전하게 종료한다."""
         with self._conn_lock:
             self._disconnect_locked()
+        self._emit_broker()
 
     def remember_connection(
         self,
@@ -453,6 +459,7 @@ class IngestorService:
                     self._set_retain_locked(mac, "deleted", "빈 메시지 수신(외부 삭제)")
             self._collect_cancel(mac, "retain 삭제 확인")
             self.log(f"설정 retain 삭제 수신 {topic}", mac=mac)
+            self.live.emit({"type": "config", "mac": mac})
             return
 
         try:
@@ -495,6 +502,7 @@ class IngestorService:
                 if mac not in self.devices:
                     self.devices.append(mac)
             self.log(f"설정 수신 S/{mac}", mac=mac)
+            self.live.emit({"type": "config", "mac": mac})
             if "MODE" in obj or "SENSORTYPE" in obj:
                 self.db.submit_sensor_config(mac, obj, "retain 수신", only_if_changed=True)
             # 초음파 MODE 1 retain이 관측되면 2패킷 확인 후 자동 삭제 감시를 시작(이미 추적 중이면 유지)
@@ -620,8 +628,7 @@ class IngestorService:
 
         with self.lock:
             self.ultra_records[device_id] = {
-                "x": np.asarray(freq, dtype=np.float64),
-                "y": np.asarray(samples, dtype=np.float64),
+                "sensor_data_hex": sensor_hex,
                 "received_at": received_at,
             }
             self.latest_kind_by_mac[device_id] = "ultrasonic"
@@ -690,6 +697,25 @@ class IngestorService:
             "source": "",
         }
         self.csv.submit(item)
+        with self.lock:
+            stat = dict(self.device_stats.get(device) or {})
+            messages = self.messages
+        # 경량 메타만(파형 없음). graph=True면 이 MAC의 그래프 캐시가 바뀌었다는 뜻이다.
+        self.live.emit(
+            {
+                "type": "packet",
+                "mac": device,
+                "sensorType": "ULTRASONIC" if kind == "ULTRASONIC" else ("ADXL" if kind.startswith("ADXL") else kind),
+                "axis": axis,
+                "seq": item["seq"],
+                "battery": item["battery"],
+                "at": received_at,
+                "count": stat.get("count", 0),
+                "last": stat.get("last", ""),
+                "messages": messages,
+                "graph": bool(valid),
+            }
+        )
         if valid:
             # DB 큐에는 대용량 decoded numpy 배열을 넣지 않고 원본 HEX와 메타만 넘긴다.
             db_item = {k: v for k, v in item.items() if k != "decoded"}
@@ -1074,30 +1100,12 @@ class IngestorService:
 
         raise ValueError("지원하지 않는 action입니다 (apply, start, stop, query, clear, raw)")
 
-    # ---------------- 상태 스냅샷 (초음파 numpy M·dB 계산 + 진동 최신 프레임 HEX) ----------------
+    # ---------------- 상태 스냅샷 (초음파 원시 HEX + 진동 최신 프레임 HEX) ----------------
     def _build_ultrasonic_view(self, record: dict[str, Any]) -> dict[str, Any]:
-        """최신 초음파 프레임 캐시를 다운샘플링하고 추정 dB SPL을 계산해 UI 응답용 dict로 변환한다."""
-        y = record["y"]
-        x = record["x"]
-        index = envelope_index(y)
-        cfg = self._get_ultra_db_cfg()
-        level = ultrasonic_db.to_db_spl(x, y, cfg)
-        level_arr = np.asarray(level, dtype=np.float64)
-        # JSON 규격상 NaN/Inf 직렬화가 불가하므로 M <= 0 지점은 null(None)로 치환
-        db_y = (
-            [None if not np.isfinite(v) else round(float(v), 6) for v in level_arr[index]]
-            if level_arr.size
-            else []
-        )
+        """최신 초음파 원시 HEX 프레임을 반환한다(Phase D4: dB 환산·다운샘플링은 Spring Java DSP가 수행)."""
         return {
             "kind": "ultrasonic",
-            "x": take(x, index, x_axis=True),
-            "y": take(y, index),
-            "db_y": db_y,
-            "x_label": "Frequency (kHz)",
-            "y_label": "FFT 크기 M (센서 원본)",
-            "db_label": ultrasonic_db.UNIT_LABEL,
-            "db_formula": ultrasonic_db.describe(cfg),
+            "sensor_data_hex": record["sensor_data_hex"],
             "received_at": record["received_at"],
         }
 
@@ -1139,6 +1147,7 @@ class IngestorService:
             "spools_replayed": db_stats["spools_replayed"],
             "packets_quarantined": db_stats["packets_quarantined"],
             "last_db_error": db_stats["last_error"],
+            "live_push": self.live.stats(),
         }
 
     def state(self, device: str = "") -> dict[str, Any]:

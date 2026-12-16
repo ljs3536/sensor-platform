@@ -76,12 +76,18 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       SESSION_TIMEOUT: ${SESSION_TIMEOUT:-8h}
       JAVA_OPTS: ${SPRING_JAVA_OPTS:--XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0}
-      # Phase B: 현장 감시·보관 삭제는 spring-api가 담당(compute-ai의 COMPUTE_*_ENABLED와 동시에 켜지 않음)
+      # Phase B·D: 현장 감시·보관 삭제·통계·AI 자동 추론·DSP 계산은 모두 spring-api(Java)가 담당
+      DSP_ENGINE: ${DSP_ENGINE:-java}
       SITE_WATCH_ENABLED: ${SITE_WATCH_ENABLED:-true}
       SITE_WATCH_INTERVAL_S: ${SITE_WATCH_INTERVAL_S:-60}
       RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
       RETENTION_RUN_HOUR: ${RETENTION_RUN_HOUR:-3}
       RETENTION_BATCH_SIZE: ${RETENTION_BATCH_SIZE:-1000}
+      STATS_ENABLED: ${STATS_ENABLED:-true}
+      STATS_POLL_S: ${STATS_POLL_S:-60}
+      AUTO_INFER_ENABLED: ${AUTO_INFER_ENABLED:-true}
+      AUTO_INFER_POLL_S: ${AUTO_INFER_POLL_S:-2}
+      AUTO_INFER_MAX_PER_SEC: ${AUTO_INFER_MAX_PER_SEC:-10.0}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
       JOB_DB_POOL_SIZE: ${JOB_DB_POOL_SIZE:-4}
     ports:
@@ -134,6 +140,8 @@ services:
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
       CSV_DIR: /data/csv
       SPOOL_DIR: /data/spool
+      # Phase C: 실시간 모니터 이벤트를 spring-api(/internal/live/events)로 밀어 보낸다. 실패해도 수집과 무관(버림).
+      SPRING_INTERNAL_URL: http://spring-api:8083
       DEDUP_BUCKET_MODE: ${DEDUP_BUCKET_MODE:-day}
       SPOOL_REPLAY_INTERVAL_S: ${SPOOL_REPLAY_INTERVAL_S:-2.0}
       PUBACK_DEADLINE_S: ${PUBACK_DEADLINE_S:-15.0}
@@ -160,33 +168,13 @@ services:
     image: sensor-compute-ai:${APP_TAG:-latest}
     container_name: sensor-compute-ai
     restart: unless-stopped
-    depends_on:
-      mariadb:
-        condition: service_healthy
-      spring-api:
-        condition: service_healthy
+    # Phase D4: 순수 AI 추론·학습 엔진(DB 미접근). mariadb·spring-api 기동에 의존하지 않는다.
     environment:
       TZ: ${TZ:-Asia/Seoul}
-      # all: API + 백그라운드 작업 한 컨테이너(기본). 웹/작업 분리는 아래 compute-worker 주석 참고
-      COMPUTE_ROLE: ${COMPUTE_ROLE:-all}
-      DB_HOST: mariadb
-      DB_PORT: "3306"
-      DB_NAME: ${MARIADB_DATABASE:-sensor_platform}
-      DB_USER: ${MARIADB_USER:-sensor_app}
-      DB_PASSWORD: ${MARIADB_PASSWORD}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
-      INGESTOR_URL: http://ingestor:8100
       MODEL_DIR: /data/models
       FAST_INFER_WORKERS: ${FAST_INFER_WORKERS:-2}
       FAST_TRAIN_WORKERS: ${FAST_TRAIN_WORKERS:-1}
-      AUTO_INFER_MAX_PER_SEC: ${AUTO_INFER_MAX_PER_SEC:-10.0}
-      # Phase B: 감시·보관은 spring-api 담당. 되돌릴 때만 true로 바꾸고 spring 쪽 SITE_WATCH_ENABLED/RETENTION_ENABLED를 false로.
-      SITE_WATCH_ENABLED: ${COMPUTE_SITE_WATCH_ENABLED:-false}
-      RETENTION_ENABLED: ${COMPUTE_RETENTION_ENABLED:-false}
-      SITE_WATCH_INTERVAL_S: ${SITE_WATCH_INTERVAL_S:-60}
-      RETENTION_RUN_HOUR: ${RETENTION_RUN_HOUR:-3}
-      RETENTION_BATCH_SIZE: ${RETENTION_BATCH_SIZE:-1000}
-      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
       OMP_NUM_THREADS: "2"
       MKL_NUM_THREADS: "2"
       OPENBLAS_NUM_THREADS: "2"

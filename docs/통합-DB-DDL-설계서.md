@@ -1,22 +1,22 @@
-# 통합 센서 플랫폼 DB DDL 설계서 (MariaDB 11)
+# 통합 센서 플랫폼 DB DDL 설계서 (MariaDB 11 · Phase A~F 최종 기준)
 
-> **기준:** [통합-아키텍처-설계안.md](통합-아키텍처-설계안.md) 최종 확정안 (MariaDB 11 · `utf8mb4_unicode_ci` · MAC `ascii_bin` · `DATETIME(3)` KST 세션 강제 · Flyway 단일 관리 · 단일 테이블 + 보관기간 배치 삭제).  
-> **구성:** 총 **26개 테이블** (`V1__init.sql` 25개 + `V2__roles.sql` `app_role` 1개) — 인증·역할·그룹권한·감사(6) + Spring Session(2) + 공통 장치·수신·평면도·상태(8) + 진동 통계(4) + 진단모델·초음파 통계(5) + 통합 워커 커서(1).
-> **Excel 명세서:** [통합-DB-명세서.xlsx](통합-DB-명세서.xlsx) (26개 테이블 · 225개 컬럼 · 96개 인덱스/제약조건)
+> **기준:** [통합-아키텍처-설계안.md](통합-아키텍처-설계안.md) · [통합-설계-보완사항.md](통합-설계-보완사항.md) (MariaDB 11 · `utf8mb4_unicode_ci` · MAC `ascii_bin` · `DATETIME(3)` KST 세션 강제 · Flyway `V1`~`V5` 단일 관리 · 단일 테이블 + 보관기간 배치 삭제).  
+> **구성:** 총 **29개 테이블** (`V1__init.sql` 25개 + `V2__roles.sql` `app_role` + `V3__worker_heartbeat.sql` `worker_heartbeat` + `V4__ai_multidomain.sql` `device_active_model` + `V5__stat_exclusion.sql` `stat_exclusion`) — 인증·역할·그룹권한·감사(6) + Spring Session(2) + 공통 장치·수신·평면도·상태(8) + 진동 통계·통계 제외(5) + 멀티도메인 AI·초음파 통계(6) + 통합 워커 커서·생존 신호(2).  
+> **Excel 명세서:** [통합-DB-명세서.xlsx](통합-DB-명세서.xlsx) (29개 테이블 · 전체 컬럼 · 인덱스/제약조건 · 테이블 쓰기 소유권 매트릭스 포함)
 
 ---
 
-## 1. 테이블 목록 요약 (총 27개)
+## 1. 테이블 목록 요약 (총 29개)
 
 | 도메인 | 테이블 수 | 테이블 목록 | 핵심 역할 |
 | --- | :-: | --- | --- |
-| **인증·역할·그룹권한·감사** | 6 | `app_role`, `app_user`, `sensor_group`, `user_group`, `group_device`, `audit_log` | **동적 역할·17개 메뉴/세부 탭 권한(`V2`)**, 로그인·RBAC·계층형 그룹(`parent_id`)·그룹 MAC 매핑·감사 로그 |
+| **인증·역할·그룹권한·감사** | 6 | `app_role`, `app_user`, `sensor_group`, `user_group`, `group_device`, `audit_log` | 동적 역할·17개 메뉴/세부 탭 권한(`V2`), 로그인·RBAC·계층형 그룹(`parent_id`)·그룹 MAC 매핑·감사 로그 |
 | **세션 저장소** | 2 | `SPRING_SESSION`, `SPRING_SESSION_ATTRIBUTES` | Spring Session JDBC (`initialize-schema=never`, Flyway 관리) |
-| **공통 장치·수신·설정** | 4 | `device`, `packet`, `sensor_config`, `app_setting` | 진동·초음파 통합 MAC 명부, 원본 HEX(`inserted_at`·`dedup_key`), 설정 JSON, 전역 설정 |
-| **센서 현황·평면도** | 4 | `floor_plan`, `sensor_placement`, `site_state`, `site_state_history` | 평면도, 배치(`mac` 단일 PK), 현재 상태, 변화 이력 + 조치 메모(`ack_note`) |
-| **진동 통계** | 4 | `stat_profile`, `measurement`, `srss_limit`, `stat_meta` | ISO 20816-3 기준 버전, 1시간 SRSS 통계, MAC별 평가 구간, 집계 메타 |
-| **진단모델·초음파 통계** | 5 | `ai_model`, `ai_model_packet`, `ai_infer`, `ultra_stat`, `ultra_stat_meta` | 진단모델, 학습 패킷 목록, 자동/수동 추론 이력(보존 정책), 초음파 1시간 통계·메타 |
-| **통합 워커 커서·생존 신호** | 2 | `worker_cursor`, `worker_heartbeat` | 자동 추론·진동 통계·초음파 통계의 마지막 처리 `packet.id` 통합 관리, 백그라운드 작업 생존 신호(`V3`, 감시 중단 판정) |
+| **공통 장치·수신·설정** | 4 | `device`, `packet`, `sensor_config`, `app_setting` | 진동·초음파 통합 MAC 명부, 불변 원본 HEX(`inserted_at`·`dedup_key`), 설정 JSON, 전역 설정 |
+| **센서 현황·평면도** | 4 | `floor_plan`, `sensor_placement`, `site_state`, `site_state_history` | 평면도, 배치(`mac` 단일 PK), 현재 상태(진동 ISO+AI 이중 알람), 변화 이력 + 조치 메모(`ack_note`) |
+| **진동 통계·통계 제외** | 5 | `stat_profile`, `measurement`, `srss_limit`, `stat_meta`, **`stat_exclusion`** | ISO 20816-3 기준 버전, 1시간 SRSS 통계, MAC별 평가 구간, 집계 메타, **이상치·점검·센서 이동 통계 제외 규칙(`V5`)** |
+| **멀티도메인 AI·초음파 통계** | 6 | `ai_model`, `ai_model_packet`, `ai_infer`, **`device_active_model`**, `ultra_stat`, `ultra_stat_meta` | **초음파·진동 멀티도메인 모델(`V4` 확장)**, 학습 패킷/3축 세트 고정, 추론 이력(`detail_json`), **장치별 도메인 활성 모델(`V4`)**, 초음파 1시간 통계·메타 |
+| **통합 워커 커서·생존 신호** | 2 | `worker_cursor`, `worker_heartbeat` | 자동 추론(`auto_infer_ultra`·`auto_infer_vib`)·통계 마지막 처리 `packet.id` 커서, 백그라운드 작업 생존 신호(`V3`, 감시 중단 판정) |
 
 ---
 
@@ -482,7 +482,7 @@ ALTER TABLE app_user
 
 ### 3.3 작업 생존 신호 (`V3__worker_heartbeat.sql`, Phase A)
 
-각 백그라운드 작업(`site_watch`, `stats`, `stats_rebuild`, `retention`, `auto_infer`)이 주기마다 1행을 갱신합니다. `GET /api/site/status`의 `watcherHealth`는 `site_watch` 행의 경과 시간(DB 시계 기준)이 `max(4 × interval_s, 120초)`를 넘으면 감시 중단으로 판정합니다([통합-설계-보완사항.md](./통합-설계-보완사항.md) 3.2절).
+각 백그라운드 작업(`site_watch`, `stats`, `stats_rebuild`, `retention`, `auto_infer_ultra`, `auto_infer_vib`)이 주기마다 1행을 갱신한다. `GET /api/site/status`의 `watcherHealth`는 `site_watch` 행의 경과 시간(DB 시계 기준)이 `max(4 × interval_s, 120초)`를 넘으면 감시 중단으로 판정한다([통합-설계-보완사항.md](./통합-설계-보완사항.md) 3.2절).
 
 ```sql
 CREATE TABLE worker_heartbeat (
@@ -495,13 +495,86 @@ CREATE TABLE worker_heartbeat (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
+### 3.4 멀티도메인 AI 확장 (`V4__ai_multidomain.sql`, Phase E)
+
+초음파 단일 도메인으로 설계된 `ai_model`·`ai_model_packet`·`ai_infer`에 진동(PIEZO 1축 · ADXL 3축 세트) 지원을 추가하고, 장비 1대가 초음파·진동 모델을 각각 독립 지정할 수 있도록 `device_active_model`을 도입한다.
+
+```sql
+-- 1) ai_model: 도메인·센서 하위유형·모델 아키텍처·학습 시점 전처리 불변 스냅샷 추가
+ALTER TABLE ai_model
+    ADD COLUMN sensor_domain     VARCHAR(24) NOT NULL DEFAULT 'ultrasonic' AFTER file_key,
+    ADD COLUMN sensor_subtype    VARCHAR(24) NOT NULL DEFAULT 'ALL' AFTER sensor_domain,
+    ADD COLUMN model_arch        VARCHAR(32) NOT NULL DEFAULT 'ultra_cnn_protonet' AFTER sensor_subtype,
+    ADD COLUMN preprocess_config JSON        NULL AFTER params,
+    ADD COLUMN feature_meta      JSON        NULL AFTER preprocess_config,
+    ADD CONSTRAINT chk_ai_model_domain CHECK (sensor_domain IN ('ultrasonic', 'vibration')),
+    ADD KEY idx_ai_model_domain (sensor_domain, status, id);
+
+-- 2) ai_model_packet: 진동 ADXL 3축 세트 단위 학습 지원 (X·Y·Z 3개 packet_id 모두 기록해 보관 삭제 보호)
+ALTER TABLE ai_model_packet
+    ADD COLUMN set_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL AFTER packet_id,
+    ADD KEY idx_amp_set_key (model_id, set_key);
+
+-- 3) ai_infer: 도메인·3축 세트 키·축/대역별 이상 기여도(detail_json) 추가
+ALTER TABLE ai_infer
+    ADD COLUMN sensor_domain VARCHAR(24) NOT NULL DEFAULT 'ultrasonic' AFTER model_id,
+    ADD COLUMN set_key       VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL AFTER packet_id,
+    ADD COLUMN detail_json   JSON        NULL AFTER anomaly,
+    ADD CONSTRAINT chk_ai_infer_domain CHECK (sensor_domain IN ('ultrasonic', 'vibration')),
+    ADD KEY idx_ai_infer_mac_domain (mac, sensor_domain, created_at),
+    ADD KEY idx_ai_infer_set_key (set_key);
+
+-- 4) device_active_model: 장비별 도메인(ultrasonic / vibration) 활성 모델 매핑 (모델 삭제 시 CASCADE → 기본 모델 복귀)
+CREATE TABLE device_active_model (
+    mac           VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    sensor_domain VARCHAR(24) NOT NULL,
+    model_id      BIGINT      NOT NULL,
+    updated_at    DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (mac, sensor_domain),
+    CONSTRAINT fk_dam_device FOREIGN KEY (mac)      REFERENCES device(mac)   ON DELETE CASCADE,
+    CONSTRAINT fk_dam_model  FOREIGN KEY (model_id) REFERENCES ai_model(id)  ON DELETE CASCADE,
+    CONSTRAINT chk_dam_domain CHECK (sensor_domain IN ('ultrasonic', 'vibration'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 기존 device.active_model_id 값을 ultrasonic 도메인으로 이관
+INSERT IGNORE INTO device_active_model (mac, sensor_domain, model_id)
+SELECT mac, 'ultrasonic', active_model_id FROM device WHERE active_model_id IS NOT NULL;
+```
+
+### 3.5 통계 제외 구간·대상 관리 (`V5__stat_exclusion.sql`, Phase F)
+
+원본 `packet`을 복제하거나 수정하지 않고, 이상치·설비 점검·센서 이동 구간을 통계 집계(`StatsScheduler`)와 AI 학습 데이터 필터에서 제외하기 위한 경량 규칙 테이블이다.
+
+```sql
+CREATE TABLE stat_exclusion (
+    id          BIGINT      NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    mac         VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    scope       VARCHAR(16) NOT NULL DEFAULT 'range',                       -- 'range'(기간) / 'packet'(단건) / 'set'(ADXL 3축 세트)
+    start_at    DATETIME(3) NULL,                                           -- NULL이면 해당 MAC의 과거 전체
+    end_at      DATETIME(3) NULL,                                           -- NULL이면 현재 이후까지
+    packet_id   BIGINT      NULL,                                           -- scope='packet' 단건 제외
+    set_key     VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,     -- scope='set' ADXL 3축 세트 제외
+    reason      VARCHAR(32) NOT NULL DEFAULT 'anomaly',                     -- 'anomaly' / 'maintenance' / 'relocated' / 'other'
+    memo        VARCHAR(255) NOT NULL DEFAULT '',
+    created_by  BIGINT      NULL,
+    created_at  DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    CONSTRAINT chk_se_mac    CHECK (mac = UPPER(mac)),
+    CONSTRAINT chk_se_scope  CHECK (scope  IN ('range', 'packet', 'set')),
+    CONSTRAINT chk_se_reason CHECK (reason IN ('anomaly', 'maintenance', 'relocated', 'other')),
+    CONSTRAINT fk_se_user    FOREIGN KEY (created_by) REFERENCES app_user(id) ON DELETE SET NULL,
+    KEY idx_se_mac_range (mac, start_at, end_at),
+    KEY idx_se_packet (packet_id),
+    KEY idx_se_set (set_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
 ---
 
-## 4. `packet` 보관 정책 (단일 테이블 배치 삭제 · `compute-worker` 실행)
+## 4. `packet` 보관 정책 (단일 테이블 배치 삭제 · `spring-api` `RetentionJob` 실행)
 
-- **실행 주체:** `compute-worker` (`replicas: 1`)가 매일 새벽 03:00 실행(K8s 다중 Pod 중복 실행 방지).
+- **실행 주체:** `spring-api`의 `RetentionJob`(Phase B 이후 Java 이전)이 매일 새벽 03:00(`RETENTION_RUN_HOUR`)에 전용 작업 커넥션 풀과 MariaDB 이름 잠금(`job_retention`)으로 실행한다(다중 인스턴스 중복 실행 방지).
 - **보관 기간:** `app_setting.retention_days` (초기값 `180일`, `0`이면 삭제 안 함, `GET/PUT /api/settings/retention`으로 변경).
-- **학습 패킷 보호 & 추론 이력 보존:** `ai_model_packet`에 참조된 학습 패킷은 삭제에서 제외하고, 삭제된 패킷의 `ai_infer.packet_id`는 `ON DELETE SET NULL`로 이력을 유지한다.
+- **학습 패킷 보호 & 추론 이력 보존:** `ai_model_packet`에 참조된 학습 패킷(ADXL 3축 세트는 X·Y·Z 3건 모두 포함)은 삭제에서 제외하고, 삭제된 패킷의 `ai_infer.packet_id`는 `ON DELETE SET NULL`로 이력을 유지한다.
 - **MariaDB 문법 준수 (단일 테이블 `DELETE` + `ORDER BY` + `LIMIT`):**
 
 ```sql

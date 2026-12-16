@@ -17,6 +17,9 @@ public interface PacketMapper {
     /** IDOR 차단 및 센서 종류 검증을 위해 패킷 ID 목록의 {@code (id, mac, sensor_type)}를 일괄 조회한다. */
     List<Map<String, Object>> selectPacketRefsByIds(@Param("ids") Collection<Long> ids);
 
+    /** Java DSP 계산 입력: 패킷 원본 행(HEX 포함)을 {@code received_at, id} 순으로 조회한다. */
+    List<Map<String, Object>> selectPacketsForDsp(@Param("ids") Collection<Long> ids);
+
     /** ADXL 3축(X·Y·Z) 패킷을 동일 수신 시각({@code received_at}) 단위로 묶은 세트 목록을 조회한다. */
     List<Map<String, Object>> selectAdxlSets(
             @Param("mac") String mac,

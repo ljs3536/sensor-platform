@@ -28,12 +28,14 @@ import {
   type VibOpts,
 } from "../components/VibOptions";
 import { toPoints, xText, yText, type GraphChart, type SeriesSpec } from "../lib/graph";
+import { notifyMonitorViewSaved, useMonitorSocket, type MonitorSocketMessage } from "../lib/useMonitorSocket";
 
 type SensorKind = "ADXL" | "PIEZO" | "ULTRASONIC";
 
 /**
  * 실시간 MQTT 수신 상태와 센서 원격 제어 UI를 통합 제공하는 모니터 페이지 컴포넌트.
- * 1.5초 주기로 `/api/monitor/state`를 폴링하며, '화면 멈춤' 체크 시 폴링을 일시 중단한다.
+ * `/ws/monitor` WebSocket으로 서버가 밀어 주는 스냅샷·그래프·칩·로그를 반영한다(Phase C).
+ * 소켓이 끊긴 동안은 1.5초 주기 `/api/monitor/state` 폴링으로 돌아간다. '화면 멈춤' 체크 시 둘 다 반영을 멈춘다.
  */
 export default function MonitorPage() {
   const { isAdmin } = useAuth();
@@ -51,32 +53,58 @@ export default function MonitorPage() {
   const [connInit, setConnInit] = useState(false);
   const connAct = useAction();
 
-  // 선택 대상 MAC의 최신 상태·그래프·로그 스냅샷을 서버에서 조회한다.
+  // 전체 스냅샷 반영 + 연결 바 폼 동기화(REST 폴링·WebSocket 공용)
+  const applyState = (res: MonitorState) => {
+    setState(res);
+    setError(null);
+    if (!connInit || res.connected || res.active) {
+      setConn({
+        host: res.host || "mosquitto",
+        port: String(res.port || 1883),
+        topic: res.topic || "V/#,D/#",
+        qos: String(res.qos ?? 1),
+        csv_enabled: !!res.csv_enabled,
+      });
+      setConnInit(true);
+    }
+  };
+
+  // 선택 대상 MAC의 최신 상태·그래프·로그 스냅샷을 서버에서 조회한다(소켓이 없을 때의 폴백).
   const load = async () => {
     try {
-      const res = await api.get<MonitorState>(`/api/monitor/state${device ? `?device=${encodeURIComponent(device)}` : ""}`);
-      setState(res);
-      setError(null);
-      if (!connInit || res.connected || res.active) {
-        setConn({
-          host: res.host || "mosquitto",
-          port: String(res.port || 1883),
-          topic: res.topic || "V/#,D/#",
-          qos: String(res.qos ?? 1),
-          csv_enabled: !!res.csv_enabled,
-        });
-        setConnInit(true);
-      }
+      applyState(await api.get<MonitorState>(`/api/monitor/state${device ? `?device=${encodeURIComponent(device)}` : ""}`));
     } catch (err) {
       setError(err);
     }
   };
 
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const onSocket = (msg: MonitorSocketMessage) => {
+    if (pausedRef.current) return;
+    if (msg.type === "state" && msg.data) {
+      applyState(msg.data as unknown as MonitorState);
+    } else if (msg.type === "graph" && msg.data) {
+      setState((prev) => (prev ? ({ ...prev, ...(msg.data as Partial<MonitorState>) } as MonitorState) : prev));
+    } else if (msg.type === "events") {
+      setState((prev) => (prev ? mergeEvents(prev, msg) : prev));
+    } else if (msg.type === "unavailable") {
+      setError(new Error(msg.message || "수신 서버 상태를 가져오지 못했습니다."));
+    }
+  };
+  const socket = useMonitorSocket(device, true, onSocket);
+  const live = socket.status === "open";
+
   useEffect(() => {
-    void load();
+    if (!live) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [device]);
-  usePolling(load, 1500, !paused);
+  // 화면 멈춤을 풀면 최신 스냅샷부터 다시 받는다.
+  useEffect(() => {
+    if (!paused) socket.resync();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paused]);
+  usePolling(load, 1500, !paused && !live);
 
   const macs = useMemo(() => {
     const all = new Set<string>([...(state?.graph_devices || []), ...(state?.devices || [])]);
@@ -155,6 +183,9 @@ export default function MonitorPage() {
               <span>CSV 저장</span>
             </label>
             <span className={`pill ${linkClass}`}>{linkText}</span>
+            <span className={`pill ${live ? "on" : "wait"}`} title={live ? "서버가 실시간으로 밀어 줌(WebSocket)" : "1.5초 주기 조회(WebSocket 재연결 중)"}>
+              {live ? "LIVE" : "POLL"}
+            </span>
           </div>
         </div>
         <div className="conn-notes">
@@ -446,7 +477,10 @@ function MonitorViewPanel({ kind, factor }: { kind: VibKind; factor?: string }) 
         fft_avg: false,
         psd: { on: shown.psd, segment: shown.psdSegment, overlap: Number(shown.psdOverlap), target: Number(shown.psdTarget) },
       });
-      api.post("/api/monitor/view", { options }).catch((err) => toast.error(err));
+      api
+        .post("/api/monitor/view", { options })
+        .then(() => notifyMonitorViewSaved())
+        .catch((err) => toast.error(err));
     }, 600);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -953,4 +987,25 @@ function CommandPanel({
       )}
     </section>
   );
+}
+
+const MAX_LOGS = 300;
+
+/** WebSocket `events`(패킷 칩 요약·로그)를 현재 스냅샷에 합친다. 전체 스냅샷은 서버가 주기적으로 다시 보낸다. */
+function mergeEvents(prev: MonitorState, msg: MonitorSocketMessage): MonitorState {
+  const chips = msg.chips || [];
+  const logs = (msg.logs || []) as unknown as MonitorState["logs"];
+  if (!chips.length && !logs.length) return prev;
+  const arrivals = { ...prev.arrivals };
+  const devices = [...prev.devices];
+  let messages = prev.messages;
+  for (const c of chips) {
+    const mac = String(c.mac || "");
+    if (!mac) continue;
+    arrivals[mac] = { count: Number(c.count ?? arrivals[mac]?.count ?? 0), last: String(c.last ?? arrivals[mac]?.last ?? "") };
+    if (!devices.includes(mac)) devices.push(mac);
+    if (typeof c.messages === "number") messages = Math.max(messages, c.messages);
+  }
+  const merged = logs.length ? [...prev.logs, ...logs].slice(-MAX_LOGS) : prev.logs;
+  return { ...prev, arrivals, devices, messages, logs: merged };
 }

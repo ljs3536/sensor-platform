@@ -33,7 +33,6 @@ from app.decode import (
 from app.dedup import build_dedup_key
 from app.grouping import continues_set, seq_low
 from app.spool import SpoolStore
-from app.ultrasonic_db import default_config, to_db_spl
 
 
 def make_ultrasonic_hex(start_khz: int = 25, step_hz: int = 200, val: float = 1.0, stuff_7e: bool = False) -> str:
@@ -191,15 +190,7 @@ class TestGroupingAndDedup(unittest.TestCase):
         self.assertEqual(hour_key, "AA586F312070|PIEZO|PIEZO|2026121418|100|01")
 
 
-class TestUltrasonicDbAndSpool(unittest.TestCase):
-    def test_db_spl_at_45khz(self) -> None:
-        cfg = default_config()
-        freq = np.array([45.0, 25.0])
-        mag = np.array([1.0, 0.0])
-        res = to_db_spl(freq, mag, cfg)
-        self.assertAlmostEqual(float(res[0]), 63.4, places=5)
-        self.assertTrue(np.isnan(res[1]))
-
+class TestSpoolStore(unittest.TestCase):
     def test_spool_store_crash_safe(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = SpoolStore(Path(tmp), max_records_per_file=2)

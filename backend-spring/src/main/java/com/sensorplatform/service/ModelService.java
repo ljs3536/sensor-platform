@@ -1,11 +1,15 @@
 package com.sensorplatform.service;
 
 import com.sensorplatform.client.InternalApiClient;
+import com.sensorplatform.dsp.Decode;
+import com.sensorplatform.dsp.DspError;
 import com.sensorplatform.error.ApiException;
 import com.sensorplatform.mapper.ModelMapper;
+import com.sensorplatform.mapper.PacketMapper;
 import com.sensorplatform.security.AppUserPrincipal;
 import com.sensorplatform.support.Values;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,7 +22,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** 진단모델 학습·삭제·권한 공통 로직 (API 명세 1.7, DDL 규칙 6·9). */
+/**
+ * 진단모델 학습·추론·삭제·상태 동기화 서비스 (Phase D3/D4: DB 미접근 순수 {@code sensor-ai} 연동).
+ * <p>
+ * - Spring이 패킷을 DB에서 읽어 Java {@link Decode#decodeUltrasonicHex}로 320빈 특징 배열을 추출해 {@code sensor-ai}에 전달한다.
+ * - {@code sensor-ai}는 DB에 접근하지 않고 모델 파일·추론 점수만 반환하며, 모든 DB 기록({@code ai_model}, {@code ai_infer})은 Spring이 담당한다.
+ */
 @Service
 public class ModelService {
 
@@ -29,27 +38,21 @@ public class ModelService {
     public static final int MAX_TRAIN_PACKETS = 500;
 
     private final ModelMapper modelMapper;
+    private final PacketMapper packetMapper;
     private final TransactionTemplate tx;
     private final AccessControlService access;
     private final InternalApiClient internal;
     private final SettingStore settings;
 
-    /**
-     * 진단모델 서비스를 초기화한다.
-     *
-     * @param modelMapper {@code ai_model}/{@code ai_model_packet} MyBatis 매퍼
-     * @param tx          동시 학습 직렬화용 트랜잭션 템플릿
-     * @param access      MAC 권한 검증 서비스
-     * @param internal    Compute-AI 내부 API 클라이언트
-     * @param settings    JSON 직렬화/파싱 헬퍼
-     */
     public ModelService(
             ModelMapper modelMapper,
+            PacketMapper packetMapper,
             TransactionTemplate tx,
             AccessControlService access,
             InternalApiClient internal,
             SettingStore settings) {
         this.modelMapper = modelMapper;
+        this.packetMapper = packetMapper;
         this.tx = tx;
         this.access = access;
         this.internal = internal;
@@ -81,17 +84,37 @@ public class ModelService {
         return Boolean.TRUE.equals(model.get("isDefault")) || DEFAULT_FILE_KEY.equals(model.get("fileKey"));
     }
 
+    /** 초음파 320빈 배열을 {@code List<Double>} 특징 벡터로 변환한다. */
+    public static List<Double> decodeUltraFeatures(Object sensorDataHex) {
+        Decode.Ultra u = Decode.decodeUltrasonicHex(sensorDataHex);
+        double[] amp = u.amp();
+        List<Double> out = new ArrayList<>(amp.length);
+        for (double v : amp) out.add(v);
+        return out;
+    }
+
     // ---------------- 학습 시작 ----------------
-    /** 진단모델 학습 시작 요청 파라미터 묶음 레코드. */
     public record TrainRequest(String mac, String name, List<Long> packetIds, Map<String, Object> params) {}
 
     /**
-     * ai_model(status=training, file_key=m_<uuid32>) + ai_model_packet INSERT 후 compute-ai에 비동기 학습 위임.
-     *
-     * 동시 학습 1건 제한은 DB에서 직렬화한다: 기본 모델 행을 SELECT ... FOR UPDATE로 잠근 트랜잭션 안에서
-     * training 행 유무를 확인하고 INSERT한다. Spring Pod가 여러 개여도 동시에 두 학습이 시작되지 않는다.
+     * 선택된 초음파 패킷을 Java에서 디코딩해 특징 배열을 만든 뒤, {@code ai_model}(status=training)을 DB에 기록하고
+     * DB 미접근 {@code sensor-ai}에 비동기 학습을 요청한다.
      */
     public Map<String, Object> startTraining(AppUserPrincipal user, TrainRequest r) {
+        List<Map<String, Object>> rows = packetMapper.selectPacketsForDsp(r.packetIds());
+        List<List<Double>> features = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            if (!"ULTRASONIC".equalsIgnoreCase(String.valueOf(row.get("sensor_type")))) continue;
+            try {
+                features.add(decodeUltraFeatures(row.get("sensor_data_hex")));
+            } catch (DspError ignored) {
+                // 손상 패킷은 제외하고 유효 건수로 검증한다.
+            }
+        }
+        if (features.size() < MIN_TRAIN_PACKETS) {
+            throw ApiException.badRequest("유효한 초음파 학습 데이터가 부족합니다 (" + features.size() + "건).");
+        }
+
         String fileKey = "m_" + UUID.randomUUID().toString().replace("-", "").toLowerCase();
         String paramsJson = settings.toJson(r.params());
 
@@ -110,7 +133,7 @@ public class ModelService {
             param.put("mac", r.mac());
             param.put("fileKey", fileKey);
             param.put("params", paramsJson);
-            param.put("sampleCount", r.packetIds().size());
+            param.put("sampleCount", features.size());
             param.put("createdBy", user.getId());
             modelMapper.insertModel(param);
             long id = ((Number) param.get("id")).longValue();
@@ -120,12 +143,12 @@ public class ModelService {
 
         Map<String, Object> reqBody = new LinkedHashMap<>();
         reqBody.put("modelId", modelId);
-        reqBody.put("packetIds", r.packetIds());
+        reqBody.put("fileKey", fileKey);
+        reqBody.put("features", features);
         reqBody.put("params", r.params());
         try {
-            internal.callCompute(HttpMethod.POST, "/internal/ai/train", reqBody, Duration.ofSeconds(5));
+            internal.callCompute(HttpMethod.POST, "/internal/ai/train", reqBody, Duration.ofSeconds(15));
         } catch (ApiException ex) {
-            // 큐 등록 실패: training 행을 남기면 다음 학습이 계속 409로 막히므로 즉시 failed로 바꾼다.
             modelMapper.markTrainingFailed(modelId, "학습 시작 실패: " + ex.getMessage());
             if (ex.getStatus() == HttpStatus.CONFLICT) {
                 throw ApiException.conflict("TRAINING_IN_PROGRESS", "AI 서버에서 다른 학습이 진행 중입니다: " + ex.getMessage());
@@ -137,49 +160,150 @@ public class ModelService {
         out.put("accepted", true);
         out.put("modelId", modelId);
         out.put("status", "training");
-        out.put("packetCount", r.packetIds().size());
+        out.put("packetCount", features.size());
+        return out;
+    }
+
+    // ---------------- 학습 완료/실패 동기화 ----------------
+    /** {@code sensor-ai}의 학습 진행/완료 결과를 조회해 DB {@code ai_model}에 반영한다. */
+    public Map<String, Object> syncTrainingStatus(long modelId) {
+        try {
+            Map<String, Object> st = internal.callCompute(
+                HttpMethod.GET, "/internal/ai/train/" + modelId, null, Duration.ofSeconds(5));
+            String status = String.valueOf(st.getOrDefault("status", "unknown"));
+            if ("ready".equals(status)) {
+                Map<String, Object> param = new HashMap<>();
+                param.put("id", modelId);
+                param.put("sampleCount", toIntOr(st.get("sampleCount"), 0));
+                param.put("scoreMin", toDoubleObj(st.get("scoreMin")));
+                param.put("scoreMax", toDoubleObj(st.get("scoreMax")));
+                param.put("scoreMean", toDoubleObj(st.get("scoreMean")));
+                param.put("threshold", toDoubleObj(st.get("threshold")));
+                param.put("trainScores", settings.toJson(st.getOrDefault("trainScores", List.of())));
+                param.put("trainSeconds", toDoubleObj(st.get("trainSeconds")));
+                modelMapper.markTrainingReady(param);
+            } else if ("failed".equals(status)) {
+                modelMapper.markTrainingFailedWithSeconds(
+                    modelId, String.valueOf(st.getOrDefault("error", "학습 실패")), toDoubleObj(st.get("trainSeconds")));
+            } else if ("canceled".equals(status)) {
+                modelMapper.markTrainingCanceled(modelId);
+            }
+            return st;
+        } catch (ApiException ex) {
+            return Map.of("ok", false, "status", "unreachable");
+        }
+    }
+
+    /** DB에 {@code training} 상태로 남아 있는 모델들을 {@code sensor-ai}와 동기화한다. */
+    public void syncAllTrainingModels() {
+        List<Map<String, Object>> training = modelMapper.selectTrainingModels();
+        for (Map<String, Object> row : training) {
+            long id = ((Number) row.get("id")).longValue();
+            syncTrainingStatus(id);
+        }
+    }
+
+    /**
+     * Spring 기동 시 고아 {@code training} 행 정리 및 {@code sensor-ai} 고아 모델 파일 정리를 수행한다.
+     * ({@code sensor-ai}는 DB에 접근하지 않으므로 Spring이 유효 {@code fileKey} 목록을 전달한다.)
+     */
+    public void reconcileOrphansOnStartup() {
+        try {
+            Map<String, Object> ready = internal.probeReady(true, Duration.ofSeconds(4));
+            if (!Boolean.TRUE.equals(ready.get("reachable"))) return;
+            Map<String, Object> active = Values.asMap(ready.get("active_train"));
+            long activeId = active != null ? Values.toLongOr(active.get("modelId"), -1) : -1;
+            for (Map<String, Object> row : modelMapper.selectTrainingModels()) {
+                long id = ((Number) row.get("id")).longValue();
+                if (id == activeId) continue;
+                Map<String, Object> st = syncTrainingStatus(id);
+                if ("unknown".equals(st.get("status"))) {
+                    modelMapper.markTrainingFailed(id, "이전 서버 종료로 중단된 학습입니다.");
+                }
+            }
+            List<String> validKeys = modelMapper.listAllModelFileKeys();
+            internal.callCompute(
+                HttpMethod.POST, "/internal/ai/models/cleanup", Map.of("validFileKeys", validKeys), Duration.ofSeconds(10));
+        } catch (Exception ex) {
+            log.warn("Startup AI orphan reconciliation skipped: {}", ex.toString());
+        }
+    }
+
+    // ---------------- 수동 추론 (Java 디코드 → sensor-ai 특징 추론 → Spring DB INSERT) ----------------
+    /** 지정된 {@code ready} 모델로 단일 초음파 패킷을 수동 추론하고 {@code ai_infer}에 직접 기록한다. */
+    public Map<String, Object> inferManual(AppUserPrincipal user, Map<String, Object> model, long packetId) {
+        long modelId = ((Number) model.get("id")).longValue();
+        String fileKey = String.valueOf(model.get("fileKey"));
+        String modelName = String.valueOf(model.get("name"));
+        Double threshold = toDoubleObj(model.get("threshold"));
+
+        List<Map<String, Object>> rows = packetMapper.selectPacketsForDsp(List.of(packetId));
+        if (rows.isEmpty()) throw ApiException.notFound("패킷을 찾을 수 없습니다: " + packetId);
+        Map<String, Object> pkt = rows.get(0);
+        String mac = String.valueOf(pkt.get("mac"));
+
+        List<Double> features;
+        try {
+            features = decodeUltraFeatures(pkt.get("sensor_data_hex"));
+        } catch (DspError ex) {
+            throw ApiException.badRequest(ex.getMessage());
+        }
+
+        Map<String, Object> aiRes = internal.callCompute(
+            HttpMethod.POST, "/internal/ai/infer", Map.of("fileKey", fileKey, "features", features), Duration.ofSeconds(60));
+        Double score = toDoubleObj(aiRes.get("score"));
+        if (score == null) throw ApiException.upstream(HttpStatus.BAD_GATEWAY, "AI 추론 응답에 점수가 없습니다.");
+        boolean anomaly = threshold != null && score >= threshold;
+
+        Map<String, Object> param = new HashMap<>();
+        param.put("packetId", packetId);
+        param.put("modelId", modelId);
+        param.put("modelName", modelName);
+        param.put("mac", mac);
+        param.put("source", "manual");
+        param.put("score", score);
+        param.put("threshold", threshold);
+        param.put("anomaly", anomaly);
+        param.put("createdBy", user.getId());
+        modelMapper.insertAiInfer(param);
+        long inferId = ((Number) param.get("id")).longValue();
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("inferId", inferId);
+        out.put("modelId", modelId);
+        out.put("modelName", modelName);
+        out.put("packetId", packetId);
+        out.put("mac", mac);
+        out.put("score", score);
+        out.put("threshold", threshold);
+        out.put("anomaly", anomaly);
         return out;
     }
 
     // ---------------- 학습 취소 ----------------
-    /**
-     * 진행 중인 모델 학습을 취소한다.
-     * <p>
-     * Compute-AI에 취소 신호를 보낸 뒤 DB 상태를 {@code canceled}로 갱신한다.
-     * Compute-AI가 일시 중단(503) 상태여도 DB 상태는 정상적으로 {@code canceled}로 정리한다.
-     *
-     * @param modelId 취소할 모델 ID
-     * @return 취소 결과 및 Compute-AI 통지 여부
-     */
     public Map<String, Object> cancelTraining(long modelId) {
+        Map<String, Object> m = modelMapper.findModelById(modelId);
+        String fileKey = m == null ? "" : String.valueOf(m.getOrDefault("fileKey", ""));
         boolean computeCalled = true;
         try {
-            internal.callCompute(HttpMethod.POST, "/internal/ai/train/" + modelId + "/cancel", Map.of(), Duration.ofSeconds(10));
+            internal.callCompute(
+                HttpMethod.POST, "/internal/ai/train/" + modelId + "/cancel",
+                Map.of("fileKey", fileKey), Duration.ofSeconds(10));
         } catch (ApiException ex) {
             if (ex.getStatus() != HttpStatus.SERVICE_UNAVAILABLE) throw ex;
-            // compute-ai가 내려가 있으면 학습도 진행 중일 수 없다. 남은 파일은 compute-ai 기동 시 고아 정리가 지운다.
             computeCalled = false;
-            log.warn("compute-ai unreachable while canceling model {}: marking canceled in DB", modelId);
+            log.warn("sensor-ai unreachable while canceling model {}: marking canceled in DB", modelId);
         }
         modelMapper.markTrainingCanceled(modelId);
         String status = modelMapper.findModelStatusById(modelId);
         return Map.of("ok", true, "modelId", modelId, "status", status, "computeNotified", computeCalled);
     }
 
-    // ---------------- 삭제 (DB 먼저, 파일은 compute-ai 위임) ----------------
-    /**
-     * 학습 중이 아닌 진단모델을 DB에서 삭제하고 Compute-AI에 가중치 파일 정리를 위임한다.
-     * <p>
-     * 삭제 경쟁 상태를 막기 위해 조건부 DELETE({@code status <> 'training'})를 사용하며,
-     * Compute-AI 파일 삭제가 실패해도 DB 삭제는 유지하고 재기동 시 고아 파일 정리에 위임한다.
-     *
-     * @param model 삭제 대상 모델 메타데이터 맵
-     * @return 삭제 결과 및 파일 정리 상태
-     */
+    // ---------------- 삭제 ----------------
     public Map<String, Object> deleteModel(Map<String, Object> model) {
         long id = ((Number) model.get("id")).longValue();
         String fileKey = String.valueOf(model.get("fileKey"));
-        // 조회 이후 학습이 시작됐을 수 있으므로 조건부 DELETE로 training 행은 지우지 않는다.
         int deleted = modelMapper.deleteNonTrainingModel(id);
         if (deleted == 0) {
             String st = modelMapper.findModelStatusById(id);
@@ -198,7 +322,7 @@ public class ModelService {
             fileError = ex.getMessage();
         }
         if (!fileDeleted) {
-            log.warn("Model {} row deleted but file cleanup failed (compute-ai will remove orphan on startup): {}", fileKey, fileError);
+            log.warn("Model {} row deleted but file cleanup failed: {}", fileKey, fileError);
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", true);
@@ -206,5 +330,20 @@ public class ModelService {
         out.put("fileDeleted", fileDeleted);
         if (!fileDeleted) out.put("fileWarning", "모델 파일 정리는 AI 서버 재기동 시 자동으로 처리됩니다.");
         return out;
+    }
+
+    private static Double toDoubleObj(Object raw) {
+        if (raw == null) return null;
+        if (raw instanceof Number n) return n.doubleValue();
+        try {
+            return Double.parseDouble(String.valueOf(raw));
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private static int toIntOr(Object raw, int def) {
+        if (raw instanceof Number n) return n.intValue();
+        return def;
     }
 }

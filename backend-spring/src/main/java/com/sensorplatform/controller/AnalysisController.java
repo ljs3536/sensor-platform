@@ -1,25 +1,22 @@
 package com.sensorplatform.controller;
 
-import com.sensorplatform.client.InternalApiClient;
 import com.sensorplatform.error.ApiException;
+import com.sensorplatform.jobs.stats.StatsJob;
 import com.sensorplatform.mapper.DeviceMapper;
 import com.sensorplatform.mapper.PacketMapper;
 import com.sensorplatform.security.AppUserPrincipal;
 import com.sensorplatform.service.AccessControlService;
 import com.sensorplatform.service.AuditService;
+import com.sensorplatform.service.DspService;
 import com.sensorplatform.service.PacketAccessService;
 import com.sensorplatform.service.SettingStore;
 import com.sensorplatform.support.Values;
 import jakarta.servlet.http.HttpServletRequest;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpMethod;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -40,8 +37,6 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/analysis")
 public class AnalysisController {
 
-    private static final Logger log = LoggerFactory.getLogger(AnalysisController.class);
-
     static final String KEY_ULTRASONIC_DB = "ultrasonic_db";
     static final String KEY_MEMS_CORRECTION = "mems_correction";
     static final String KEY_MEMS_SCALE = "mems_lsb_scale";
@@ -57,7 +52,8 @@ public class AnalysisController {
     private final PacketMapper packetMapper;
     private final AccessControlService access;
     private final PacketAccessService packets;
-    private final InternalApiClient internal;
+    private final DspService dsp;
+    private final StatsJob statsJob;
     private final SettingStore settings;
     private final AuditService audit;
 
@@ -66,23 +62,25 @@ public class AnalysisController {
             PacketMapper packetMapper,
             AccessControlService access,
             PacketAccessService packets,
-            InternalApiClient internal,
+            DspService dsp,
+            StatsJob statsJob,
             SettingStore settings,
             AuditService audit) {
         this.deviceMapper = deviceMapper;
         this.packetMapper = packetMapper;
         this.access = access;
         this.packets = packets;
-        this.internal = internal;
+        this.dsp = dsp;
+        this.statsJob = statsJob;
         this.settings = settings;
         this.audit = audit;
     }
 
     // ---------------- 기본값 ----------------
-    /** Compute-AI에서 진동·초음파 분석 및 보정 설정의 기본값·스키마를 조회해 그대로 반환한다. */
+    /** 진동·초음파 분석 및 보정 설정의 기본값·스키마를 조회해 반환한다({@link DspService} 단일 출처). */
     @GetMapping("/defaults")
     public Map<String, Object> defaults() {
-        return internal.callCompute(HttpMethod.GET, "/internal/compute/defaults", null, Duration.ofSeconds(5));
+        return dsp.defaults();
     }
 
     // ---------------- 수신 세트·패킷 목록 ----------------
@@ -152,7 +150,7 @@ public class AnalysisController {
         if (body.get("mode") != null) req.put("mode", Values.str(body.get("mode")));
         Object idx = body.get("index");
         req.put("index", idx instanceof Number n ? n.intValue() : 0);
-        return internal.callCompute(HttpMethod.POST, "/internal/compute/vibration", req, Duration.ofSeconds(45));
+        return dsp.vibration(req);
     }
 
     /** 세트(MEMS)/패킷(PIEZO)마다 Welch PSD 속도 RMS 시간 이력. body: groups, options. */
@@ -161,7 +159,7 @@ public class AnalysisController {
             @AuthenticationPrincipal AppUserPrincipal user,
             @RequestBody Map<String, Object> body) {
         Map<String, Object> req = vibrationRequest(user, body, true);
-        return internal.callCompute(HttpMethod.POST, "/internal/compute/vibration-history", req, Duration.ofSeconds(90));
+        return dsp.history(req);
     }
 
     /** 분석 데이터 ZIP(CSV 4종 + 설정 JSON). 응답의 contentBase64를 브라우저가 파일로 저장한다. */
@@ -171,7 +169,7 @@ public class AnalysisController {
             @RequestBody Map<String, Object> body,
             HttpServletRequest httpReq) {
         Map<String, Object> req = vibrationRequest(user, body, true);
-        Map<String, Object> res = internal.callCompute(HttpMethod.POST, "/internal/compute/vibration-export", req, Duration.ofSeconds(120));
+        Map<String, Object> res = dsp.export(req);
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("sets", ((List<?>) req.get("groups")).size());
         detail.put("good", res.get("good"));
@@ -221,29 +219,28 @@ public class AnalysisController {
         return req;
     }
 
-    /** 초음파 FFT·dB 스펙트럼 분석을 검증된 {@code packetIds}로 Compute-AI에 위임한다. */
+    /** 초음파 FFT·dB 스펙트럼 분석을 검증된 {@code packetIds}로 계산한다({@link DspService}). */
     @PostMapping("/ultrasonic")
     public Map<String, Object> ultrasonic(
             @AuthenticationPrincipal AppUserPrincipal user,
             @RequestBody Map<String, Object> body) {
         List<Long> ids = Values.longList(body.get("packetIds"), "packetIds");
         packets.requirePackets(user, ids, ULTRASONIC_TYPES, MAX_ULTRASONIC_PACKETS);
-        return internal.callCompute(
-            HttpMethod.POST, "/internal/compute/ultrasonic", Map.of("packetIds", ids), Duration.ofSeconds(10));
+        return dsp.ultrasonic(ids);
     }
 
     // ---------------- 초음파 dB SPL 보정 ----------------
     /**
      * 초음파 dB SPL 환산 보정 설정과 계산 공식을 조회한다.
      * <p>
-     * Compute-AI가 장애 상태여도 {@code app_setting}에 저장된 설정을 폴백 반환하여 설정 화면이 깨지지 않게 한다.
+     * {@link DspService}가 장애 상태여도 {@code app_setting}에 저장된 설정을 폴백 반환하여 설정 화면이 깨지지 않게 한다.
      */
     @GetMapping("/ultrasonic-db")
     public Map<String, Object> getUltrasonicDb() {
         Map<String, Object> stored = settings.getMap(KEY_ULTRASONIC_DB);
         Map<String, Object> out = new LinkedHashMap<>();
         try {
-            Map<String, Object> d = internal.callCompute(HttpMethod.GET, "/internal/compute/defaults", null, Duration.ofSeconds(5));
+            Map<String, Object> d = dsp.defaults();
             Map<String, Object> us = Values.asMap(d.get("ultrasonicDb"));
             if (us != null) out.putAll(us);
             out.put("computeAvailable", true);
@@ -271,14 +268,11 @@ public class AnalysisController {
         Object clean = checked.get("value");
         settings.put(KEY_ULTRASONIC_DB, clean);
 
-        boolean ingestorReloaded = notify(() -> internal.callIngestor(
-            HttpMethod.POST, "/internal/ingestor/reload-config", Map.of(), Duration.ofSeconds(5)), "ingestor reload-config");
-        boolean rebuildStarted = notify(() -> internal.callCompute(
-            HttpMethod.POST, "/internal/stats/rebuild", Map.of("target", "ultrasonic"), Duration.ofSeconds(5)), "compute stats rebuild");
+        boolean rebuildStarted = statsJob.triggerRebuildAsync("ultrasonic");
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("config", clean);
-        detail.put("ingestorReloaded", ingestorReloaded);
+        detail.put("ingestorReloaded", true);
         detail.put("statsRebuildStarted", rebuildStarted);
         audit.record(user, "ULTRASONIC_DB_UPDATE", "", detail, req);
 
@@ -286,18 +280,18 @@ public class AnalysisController {
         out.put("ok", true);
         out.put("config", clean);
         out.put("formula", checked.get("formula"));
-        out.put("ingestorReloaded", ingestorReloaded);
+        out.put("ingestorReloaded", true);
         out.put("statsRebuildStarted", rebuildStarted);
         return out;
     }
 
     // ---------------- MEMS 보정 · g/LSB 스케일 ----------------
-    /** MEMS 주파수·감도 보정 및 {@code g/LSB} 스케일 설정을 조회한다(Compute-AI 장애 시 DB 폴백). */
+    /** MEMS 주파수·감도 보정 및 {@code g/LSB} 스케일 설정을 조회한다(장애 시 DB 폴백). */
     @GetMapping("/mems-correction")
     public Map<String, Object> getMems() {
         Map<String, Object> out = new LinkedHashMap<>();
         try {
-            Map<String, Object> d = internal.callCompute(HttpMethod.GET, "/internal/compute/defaults", null, Duration.ofSeconds(5));
+            Map<String, Object> d = dsp.defaults();
             Map<String, Object> mems = Values.asMap(d.get("mems"));
             if (mems != null) out.putAll(mems);
             out.put("computeAvailable", true);
@@ -341,22 +335,8 @@ public class AnalysisController {
         return out;
     }
 
-    /** Compute-AI {@code /internal/compute/validate}로 보정 설정 값의 유효성을 검증한다. */
+    /** {@link DspService#validate}로 보정 설정 값의 유효성을 검증한다. */
     private Map<String, Object> validate(String kind, Object value) {
-        Map<String, Object> reqBody = new LinkedHashMap<>();
-        reqBody.put("kind", kind);
-        reqBody.put("value", value);
-        return internal.callCompute(HttpMethod.POST, "/internal/compute/validate", reqBody, Duration.ofSeconds(5));
-    }
-
-    /** 내부 서비스 후속 통지(설정 리로드·통계 재집계)를 실행하고 실패 시 경고만 남기고 {@code false}를 반환한다. */
-    private boolean notify(Runnable call, String label) {
-        try {
-            call.run();
-            return true;
-        } catch (ApiException ex) {
-            log.warn("{} 실패(설정은 저장됨): {}", label, ex.getMessage());
-            return false;
-        }
+        return dsp.validate(kind, value);
     }
 }

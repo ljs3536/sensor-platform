@@ -1,21 +1,20 @@
 package com.sensorplatform.controller;
 
-import com.sensorplatform.client.InternalApiClient;
 import com.sensorplatform.error.ApiException;
+import com.sensorplatform.jobs.stats.StatsJob;
 import com.sensorplatform.mapper.StatsMapper;
 import com.sensorplatform.security.AppUserPrincipal;
 import com.sensorplatform.service.AccessControlService;
 import com.sensorplatform.service.AuditService;
+import com.sensorplatform.service.DspService;
 import com.sensorplatform.service.SettingStore;
 import com.sensorplatform.stats.StatsService;
 import com.sensorplatform.support.Values;
 import jakarta.servlet.http.HttpServletRequest;
-import java.time.Duration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -38,7 +37,8 @@ public class StatsController {
     private final StatsService stats;
     private final StatsMapper statsMapper;
     private final AccessControlService access;
-    private final InternalApiClient internal;
+    private final DspService dsp;
+    private final StatsJob statsJob;
     private final SettingStore settings;
     private final AuditService audit;
     private final TransactionTemplate tx;
@@ -47,36 +47,32 @@ public class StatsController {
             StatsService stats,
             StatsMapper statsMapper,
             AccessControlService access,
-            InternalApiClient internal,
+            DspService dsp,
+            StatsJob statsJob,
             SettingStore settings,
             AuditService audit,
             TransactionTemplate tx) {
         this.stats = stats;
         this.statsMapper = statsMapper;
         this.access = access;
-        this.internal = internal;
+        this.dsp = dsp;
+        this.statsJob = statsJob;
         this.settings = settings;
         this.audit = audit;
         this.tx = tx;
     }
 
-    /** 진동·초음파 통계 최종 갱신 시각, 활성 프로파일 ID, Compute-AI 재집계 진행 상태를 조회한다. */
+    /** 진동·초음파 통계 최종 갱신 시각, 활성 프로파일 ID, 재집계 진행 상태를 조회한다({@link StatsJob}). */
     @GetMapping("/status")
     public Map<String, Object> status() {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("vibrationUpdatedAt", stats.metaValue("stat_meta"));
         out.put("ultrasonicUpdatedAt", stats.metaValue("ultra_stat_meta"));
         out.put("activeProfileId", stats.activeProfileId());
-        try {
-            Map<String, Object> s = internal.callCompute(HttpMethod.GET, "/internal/stats/status", null, Duration.ofSeconds(4));
-            out.put("rebuilding", Boolean.TRUE.equals(s.get("rebuilding")));
-            out.put("rebuildTarget", s.getOrDefault("rebuild_target", ""));
-            out.put("computeAvailable", true);
-        } catch (ApiException ex) {
-            out.put("rebuilding", null);
-            out.put("rebuildTarget", "");
-            out.put("computeAvailable", false);
-        }
+        Map<String, Object> s = statsJob.status();
+        out.put("rebuilding", Boolean.TRUE.equals(s.get("rebuilding")));
+        out.put("rebuildTarget", s.getOrDefault("rebuild_target", ""));
+        out.put("computeAvailable", true);
         return out;
     }
 
@@ -141,15 +137,13 @@ public class StatsController {
             @RequestBody Map<String, Object> body,
             HttpServletRequest req) {
         access.requireAdmin(user);
-        Map<String, Object> st = internal.callCompute(HttpMethod.GET, "/internal/stats/status", null, Duration.ofSeconds(4));
+        Map<String, Object> st = statsJob.status();
         if (Boolean.TRUE.equals(st.get("rebuilding"))) {
             throw ApiException.conflict("STATS_REBUILDING", "통계를 다시 계산하는 중입니다. 끝난 뒤 저장하세요.");
         }
         String note = Values.str(body.get("note"));
         if (note.length() > 200) throw ApiException.badRequest("메모는 200자 이하여야 합니다.");
-        Map<String, Object> checked = internal.callCompute(
-            HttpMethod.POST, "/internal/compute/validate",
-            Map.of("kind", "stat_profile", "value", body.getOrDefault("settings", Map.of())), Duration.ofSeconds(5));
+        Map<String, Object> checked = dsp.validate("stat_profile", body.getOrDefault("settings", Map.of()));
         String json = settings.toJson(checked.get("value"));
 
         Long id = tx.execute(status -> {
@@ -162,13 +156,7 @@ public class StatsController {
             return newId;
         });
 
-        boolean rebuildStarted;
-        try {
-            internal.callCompute(HttpMethod.POST, "/internal/stats/rebuild", Map.of("target", "vibration"), Duration.ofSeconds(5));
-            rebuildStarted = true;
-        } catch (ApiException ex) {
-            rebuildStarted = false;
-        }
+        boolean rebuildStarted = statsJob.triggerRebuildAsync("vibration");
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("profileId", id);
         detail.put("summary", checked.get("summary"));
@@ -181,7 +169,7 @@ public class StatsController {
         return ResponseEntity.status(HttpStatus.CREATED).body(out);
     }
 
-    /** Compute-AI에 진동/초음파/전체 통계 비동기 재집계(202 Accepted)를 요청하고 감사 로그를 남긴다(ADMIN 전용). */
+    /** Spring {@link StatsJob}에 진동/초음파/전체 통계 비동기 재집계(202 Accepted)를 요청하고 감사 로그를 남긴다(ADMIN 전용). */
     @PostMapping("/rebuild")
     public ResponseEntity<Map<String, Object>> rebuild(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -192,9 +180,15 @@ public class StatsController {
         if (!REBUILD_TARGETS.contains(target)) {
             throw ApiException.badRequest("target은 vibration, ultrasonic, all 중 하나여야 합니다.");
         }
-        Map<String, Object> res = internal.callCompute(
-            HttpMethod.POST, "/internal/stats/rebuild", Map.of("target", target), Duration.ofSeconds(5));
+        boolean started = statsJob.triggerRebuildAsync(target);
+        if (!started) {
+            throw ApiException.conflict("STATS_REBUILDING", "통계 재집계가 이미 진행 중입니다.");
+        }
         audit.record(user, "STATS_REBUILD", "", Map.of("target", target), req);
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("ok", true);
+        res.put("accepted", true);
+        res.put("target", target);
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(res);
     }
 }

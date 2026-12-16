@@ -7,6 +7,7 @@ import com.sensorplatform.mapper.ModelMapper;
 import com.sensorplatform.security.AppUserPrincipal;
 import com.sensorplatform.service.AccessControlService;
 import com.sensorplatform.service.AuditService;
+import com.sensorplatform.service.DspService;
 import com.sensorplatform.service.ModelService;
 import com.sensorplatform.service.PacketAccessService;
 import com.sensorplatform.service.SettingStore;
@@ -48,6 +49,7 @@ public class ModelController {
     private final PacketAccessService packets;
     private final ModelService models;
     private final InternalApiClient internal;
+    private final DspService dsp;
     private final SettingStore settings;
     private final AuditService audit;
 
@@ -58,6 +60,7 @@ public class ModelController {
             PacketAccessService packets,
             ModelService models,
             InternalApiClient internal,
+            DspService dsp,
             SettingStore settings,
             AuditService audit) {
         this.modelMapper = modelMapper;
@@ -66,6 +69,7 @@ public class ModelController {
         this.packets = packets;
         this.models = models;
         this.internal = internal;
+        this.dsp = dsp;
         this.settings = settings;
         this.audit = audit;
     }
@@ -81,6 +85,13 @@ public class ModelController {
         Map<String, Object> def = modelMapper.findDefaultModel();
         if (def != null) models.normalizeRow(def);
         Map<String, Object> training = modelMapper.findLatestTrainingModel();
+        if (training != null) {
+            long tid = Values.toLongOr(training.get("id"), -1);
+            if (tid > 0) {
+                models.syncTrainingStatus(tid);
+                training = modelMapper.findLatestTrainingModel();
+            }
+        }
 
         Map<String, Object> job = null;
         if (training != null) {
@@ -188,14 +199,13 @@ public class ModelController {
         return out;
     }
 
-    /** 단일 초음파 패킷의 스펙트럼/dB 분석 결과(Compute-AI 위임)와 모델별 추론 이력을 함께 조회한다. */
+    /** 단일 초음파 패킷의 스펙트럼/dB 분석 결과({@link DspService})와 모델별 추론 이력을 함께 조회한다. */
     @GetMapping("/packets/{packetId}")
     public Map<String, Object> packetDetail(
             @AuthenticationPrincipal AppUserPrincipal user,
             @PathVariable long packetId) {
         PacketAccessService.PacketRef ref = packets.requirePacket(user, packetId, ULTRASONIC);
-        Map<String, Object> computed = internal.callCompute(
-            HttpMethod.POST, "/internal/compute/ultrasonic", Map.of("packetIds", List.of(packetId)), Duration.ofSeconds(10));
+        Map<String, Object> computed = dsp.ultrasonic(List.of(packetId));
         Map<String, Object> out = new LinkedHashMap<>();
         Object items = computed.get("items");
         if (items instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map<?, ?> first) {
@@ -316,6 +326,10 @@ public class ModelController {
             @PathVariable long id) {
         access.requireOperatorOrAdmin(user);
         Map<String, Object> m = models.requireModel(user, id);
+        if ("training".equals(m.get("status"))) {
+            models.syncTrainingStatus(id);
+            m = models.requireModel(user, id);
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         for (String k : List.of("id", "name", "mac", "status", "error", "sampleCount", "threshold", "scoreMin",
                 "scoreMax", "scoreMean", "trainSeconds", "trainEstimate", "createdAt", "trainedAt")) {
@@ -422,11 +436,7 @@ public class ModelController {
             throw ApiException.badRequest("학습이 완료(ready)된 모델만 추론할 수 있습니다(현재: " + m.get("status") + ").");
         }
         packets.requirePacket(user, packetId, ULTRASONIC);
-        Map<String, Object> reqBody = new LinkedHashMap<>();
-        reqBody.put("modelId", modelId);
-        reqBody.put("packetId", packetId);
-        reqBody.put("createdBy", user.getId());
-        return internal.callCompute(HttpMethod.POST, "/internal/ai/infer", reqBody, Duration.ofSeconds(60));
+        return models.inferManual(user, m, packetId);
     }
 
     /** 자동/수동 추론 이력({@code ai_infer})을 모델·MAC·소스·기간·이상 여부 필터로 페이징 조회한다. */

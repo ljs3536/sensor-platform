@@ -330,9 +330,9 @@ class TestDbWriterSpoolAndCsvRoundTrip(unittest.TestCase):
                     self.assertEqual({r["set_no"] for r in adxl_rows}, {1})
                     self.assertEqual({r["sample_rate"] for r in adxl_rows}, {15})
 
-                    # 초음파 실시간 state에 M과 db_y가 계산되어 있어야 함
+                    # Phase D4: 초음파 실시간 state에 원시 sensor_data_hex가 포함되어야 함(dB 환산은 Spring Java DSP가 수행)
                     st_u = service.state("TESTMAC01")
-                    self.assertEqual(len(st_u["latest_ultrasonic"]["db_y"]), 320)
+                    self.assertTrue(len(st_u["latest_ultrasonic"]["sensor_data_hex"]) > 100)
                     st_v = service.state("TESTMAC02")
                     self.assertEqual(len(st_v["latest_frame"]["frames"]), 3)
 

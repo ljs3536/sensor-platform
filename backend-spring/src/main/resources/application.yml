@@ -56,6 +56,8 @@ app:
   init-admin-display-name: ${INIT_ADMIN_DISPLAY_NAME:시스템 관리자}
   lockout-max-failures: 5
   lockout-minutes: 15
+  # Phase D 신호 계산 엔진: java | shadow(compute 값 응답 + Java 병행 비교 로그) | compute(되돌림)
+  dsp-engine: ${DSP_ENGINE:java}
   # Phase B 백그라운드 작업(통합-설계-보완사항 3.3·8장). compute-ai의 같은 플래그와 동시에 켜지 않는다.
   jobs:
     site-watch-enabled: ${SITE_WATCH_ENABLED:true}
@@ -66,6 +68,13 @@ app:
     retention-run-hour: ${RETENTION_RUN_HOUR:3}
     retention-batch-size: ${RETENTION_BATCH_SIZE:1000}
     db-pool-size: ${JOB_DB_POOL_SIZE:4}
+    stats-enabled: ${STATS_ENABLED:true}
+    stats-poll-s: ${STATS_POLL_S:60}
+    auto-infer-enabled: ${AUTO_INFER_ENABLED:true}
+    auto-infer-poll-s: ${AUTO_INFER_POLL_S:2}
+    auto-infer-batch-size: ${AUTO_INFER_BATCH_SIZE:20}
+    auto-infer-rate-limit-hz: ${AUTO_INFER_MAX_PER_SEC:10.0}
+    stable-window-s: ${STABLE_WINDOW_S:3}
 
 logging:
   level:

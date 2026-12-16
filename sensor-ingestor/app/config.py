@@ -129,6 +129,8 @@ class Settings:
     # 브로커가 보관했다가 재접속 시 전달한다(재기동 공백 유실 방지). replicas=1 단일 소유 전제.
     mqtt_client_id: str = "sensor-ingestor"
     mqtt_clean_session: bool = False
+    # Phase C: 실시간 모니터 이벤트를 밀어 보낼 Spring 내부 주소(비우면 푸시 안 함)
+    spring_internal_url: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -154,4 +156,5 @@ class Settings:
             db_queue_maxsize=int(os.getenv("DB_QUEUE_MAXSIZE", "10000")),
             mqtt_client_id=os.getenv("MQTT_CLIENT_ID", "sensor-ingestor").strip() or "sensor-ingestor",
             mqtt_clean_session=os.getenv("MQTT_CLEAN_SESSION", "false").strip().lower() in ("1", "true", "yes"),
+            spring_internal_url=os.getenv("SPRING_INTERNAL_URL", "").strip().rstrip("/"),
         )

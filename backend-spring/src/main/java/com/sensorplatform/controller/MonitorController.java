@@ -5,17 +5,15 @@ import com.sensorplatform.error.ApiException;
 import com.sensorplatform.security.AppUserPrincipal;
 import com.sensorplatform.service.AccessControlService;
 import com.sensorplatform.service.AuditService;
+import com.sensorplatform.service.MonitorService;
 import com.sensorplatform.service.SettingStore;
+import com.sensorplatform.service.VibrationFrameGraph;
 import jakarta.servlet.http.HttpServletRequest;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -31,34 +29,27 @@ import org.springframework.web.bind.annotation.RestController;
 public class MonitorController {
 
     private static final int MAX_COMMAND_MACS = 100;
-    private static final int MAX_FRAME_CACHE = 128;
 
     private final InternalApiClient internal;
     private final AccessControlService access;
     private final AuditService audit;
     private final SettingStore settings;
-    private final Map<String, Map<String, Object>> vibeFrameCache = new ConcurrentHashMap<>();
+    private final MonitorService monitor;
+    private final VibrationFrameGraph vibrationGraph;
 
     public MonitorController(
             InternalApiClient internal,
             AccessControlService access,
             AuditService audit,
-            SettingStore settings) {
+            SettingStore settings,
+            MonitorService monitor,
+            VibrationFrameGraph vibrationGraph) {
         this.internal = internal;
         this.access = access;
         this.audit = audit;
         this.settings = settings;
-    }
-
-    /** 사용자별 실시간 그래프 변환 옵션 저장 키(app_setting). 레거시 POST /api/monitor/view. */
-    private static String viewKey(AppUserPrincipal user) {
-        return "monitor_view." + user.getId();
-    }
-
-    /** 현재 사용자의 저장된 실시간 진동 그래프 변환 옵션을 조회한다. */
-    private Map<String, Object> viewOptions(AppUserPrincipal user) {
-        Map<String, Object> saved = settings.getMap(viewKey(user));
-        return saved == null ? Map.of() : saved;
+        this.monitor = monitor;
+        this.vibrationGraph = vibrationGraph;
     }
 
     /** 사용자별 실시간 수신 모니터 그래프 표시 옵션을 조회한다(운영자 이상). */
@@ -66,7 +57,7 @@ public class MonitorController {
     public Map<String, Object> getView(@AuthenticationPrincipal AppUserPrincipal user) {
         access.requireOperatorOrAdmin(user);
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("options", viewOptions(user));
+        out.put("options", monitor.viewOptions(user));
         return out;
     }
 
@@ -81,7 +72,7 @@ public class MonitorController {
         if (settings.toJson(options).length() > 20000) {
             throw ApiException.badRequest("옵션이 너무 큽니다.");
         }
-        settings.put(viewKey(user), options);
+        settings.put(MonitorService.viewKey(user), options);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", true);
         out.put("options", options);
@@ -109,14 +100,7 @@ public class MonitorController {
             access.requireMacAccess(user, reqMac);
         }
 
-        Map<String, Object> state = fetchIngestorState(reqMac);
-        if (!user.isAdmin()) {
-            Set<String> allowed = access.allowedMacs(user);
-            state = filterStateForUser(state, allowed, reqMac);
-        }
-
-        attachCachedVibrationGraph(state, viewOptions(user));
-        return state;
+        return monitor.state(user, reqMac, user.isAdmin() ? null : access.allowedMacs(user));
     }
 
     /** Ingestor에 MQTT 브로커 연결을 지시하고 감사 로그를 남긴다(ADMIN 전용). */
@@ -219,7 +203,7 @@ public class MonitorController {
         Object framesObj = input.get("frames");
         String sensorType = String.valueOf(input.getOrDefault("sensorType", "ADXL"));
         if (framesObj == null) {
-            Map<String, Object> st = fetchIngestorState(mac);
+            Map<String, Object> st = monitor.fetchIngestorState(mac);
             String target = String.valueOf(st.getOrDefault("target", ""));
             if (!target.isEmpty() && !user.isAdmin()) {
                 access.requireMacAccess(user, target);
@@ -233,135 +217,13 @@ public class MonitorController {
             mac = target;
         }
 
-        Map<String, Object> reqBody = new LinkedHashMap<>();
-        reqBody.put("device", mac);
-        reqBody.put("sensorType", sensorType);
-        reqBody.put("frames", framesObj);
-        reqBody.put("mode", "ifft");
-        if (input.get("options") != null) {
-            reqBody.put("options", input.get("options"));
-        }
-        return internal.callCompute(
-            HttpMethod.POST, "/internal/compute/vibration-frame", reqBody, Duration.ofSeconds(10)
-        );
+        return vibrationGraph.ifft(mac, sensorType, framesObj, input.get("options"));
     }
 
-    /** Ingestor 내부 API({@code /internal/ingestor/state})에서 실시간 수신 스냅샷을 조회한다. */
-    private Map<String, Object> fetchIngestorState(String mac) {
-        String path = mac.isEmpty()
-            ? "/internal/ingestor/state"
-            : "/internal/ingestor/state?device=" + URLEncoder.encode(mac, StandardCharsets.UTF_8);
-        return new LinkedHashMap<>(internal.callIngestor(HttpMethod.GET, path, null, Duration.ofSeconds(5)));
-    }
 
-    /**
-     * 비관리자 사용자에게 권한 없는 센서 정보가 노출되지 않도록 Ingestor 상태 맵의 모든 장치 목록·맵·로그를 필터링한다.
-     */
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> filterStateForUser(Map<String, Object> state, Set<String> allowed, String reqMac) {
-        List<String> filteredGraph = filterList(state.get("graph_devices"), allowed);
-        String currentTarget = AccessControlService.normalizeMac(String.valueOf(state.getOrDefault("target", "")));
-        if (!currentTarget.isEmpty() && !allowed.contains(currentTarget)) {
-            if (!filteredGraph.isEmpty() && reqMac.isEmpty()) {
-                state = fetchIngestorState(filteredGraph.get(0));
-            } else {
-                state.put("target", "");
-                state.put("latest", null);
-                state.put("latest_frame", null);
-                state.put("latest_ultrasonic", null);
-            }
-        }
-        state.put("devices", filterList(state.get("devices"), allowed));
-        state.put("graph_devices", filterList(state.get("graph_devices"), allowed));
-        String latestDev = AccessControlService.normalizeMac(String.valueOf(state.getOrDefault("latest_device", "")));
-        if (!latestDev.isEmpty() && !allowed.contains(latestDev)) {
-            state.put("latest_device", filteredGraph.isEmpty() ? "" : filteredGraph.get(0));
-        }
-        state.put("arrivals", filterMapByMac(state.get("arrivals"), allowed));
-        state.put("configs", filterMapByMac(state.get("configs"), allowed));
-        state.put("config_times", filterMapByMac(state.get("config_times"), allowed));
-        state.put("retain_state", filterMapByMac(state.get("retain_state"), allowed));
-        state.put("collect_pending", filterMapByMac(state.get("collect_pending"), allowed));
-        state.put("names", filterMapByMac(state.get("names"), allowed));
 
-        Object logsObj = state.get("logs");
-        if (logsObj instanceof List<?> rawLogs) {
-            List<Object> kept = new ArrayList<>();
-            for (Object item : rawLogs) {
-                if (item instanceof Map<?, ?> logEntry) {
-                    String m = AccessControlService.normalizeMac(
-                        logEntry.get("mac") == null ? "" : String.valueOf(logEntry.get("mac"))
-                    );
-                    if (m.isEmpty() || allowed.contains(m)) {
-                        kept.add(item);
-                    }
-                }
-            }
-            state.put("logs", kept);
-        }
-        return state;
-    }
 
-    /**
-     * 최신 진동 프레임을 사용자 뷰 옵션 기준으로 Compute-AI에 변환 요청하고 {@code (MAC|수신시각|옵션)} 키로 캐싱한다.
-     */
-    @SuppressWarnings("unchecked")
-    private void attachCachedVibrationGraph(Map<String, Object> state, Map<String, Object> options) {
-        Object lfObj = state.get("latest_frame");
-        if (!(lfObj instanceof Map<?, ?> lfMap)) return;
-        Object frames = lfMap.get("frames");
-        if (!(frames instanceof List<?> list) || list.isEmpty()) return;
 
-        String target = AccessControlService.normalizeMac(String.valueOf(state.getOrDefault("target", "")));
-        String receivedAt = String.valueOf(lfMap.get("received_at") != null ? lfMap.get("received_at") : "");
-        String cacheKey = target + "|" + receivedAt + "|" + settings.toJson(options);
-
-        Map<String, Object> computed = vibeFrameCache.get(cacheKey);
-        if (computed == null) {
-            try {
-                Map<String, Object> reqBody = new LinkedHashMap<>();
-                reqBody.put("device", target);
-                reqBody.put("sensorType", lfMap.get("sensorType") != null ? lfMap.get("sensorType") : "ADXL");
-                reqBody.put("frames", frames);
-                reqBody.put("mode", "curves");
-                reqBody.put("options", options);
-                computed = internal.callCompute(
-                    HttpMethod.POST, "/internal/compute/vibration-frame", reqBody, Duration.ofSeconds(10)
-                );
-                if (vibeFrameCache.size() >= MAX_FRAME_CACHE) {
-                    vibeFrameCache.clear();
-                }
-                vibeFrameCache.put(cacheKey, computed);
-            } catch (Exception ignored) {
-                return;
-            }
-        }
-        state.put("latest_vibration_computed", computed);
-    }
-
-    /** 문자열 리스트에서 허용된 MAC만 추출한다. */
-    private List<String> filterList(Object raw, Set<String> allowed) {
-        List<String> out = new ArrayList<>();
-        if (raw instanceof List<?> items) {
-            for (Object item : items) {
-                String m = AccessControlService.normalizeMac(item == null ? "" : String.valueOf(item));
-                if (allowed.contains(m)) out.add(m);
-            }
-        }
-        return out;
-    }
-
-    /** MAC을 키로 하는 맵에서 허용된 MAC 엔트리만 남긴다. */
-    private Map<String, Object> filterMapByMac(Object raw, Set<String> allowed) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        if (raw instanceof Map<?, ?> map) {
-            for (Map.Entry<?, ?> e : map.entrySet()) {
-                String m = AccessControlService.normalizeMac(e.getKey() == null ? "" : String.valueOf(e.getKey()));
-                if (allowed.contains(m)) out.put(m, e.getValue());
-            }
-        }
-        return out;
-    }
 
     /** 명령 요청 본문의 {@code macs[]} 배열 또는 단일 {@code mac} 필드에서 중복 없는 정규화 MAC 목록을 추출한다. */
     private List<String> extractMacs(Map<String, Object> body) {

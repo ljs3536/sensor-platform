@@ -14,6 +14,20 @@
         </foreach>
     </select>
 
+    <!-- Phase D: Java DSP 계산 입력 행 (compute db.fetch_packets_by_ids 와 같은 열·순서) -->
+    <select id="selectPacketsForDsp" resultType="java.util.LinkedHashMap">
+        SELECT id, mac, received_at, inserted_at, gw_mac, sensor_type, axis, seq, tick,
+               battery, sample_rate, sample_count, payload_bytes, sensor_data_hex,
+               min_khz, interval_hz, freq_start_khz, freq_end_khz,
+               set_key, set_no, source, acq_status, ap_ssid, ap_rssi, mcu_temp, rev
+        FROM packet
+        WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY received_at ASC, id ASC
+    </select>
+
     <!-- 데이터 분석용 패킷 조회 공통 WHERE 절 (MAC·센서 종류·기간·수집 소스) -->
     <sql id="analysisPacketWhere">
         WHERE mac = #{mac}
