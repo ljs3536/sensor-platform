@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 
-from app.ai.ai_service import AiService
+from app.ai.ai_service import ENGINES, AiService
 from app.config import Settings
 from app.storage import LocalModelStorage, ModelStorage
 
@@ -70,7 +70,7 @@ def create_app(
         body = {
             "ok": infer_alive,
             "role": "ai",
-            "engines": ["ultra_cnn_protonet"],
+            "engines": list(ENGINES),
             "infer_workers": workers["infer_workers"],
             "train_workers": workers["train_workers"],
             "active_train": ai_service.active_train_info(),
@@ -112,6 +112,8 @@ def create_app(
                 file_key,
                 features if isinstance(features, list) else [],
                 (body or {}).get("params"),
+                arch=(body or {}).get("arch"),
+                channels=(body or {}).get("channels"),
             )
             return JSONResponse(status_code=202, content=res)
         except OverflowError as exc:

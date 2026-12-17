@@ -48,10 +48,13 @@ class StatsJobTest {
 
         @Override public Map<String, Object> getSetting(String key) { return settings.get(key); }
         @Override public ProfileRow getActiveStatProfile() { return activeProfile; }
+        final List<String> notes = new ArrayList<>();
         @Override public long createStatProfile(Map<String, Object> s, String note, boolean activate) {
-            activeProfile = new ProfileRow(1L, s);
-            return 1L;
+            notes.add(note);
+            activeProfile = new ProfileRow(notes.size(), s);
+            return notes.size();
         }
+        @Override public boolean hasStatProfileWithNote(String note) { return notes.contains(note); }
         @Override public String getStatMeta(String table, String key) { return meta.getOrDefault(table + "." + key, ""); }
         @Override public void setStatMeta(String table, String key, String value) { meta.put(table + "." + key, value); }
         @Override public long getCursor(String k) { return cursors.getOrDefault(k, 0L); }
@@ -118,6 +121,46 @@ class StatsJobTest {
         assertEquals(1, store.ultraResets);
         double peak2 = ((Number) store.ultraStats.get("AA11|2026-12-16 10:00:00.000").get("peak_db")).doubleValue();
         assertTrue(Math.abs(peak2 - peak1) > 1.0);
+        job.shutdown();
+    }
+
+    private static JobLock passLock() {
+        return new JobLock() {
+            @Override
+            public <T> Optional<T> run(String name, java.util.function.Supplier<T> work) {
+                return Optional.ofNullable(work.get());
+            }
+        };
+    }
+
+    @Test
+    void engineSwitchProfileCreatedOnceAndCycleRunsHourly() throws Exception {
+        MemStatsStore store = new MemStatsStore();
+        store.activeProfile = new StatsStore.ProfileRow(9L, Map.of("g_per_lsb", 0.004));
+        ObjectMapper om = new ObjectMapper();
+        WorkerHeartbeat hb = new WorkerHeartbeat((n, i, st, d, h) -> {}, om, "stats", 60, 0, () -> 0L);
+        Clock clock = Clock.fixed(Instant.parse("2026-12-16T01:30:00Z"), ZoneId.of("Asia/Seoul"));
+        StatsJob job = new StatsJob(store, hb, hb, passLock(), clock, 3, () -> false);
+
+        job.starting();
+        job.starting();
+        assertEquals(List.of(StatsJob.ENGINE_SWITCH_NOTE), store.notes, "엔진 전환 기준은 한 번만");
+        assertEquals(Map.of("g_per_lsb", 0.004), store.activeProfile.settings(), "이전 활성 기준 설정을 그대로 복사");
+
+        // 이번 시(10시)에 이미 갱신했으면 증분 계산을 건너뛴다(설정 해시도 같으면)
+        Thread.sleep(300); // 재집계 스레드 종료 대기
+        store.meta.put("stat_meta.updated_at", "2026-12-16 10:05:00.000");
+        store.meta.put("ultra_stat_meta.updated_at", "2026-12-16 10:05:00.000");
+        store.meta.put("ultra_stat_meta.config_hash", HourlyStats.ultraConfigHash(UltrasonicDb.defaultConfig()));
+        store.packets.add(Map.of("id", 5L, "mac", "AA11", "sensor_type", "ULTRASONIC",
+            "received_at", "2026-12-16 10:15:00.000", "sensor_data_hex", makeUltraHex(0.5f)));
+        job.runCycle();
+        assertEquals(0L, store.getCursor(HourlyStats.ULTRA_CURSOR_KEY), "같은 시간대에는 다시 계산하지 않음");
+
+        // 정각이 지난 뒤(이전 갱신이 9시)면 계산
+        store.meta.put("ultra_stat_meta.updated_at", "2026-12-16 09:59:00.000");
+        job.runCycle();
+        assertEquals(5L, store.getCursor(HourlyStats.ULTRA_CURSOR_KEY));
         job.shutdown();
     }
 }

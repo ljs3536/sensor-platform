@@ -9,6 +9,10 @@
         SELECT d.mac, d.display_name AS displayName, d.location, d.visible, d.kind_view AS kindView,
                d.auto_infer_enabled AS autoInferEnabled, d.active_model_id AS activeModelId,
                am.name AS activeModelName, d.photo_file AS photoFile, d.meta,
+               (SELECT CONCAT(dam.model_id, '|', dam.auto_infer_enabled, '|', vm.name) FROM device_active_model dam
+                  JOIN ai_model vm ON vm.id = dam.model_id WHERE dam.mac = d.mac AND dam.sensor_type = 'PIEZO') AS vibPiezo,
+               (SELECT CONCAT(dam.model_id, '|', dam.auto_infer_enabled, '|', vm.name) FROM device_active_model dam
+                  JOIN ai_model vm ON vm.id = dam.model_id WHERE dam.mac = d.mac AND dam.sensor_type = 'ADXL') AS vibAdxl,
                d.last_gw AS lastGw, d.last_battery AS lastBattery, d.last_sensor AS lastSensor,
                d.last_rssi AS lastRssi, d.last_ssid AS lastSsid, d.last_at AS lastAt,
                sl.limit_mm_s AS limitMmS, sl.good_mm_s AS goodMmS, sl.caution_mm_s AS cautionMmS
@@ -40,6 +44,10 @@
         SELECT d.mac, d.display_name AS displayName, d.location, d.visible, d.kind_view AS kindView,
                d.auto_infer_enabled AS autoInferEnabled, d.active_model_id AS activeModelId,
                am.name AS activeModelName, d.photo_file AS photoFile, d.meta,
+               (SELECT CONCAT(dam.model_id, '|', dam.auto_infer_enabled, '|', vm.name) FROM device_active_model dam
+                  JOIN ai_model vm ON vm.id = dam.model_id WHERE dam.mac = d.mac AND dam.sensor_type = 'PIEZO') AS vibPiezo,
+               (SELECT CONCAT(dam.model_id, '|', dam.auto_infer_enabled, '|', vm.name) FROM device_active_model dam
+                  JOIN ai_model vm ON vm.id = dam.model_id WHERE dam.mac = d.mac AND dam.sensor_type = 'ADXL') AS vibAdxl,
                d.last_gw AS lastGw, d.last_battery AS lastBattery, d.last_sensor AS lastSensor,
                d.last_rssi AS lastRssi, d.last_ssid AS lastSsid, d.last_at AS lastAt,
                sl.limit_mm_s AS limitMmS, sl.good_mm_s AS goodMmS, sl.caution_mm_s AS cautionMmS,
@@ -134,7 +142,7 @@
 
     <!-- 장치 모델 적용 전 대상 ai_model의 MAC 소유 및 ready 상태 확인용 최소 조회 -->
     <select id="findModelBasicById" resultType="java.util.LinkedHashMap">
-        SELECT id, mac, status FROM ai_model WHERE id = #{id}
+        SELECT id, mac, status, name, sensor_type AS sensorType, sensor_domain AS sensorDomain FROM ai_model WHERE id = #{id}
     </select>
 
     <!-- 장치의 자동 AI 추론 스위치 및 적용 진단모델 ID 갱신 -->
@@ -154,5 +162,25 @@
     <select id="findActiveModelIdByMac" resultType="java.lang.Long">
         SELECT active_model_id FROM device WHERE mac = #{mac}
     </select>
+
+    <!-- ================= Phase E: 장치·센서 종류별 진동 모델 지정 (device_active_model) ================= -->
+    <select id="selectVibActiveModels" resultType="java.util.LinkedHashMap">
+        SELECT dam.sensor_type AS sensorType, dam.model_id AS modelId, dam.auto_infer_enabled AS autoInferEnabled,
+               m.name AS modelName, m.status, m.threshold, dam.updated_at AS updatedAt
+        FROM device_active_model dam
+        JOIN ai_model m ON m.id = dam.model_id
+        WHERE dam.mac = #{mac}
+        ORDER BY dam.sensor_type
+    </select>
+
+    <insert id="upsertVibActiveModel">
+        INSERT INTO device_active_model (mac, sensor_type, model_id, auto_infer_enabled)
+        VALUES (#{mac}, #{sensorType}, #{modelId}, #{autoInferEnabled})
+        ON DUPLICATE KEY UPDATE model_id = VALUES(model_id), auto_infer_enabled = VALUES(auto_infer_enabled)
+    </insert>
+
+    <delete id="deleteVibActiveModel">
+        DELETE FROM device_active_model WHERE mac = #{mac} AND sensor_type = #{sensorType}
+    </delete>
 
 </mapper>

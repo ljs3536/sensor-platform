@@ -156,4 +156,35 @@ class SiteStateEvaluatorTest {
                 (Boolean) in.get("ai_anomaly"),
                 times);
     }
+
+    // ---- Phase E 진동 이중 알람 (ISO SRSS + AI) ----
+
+    private static SiteRow vibAi(double srss, Integer streak) {
+        return new SiteRow("V9", "V9", Values.toLdt("2026-12-15 09:59:30.000"), "ADXL", Map.of("SENSING_PERIOD", "60"),
+                4.5, null, null, srss, null, null, List.of(), streak, 2);
+    }
+
+    @Test
+    void vibrationAiStreakRaisesAiWarnButIsoAlarmWins() {
+        // ISO 양호 + AI 연속 2회 이상 → ai_warn (alarm 필드는 ISO 구간 그대로)
+        SensorState s = SiteStateEvaluator.evaluate(vibAi(0.5, 2), true, NOW);
+        assertEquals("ai_warn", s.state());
+        assertEquals("good", s.alarm());
+        assertEquals("over", s.ai());
+        // 연속 1회: 지켜보기(watch), 상태는 ISO 기준 good
+        SensorState w = SiteStateEvaluator.evaluate(vibAi(0.5, 1), true, NOW);
+        assertEquals("good", w.state());
+        assertEquals("watch", w.ai());
+        // ISO 위험이면 AI와 무관하게 alarm, ISO 경고가 ai_warn보다 우선
+        assertEquals("alarm", SiteStateEvaluator.evaluate(vibAi(5.0, 3), true, NOW).state());
+        assertEquals("warn", SiteStateEvaluator.evaluate(vibAi(3.5, 3), true, NOW).state());
+        // 진동 AI 없음 → na, 기존 판정 그대로
+        SensorState n = SiteStateEvaluator.evaluate(vibAi(0.5, null), true, NOW);
+        assertEquals("na", n.ai());
+        assertEquals("good", n.state());
+        // 초음파는 ai 지표를 쓰지 않는다
+        assertEquals("na", SiteStateEvaluator.evaluate(
+                row("U9", "ULTRASONIC", "2026-12-15 09:59:30.000", Map.of("SENSING_PERIOD", "60"), null, null, 0.1, true),
+                true, NOW).ai());
+    }
 }

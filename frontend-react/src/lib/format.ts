@@ -58,6 +58,7 @@ export const STATE_LABEL: Record<string, string> = {
   alarm: "위험",
   lost: "미수신",
   warn: "경고",
+  ai_warn: "AI 이상",
   late: "지연",
   caution: "주의",
   good: "양호",
@@ -66,7 +67,7 @@ export const STATE_LABEL: Record<string, string> = {
 };
 
 /** 센서 상태의 심각도 우선순위 순서(DDL 2장 4번 기준). */
-export const STATE_ORDER = ["alarm", "lost", "warn", "late", "caution", "good", "ok", "idle"];
+export const STATE_ORDER = ["alarm", "lost", "warn", "ai_warn", "late", "caution", "good", "ok", "idle"];
 
 /** 기본 시스템 역할 코드 → 한글 표시명 폴백 매핑(동적 역할명이 없을 때 사용). */
 export const ROLE_LABEL: Record<string, string> = {

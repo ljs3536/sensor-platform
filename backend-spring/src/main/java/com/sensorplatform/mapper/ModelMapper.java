@@ -38,6 +38,9 @@ public interface ModelMapper {
     /** 학습에 사용된 패킷 ID 목록을 {@code ai_model_packet}에 일괄 삽입한다. */
     int insertModelPackets(@Param("modelId") long modelId, @Param("packetIds") List<Long> packetIds);
 
+    /** 진동 학습 패킷을 세트 키와 함께 기록한다({@code items}: {@code packetId}, {@code setKey}). */
+    int insertModelPacketsWithSet(@Param("modelId") long modelId, @Param("items") List<Map<String, Object>> items);
+
     /** 학습 큐 등록 실패 시 {@code training} 상태를 즉시 {@code failed}로 전환한다. */
     int markTrainingFailed(@Param("id") long id, @Param("error") String error);
 
@@ -73,6 +76,7 @@ public interface ModelMapper {
 
     /** 사용자 권한 스코프 및 선택 MAC 기준으로 모델 목록과 적용 장치 수를 조회한다. */
     List<Map<String, Object>> selectModels(
+            @Param("domain") String domain,
             @Param("mac") String mac,
             @Param("isAdmin") boolean isAdmin,
             @Param("allowedMacs") Collection<String> allowedMacs);
@@ -86,6 +90,7 @@ public interface ModelMapper {
     /** 해당 모델이 적용 중인 장치 목록(기본 모델은 {@code active_model_id IS NULL} 포함)을 조회한다. */
     List<Map<String, Object>> selectAppliedDevices(
             @Param("modelId") long modelId,
+            @Param("vibration") boolean vibration,
             @Param("isDefault") boolean isDefault,
             @Param("isAdmin") boolean isAdmin,
             @Param("allowedMacs") Collection<String> allowedMacs);
@@ -145,6 +150,7 @@ public interface ModelMapper {
             @Param("isAdmin") boolean isAdmin,
             @Param("allowedMacs") Collection<String> allowedMacs,
             @Param("modelId") long modelId,
+            @Param("domain") String domain,
             @Param("source") String source,
             @Param("startAt") String startAt,
             @Param("endAt") String endAt,
@@ -156,6 +162,7 @@ public interface ModelMapper {
             @Param("isAdmin") boolean isAdmin,
             @Param("allowedMacs") Collection<String> allowedMacs,
             @Param("modelId") long modelId,
+            @Param("domain") String domain,
             @Param("source") String source,
             @Param("startAt") String startAt,
             @Param("endAt") String endAt,
@@ -170,4 +177,34 @@ public interface ModelMapper {
             @Param("modelId") Long modelId,
             @Param("isAdmin") boolean isAdmin,
             @Param("allowedMacs") Collection<String> allowedMacs);
+
+    // ---------------- Phase E 진동 AI ----------------
+
+    /** 진동 표본(PIEZO 패킷 / ADXL 완성 세트) 건수. */
+    long countVibSamples(
+            @Param("mac") String mac,
+            @Param("sensorType") String sensorType,
+            @Param("startAt") String startAt,
+            @Param("endAt") String endAt,
+            @Param("analyzed") String analyzed,
+            @Param("anomaly") Boolean anomaly,
+            @Param("trainOf") Long trainOf);
+
+    /** 진동 표본 페이지(최신 자동 추론 결과 포함). */
+    List<Map<String, Object>> selectVibSamples(
+            @Param("mac") String mac,
+            @Param("sensorType") String sensorType,
+            @Param("startAt") String startAt,
+            @Param("endAt") String endAt,
+            @Param("analyzed") String analyzed,
+            @Param("anomaly") Boolean anomaly,
+            @Param("trainOf") Long trainOf,
+            @Param("limit") int limit,
+            @Param("offset") long offset);
+
+    /** 진동 표본 1건(ADXL은 setKey, PIEZO는 packetId)의 최근 추론 이력. */
+    List<Map<String, Object>> selectVibSampleInferHistory(@Param("mac") String mac, @Param("packetId") Long packetId, @Param("setKey") String setKey);
+
+    /** 모델 학습 패킷과 세트 키. */
+    List<Map<String, Object>> selectModelSampleKeys(@Param("modelId") long modelId);
 }

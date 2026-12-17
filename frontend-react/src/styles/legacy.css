@@ -11,6 +11,7 @@ html[data-theme="white"] {
   --st-alarm: #dc2626;
   --st-lost: #4b5563;
   --st-warn: #f97316;
+  --st-ai-warn: #a855f7;
   --st-late: #eab308;
   --st-caution: #a3a01c;
   --st-good: #16a34a;
@@ -89,6 +90,7 @@ html[data-theme="dark"] {
 .site-scope .state-alarm, .state-c-alarm { --c: var(--st-alarm); }
 .site-scope .state-lost, .state-c-lost { --c: var(--st-lost); }
 .site-scope .state-warn, .state-c-warn { --c: var(--st-warn); }
+.site-scope .state-ai_warn, .state-c-ai_warn { --c: var(--st-ai-warn); }
 .site-scope .state-late, .state-c-late { --c: var(--st-late); }
 .site-scope .state-caution, .state-c-caution { --c: var(--st-caution); }
 .site-scope .state-good, .state-c-good { --c: var(--st-good); }

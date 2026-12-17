@@ -314,6 +314,7 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 .state-alarm { background: #c62828; }
 .state-lost { background: #6a1b9a; }
 .state-warn { background: #e65100; }
+.state-ai_warn { background: #8e24aa; }
 .state-late { background: #8d6e63; }
 .state-caution { background: #f9a825; color: #2b2100; }
 .state-good { background: #2e7d32; }

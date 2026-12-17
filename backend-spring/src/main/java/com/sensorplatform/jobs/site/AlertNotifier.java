@@ -32,8 +32,22 @@ public interface AlertNotifier {
         m.put("state", e.state());
         m.put("link", e.link());
         m.put("alarm", e.alarm());
+        m.put("ai", e.ai());
+        m.put("reason", reason(e));
         m.put("changed_at", e.changedAt());
         return m;
+    }
+
+    /** 사유 문자열: ISO SRSS 알람과 진동 AI 판정을 구분해 표기한다(설계 5.4). */
+    static String reason(SiteEvent e) {
+        StringBuilder sb = new StringBuilder();
+        if ("over".equals(e.alarm()) || "warn".equals(e.alarm())) sb.append("[ISO SRSS] ").append(e.alarm());
+        if ("over".equals(e.ai())) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append("[AI 이상] 연속 이상 판정");
+        }
+        if (sb.length() == 0 && "lost".equals(e.state())) sb.append("[연결] 수신 끊김");
+        return sb.toString();
     }
 
     /** WARN 로그로 남긴다. */
@@ -42,9 +56,9 @@ public interface AlertNotifier {
 
         @Override
         public void notify(SiteEvent e) {
-            log.warn("[ALERT] mac={}({}) kind={} {} -> {} (link={}, alarm={}, at={})",
+            log.warn("[ALERT] mac={}({}) kind={} {} -> {} (link={}, alarm={}, ai={}, at={}) {}",
                     e.mac(), e.name().isEmpty() ? "-" : e.name(), e.kind().isEmpty() ? "-" : e.kind(),
-                    e.prevState(), e.state(), e.link(), e.alarm(), e.changedAt());
+                    e.prevState(), e.state(), e.link(), e.alarm(), e.ai(), e.changedAt(), reason(e));
         }
     }
 

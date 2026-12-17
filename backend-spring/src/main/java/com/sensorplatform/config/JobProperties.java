@@ -29,7 +29,7 @@ public class JobProperties {
     /** 보관 삭제 1회 DELETE 건수(10~10000). */
     private int retentionBatchSize = 1000;
     /** 작업 전용 DB 커넥션 풀 크기(웹 요청 풀과 분리, 통합-설계-보완사항 3.3). */
-    private int dbPoolSize = 4;
+    private int dbPoolSize = 8;
     /** Phase D3 매시간 통계 집계 작업 실행 여부({@code STATS_ENABLED}). */
     private boolean statsEnabled = true;
     /** 매시간 통계 증분 폴링 주기(초). */

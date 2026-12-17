@@ -20,7 +20,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * 두 계산 결과(JSON 트리)의 허용오차 비교 (Phase D1 골든 교차 테스트 · D2 병행 비교 공용).
+ * 두 계산 결과(JSON 트리)의 허용오차 비교 (Phase D1 골든 교차 테스트용).
  * <ul>
  *   <li>수치 배열: |a−b| ≤ 1e-9 × max|배열| (+ 6자리 반올림·12유효숫자 서식 1칸)</li>
  *   <li>정수(판정·빈·개수·인덱스)·불리언·키 집합: 정확히 같아야 함</li>

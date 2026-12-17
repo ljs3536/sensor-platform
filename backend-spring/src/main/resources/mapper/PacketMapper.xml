@@ -88,4 +88,20 @@
         LIMIT #{limit}
     </select>
 
+    <!-- Phase E: ADXL 세트(set_key) 단위 계산 입력 행. 같은 MAC·ADXL만 -->
+    <select id="selectAdxlSetPacketsForDsp" resultType="java.util.LinkedHashMap">
+        SELECT id, mac, received_at, inserted_at, gw_mac, sensor_type, axis, seq, tick,
+               battery, sample_rate, sample_count, payload_bytes, sensor_data_hex,
+               min_khz, interval_hz, freq_start_khz, freq_end_khz,
+               set_key, set_no, source, acq_status, ap_ssid, ap_rssi, mcu_temp, rev
+        FROM packet
+        WHERE mac = #{mac}
+          AND sensor_type = 'ADXL'
+          AND set_key IN
+        <foreach collection="setKeys" item="k" open="(" separator="," close=")">
+            #{k}
+        </foreach>
+        ORDER BY id ASC
+    </select>
+
 </mapper>

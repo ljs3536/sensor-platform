@@ -21,7 +21,12 @@ public interface SiteWatchStore {
 
     /** 상태 전이 이벤트 1건({@code site_state_history} 행). 알람 통지 JSON 필드명은 Python과 같다. */
     record SiteEvent(long id, String mac, String name, String kind, String prevState, String state,
-                     String link, String alarm, String changedAt) {}
+                     String link, String alarm, String changedAt, String ai) {
+        public SiteEvent(long id, String mac, String name, String kind, String prevState, String state,
+                         String link, String alarm, String changedAt) {
+            this(id, mac, name, kind, prevState, state, link, alarm, changedAt, "na");
+        }
+    }
 
     /** 이전 상태 대비 이번 상태의 기록 방식. */
     enum Transition {

@@ -38,4 +38,7 @@ public interface PacketMapper {
             @Param("endAt") String endAt,
             @Param("source") String source,
             @Param("limit") int limit);
+
+    /** Phase E: ADXL 세트 키 목록의 X/Y/Z 패킷 전체 열(id 오름차순). */
+    List<Map<String, Object>> selectAdxlSetPacketsForDsp(@Param("mac") String mac, @Param("setKeys") Collection<String> setKeys);
 }

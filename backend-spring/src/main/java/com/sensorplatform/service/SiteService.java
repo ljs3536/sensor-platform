@@ -98,6 +98,8 @@ public class SiteService {
             parseJsonField(r, "kindView");
             parseJsonField(r, "meta");
             parseJsonField(r, "configPayload");
+            parseJsonField(r, "vibAiDetail");
+            if (r.get("aiState") == null) r.put("aiState", "na");
             String st = r.get("state") == null ? "idle" : String.valueOf(r.get("state"));
             r.put("state", st);
             byState.merge(st, 1, Integer::sum);

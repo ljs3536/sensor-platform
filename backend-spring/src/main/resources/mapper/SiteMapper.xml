@@ -69,11 +69,13 @@
                d.last_sensor AS lastSensor, d.last_rssi AS lastRssi, d.last_ssid AS lastSsid, d.last_at AS lastAt,
                sc.payload AS configPayload,
                sl.limit_mm_s AS limitMmS, sl.good_mm_s AS goodMmS, sl.caution_mm_s AS cautionMmS,
-               ss.state, ss.link, ss.alarm, ss.since,
+               ss.state, ss.link, ss.alarm, ss.ai AS aiState, ss.since,
                m.srss_mms AS vibeSrssMms, m.sensor_type AS vibeSensorType, m.hour AS vibeHour,
                ai.score AS aiScore, ai.threshold AS aiThreshold,
                ai.anomaly AS aiAnomaly, ai.created_at AS aiAt,
-               COALESCE(am.name, ai.model_name) AS aiModelName
+               COALESCE(am.name, ai.model_name) AS aiModelName,
+               vi.score AS vibAiScore, vi.threshold AS vibAiThreshold, vi.anomaly AS vibAiAnomaly,
+               vi.created_at AS vibAiAt, vi.detail_json AS vibAiDetail, COALESCE(vm.name, vi.model_name) AS vibAiModelName
         FROM device d
         LEFT JOIN sensor_config sc ON sc.mac = d.mac
         LEFT JOIN srss_limit sl    ON sl.mac = d.mac
@@ -81,6 +83,8 @@
         LEFT JOIN measurement m    ON m.id = d.last_measurement_id
         LEFT JOIN ai_infer ai      ON ai.id = d.last_auto_infer_id
         LEFT JOIN ai_model am      ON am.id = ai.model_id
+        LEFT JOIN ai_infer vi      ON vi.id = d.last_vib_infer_id
+        LEFT JOIN ai_model vm      ON vm.id = vi.model_id
         WHERE TRIM(d.display_name) &lt;&gt; ''
           AND d.visible = TRUE
         <if test="!isAdmin">
@@ -95,7 +99,7 @@
     <!-- 현장 상태 변화 알림 이력 조회 (미확인 필터·단일 MAC 필터·비관리자 MAC 스코프 적용) -->
     <select id="selectSiteEvents" resultType="java.util.LinkedHashMap">
         SELECT h.id, h.mac, COALESCE(d.display_name, '') AS displayName,
-               h.prev_state AS prevState, h.state, h.link, h.alarm,
+               h.prev_state AS prevState, h.state, h.link, h.alarm, h.ai,
                h.changed_at AS changedAt, h.acked_at AS ackedAt, h.acked_by AS ackedBy, h.ack_note AS ackNote
         FROM site_state_history h
         LEFT JOIN device d ON d.mac = h.mac

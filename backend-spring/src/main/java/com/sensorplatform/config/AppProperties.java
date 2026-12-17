@@ -31,8 +31,6 @@ public class AppProperties {
     private int lockoutMaxFailures = 5;
     /** 로그인 실패 누적 시 계정 잠금 유지 시간(분). */
     private int lockoutMinutes = 15;
-    /** Phase D 신호 계산 엔진: java(기본) | shadow(compute 응답 + Java 병행 비교) | compute(되돌림). */
-    private String dspEngine = "java";
 
     public String getInternalToken() { return internalToken; }
     public void setInternalToken(String internalToken) { this.internalToken = internalToken; }
@@ -57,9 +55,6 @@ public class AppProperties {
 
     public int getLockoutMaxFailures() { return lockoutMaxFailures; }
     public void setLockoutMaxFailures(int lockoutMaxFailures) { this.lockoutMaxFailures = lockoutMaxFailures; }
-
-    public String getDspEngine() { return dspEngine; }
-    public void setDspEngine(String dspEngine) { this.dspEngine = dspEngine; }
 
     public int getLockoutMinutes() { return lockoutMinutes; }
     public void setLockoutMinutes(int lockoutMinutes) { this.lockoutMinutes = lockoutMinutes; }

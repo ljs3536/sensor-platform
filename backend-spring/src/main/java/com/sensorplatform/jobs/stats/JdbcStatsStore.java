@@ -80,6 +80,13 @@ public class JdbcStatsStore implements StatsStore {
     }
 
     @Override
+    public boolean hasStatProfileWithNote(String note) {
+        Integer n = db.jdbc().queryForObject(
+            "SELECT COUNT(*) FROM stat_profile WHERE note = :note", Map.of("note", note), Integer.class);
+        return n != null && n > 0;
+    }
+
+    @Override
     public String getStatMeta(String table, String key) {
         String tbl = validateMetaTable(table);
         List<String> rows = db.jdbc().query(

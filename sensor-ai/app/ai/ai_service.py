@@ -24,6 +24,11 @@ logger = logging.getLogger("sensor_ai.ai_service")
 MIN_TRAIN_SAMPLES = 5
 MAX_TRAIN_SAMPLES = 500
 MAX_RESULT_HISTORY = 128
+ARCH_ULTRA = "ultra_cnn_protonet"
+ARCH_VIB = "vib_protonet"
+ENGINES = (ARCH_ULTRA, ARCH_VIB)
+# 워커 풀 자체의 일시 오류(재시도하면 될 수 있음). 그 밖의 워커 오류는 입력·모델 문제로 본다.
+_TRANSIENT_ERRORS = ("TIMEOUT", "WORKER_DIED", "WORKER_WRITE_FAILED", "BUSY", "CANCELLED")
 
 
 def _to_signal_text(item: Any) -> str:
@@ -38,6 +43,25 @@ def _to_signal_text(item: Any) -> str:
             raise ValueError("비어 있는 특징 배열입니다")
         return "|".join(format(float(v), ".9g") for v in item)
     raise ValueError("특징 입력은 float 배열 또는 문자열이어야 합니다")
+
+
+def _is_channel_sample(item: Any) -> bool:
+    """진동 특징 1건(`[[채널1 빈...], [채널2 빈...]]`) 여부."""
+    return isinstance(item, (list, tuple)) and bool(item) and all(isinstance(r, (list, tuple)) for r in item)
+
+
+def _to_vib_sample(item: Any, n_channels: int | None = None) -> list[list[float]]:
+    """진동 특징 1건을 `[채널][빈]` float 목록으로 검증한다(빈 값·비수치 거부)."""
+    if not _is_channel_sample(item):
+        raise ValueError("진동 특징은 [[채널별 값...], ...] 형식이어야 합니다")
+    if n_channels is not None and len(item) != n_channels:
+        raise ValueError(f"진동 특징은 채널 {n_channels}개여야 합니다 (현재 {len(item)}개)")
+    out = []
+    for row in item:
+        if not row:
+            raise ValueError("비어 있는 진동 채널 특징입니다")
+        out.append([float(v) for v in row])
+    return out
 
 
 class AiService:
@@ -129,17 +153,20 @@ class AiService:
         results: list[dict[str, Any]] = []
         model_dir = str(self.storage.local_dir())
         for raw in batch:
-            signal_text = _to_signal_text(raw)
-            res = self.pool_infer.process({
-                "location": key,
-                "sensorData": signal_text,
-                "url": model_dir,
-            })
+            if _is_channel_sample(raw):
+                payload = {"location": key, "arch": ARCH_VIB, "sensorData": _to_vib_sample(raw), "url": model_dir}
+            else:
+                payload = {"location": key, "sensorData": _to_signal_text(raw), "url": model_dir}
+            res = self.pool_infer.process(payload)
             if not res.get("ok"):
-                raise RuntimeError(f"AI 추론 실패: {res.get('error')}")
+                err = str(res.get("error") or "")
+                if err.startswith(_TRANSIENT_ERRORS):
+                    raise RuntimeError(f"AI 추론 실패: {err}")
+                # 입력·모델 불일치(채널 수, 길이 등)는 재시도해도 같으므로 400으로 돌려준다.
+                raise ValueError(f"AI 추론 실패: {err}")
             sc = float(res["score"])
             scores.append(sc)
-            results.append({"score": sc, "detail": None})
+            results.append({"score": sc, "detail": res.get("detail")})
 
         return {
             "ok": True,
@@ -156,8 +183,13 @@ class AiService:
         file_key: str,
         features_list: list[Any],
         params: dict[str, Any] | None = None,
+        arch: str | None = None,
+        channels: list[str] | None = None,
     ) -> dict[str, Any]:
-        """특징 배열 목록(5~500건)으로 비동기 모델 학습을 접수한다(단일 실행 제한)."""
+        """특징 배열 목록(5~500건)으로 비동기 모델 학습을 접수한다(단일 실행 제한).
+
+        `arch='vib_protonet'`이면 각 특징은 `[채널][빈]`이고 `channels`(예: `["X","Y","Z"]`)가 채널 이름이다.
+        """
         key = validate_file_key(file_key)
         if key == DEFAULT_MODEL_KEY:
             raise ValueError("기본 모델(default)은 덮어써서 학습할 수 없습니다")
@@ -165,7 +197,17 @@ class AiService:
             cnt = len(features_list) if isinstance(features_list, list) else 0
             raise ValueError(f"학습 샘플은 {MIN_TRAIN_SAMPLES}~{MAX_TRAIN_SAMPLES}건이어야 합니다 (현재 {cnt}건)")
 
-        signals = [_to_signal_text(item) for item in features_list]
+        arch = str(arch or ARCH_ULTRA)
+        if arch not in ENGINES:
+            raise ValueError(f"지원하지 않는 모델 구조입니다: {arch}")
+        if arch == ARCH_VIB:
+            chans = [str(c).strip() for c in (channels or []) if str(c).strip()]
+            if not chans or len(set(chans)) != len(chans):
+                raise ValueError("진동 모델은 channels(예: [\"X\",\"Y\",\"Z\"])가 필요합니다")
+            signals: list[Any] = [_to_vib_sample(item, len(chans)) for item in features_list]
+        else:
+            chans = []
+            signals = [_to_signal_text(item) for item in features_list]
         merged_params = dict(params) if isinstance(params, dict) else {}
 
         with self._train_lock:
@@ -177,6 +219,8 @@ class AiService:
                 "file_key": key,
                 "signals": signals,
                 "params": merged_params,
+                "arch": arch,
+                "channels": chans,
                 "started_monotonic": time.monotonic(),
                 "cancel_event": cancel_ev,
             }
@@ -209,6 +253,8 @@ class AiService:
 
             payload = {
                 "location": file_key,
+                "arch": job.get("arch", ARCH_ULTRA),
+                "channels": job.get("channels") or [],
                 "sensorData": signals,
                 "saveUrl": str(self.storage.local_dir()),
                 "nFilters": params.get("filters", params.get("nFilters", 20)),
@@ -252,6 +298,10 @@ class AiService:
                 "trainScores": list(res.get("scores") or []),
                 "trainSeconds": elapsed,
                 "error": "",
+                "arch": res.get("arch", job.get("arch", ARCH_ULTRA)),
+                "featureMeta": {
+                    k: res[k] for k in ("channels", "channelThresholds", "trainCount", "valCount") if k in res
+                },
             })
             logger.info(
                 "AI model training completed: modelId=%s file_key=%s threshold=%.6g (%.1fs)",

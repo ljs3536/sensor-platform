@@ -7,11 +7,12 @@
   모니터링 유지), `CsvWriter`, `DbWriter` 단일 쓰기 큐로 분배한다.
 - 초음파 `MODE 1`(데이터 수집) retain 명령을 센서 데이터 2건 수신 확인 후 자동 삭제하고,
   진동 STOP 3단계(`STOP retain -> retain 삭제 -> normal retain`) 및 최대 100대 다중 MAC 병렬 PUBACK 명령을 실행한다.
-- 내부 HTTP API(`/internal/ingestor/state`, `/health/ready`)용 스냅샷과 초음파 추정 dB SPL 뷰를 생성한다.
+- 내부 HTTP API(`/internal/ingestor/state`, `/health/ready`)용 스냅샷(초음파 원시 HEX·진동 최신 프레임)을 만든다.
+  dB 환산·다운샘플링은 Phase D4부터 Spring(Java DSP)이 한다.
 
 주요 연동 대상:
 - MQTT 브로커(`paho.mqtt.client`), `app.db_writer`, `app.csv_writer`, `app.commands`, `app.decode`,
-  `app.ultrasonic_db`, `app.view_pack`, `app.config`, `app.main`.
+  `app.live_push`, `app.config`, `app.main`.
 """
 
 from __future__ import annotations

@@ -18,7 +18,9 @@ import java.util.Map;
  * {@code SiteStateEvaluatorTest}의 Python 정답 파일 교차 테스트로 확인한다.
  * <ul>
  *   <li>link: {@code ok · late · lost · stopped · offline · none · unknown}</li>
- *   <li>진동 state 우선순위: {@code alarm > lost > warn > late > caution > good > ok > idle}</li>
+ *   <li>진동 state 우선순위: {@code alarm > lost > warn > ai_warn > late > caution > good > ok > idle}</li>
+ *   <li>진동 AI({@code ai}, Phase E 이중 알람): ISO SRSS 알람({@code alarm})과 별도 지표. 최근 진동 자동 추론이 연속
+ *       {@code vibAiStreakLimit}회 이상이면 {@code over} → ISO가 위험·경고가 아니어도 state를 {@code ai_warn}으로 올린다.</li>
  *   <li>초음파 state 우선순위: {@code alarm > lost > late > good > ok > idle}</li>
  * </ul>
  */
@@ -56,10 +58,25 @@ public final class SiteStateEvaluator {
             Double vibeSrssMms,
             Double aiScore,
             Boolean aiAnomaly,
-            List<PacketTime> recentTimes) {}
+            List<PacketTime> recentTimes,
+            Integer vibAiStreak,
+            int vibAiStreakLimit) {
+
+        /** 진동 AI 없이(이전 입력 형식) 만든다. */
+        public SiteRow(String mac, String displayName, LocalDateTime lastAt, String lastSensor, Map<String, Object> config,
+                       Double limitMmS, Double goodMmS, Double cautionMmS, Double vibeSrssMms, Double aiScore, Boolean aiAnomaly,
+                       List<PacketTime> recentTimes) {
+            this(mac, displayName, lastAt, lastSensor, config, limitMmS, goodMmS, cautionMmS, vibeSrssMms, aiScore, aiAnomaly,
+                recentTimes, null, 2);
+        }
+    }
 
     /** 판정 결과. */
-    public record SensorState(String mac, String name, String kind, String state, String link, String alarm) {}
+    public record SensorState(String mac, String name, String kind, String state, String link, String alarm, String ai) {
+        public SensorState(String mac, String name, String kind, String state, String link, String alarm) {
+            this(mac, name, kind, state, link, alarm, "na");
+        }
+    }
 
     /** 패킷 시각 목록을 측정 회차별 대표 시각으로 묶는다(ADXL X→Y→Z 1세트, 초음파 2초 이내 1회). */
     static List<LocalDateTime> measureTimes(List<PacketTime> entries) {
@@ -155,6 +172,7 @@ public final class SiteStateEvaluator {
         // 3) 알람·종합 상태
         String alarm;
         String state;
+        String ai;
         if ("ULTRASONIC".equals(kind)) {
             if (row.aiScore() == null) alarm = "na";
             else alarm = Boolean.TRUE.equals(row.aiAnomaly()) ? "over" : "good";
@@ -164,8 +182,13 @@ public final class SiteStateEvaluator {
             else if (link.equals("late")) state = "late";
             else if (link.equals("ok")) state = alarm.equals("good") ? "good" : "ok";
             else state = "idle";
+            ai = "na";
         } else {
             Map<String, Object> zones = StatsService.zoneBounds(row.limitMmS(), row.goodMmS(), row.cautionMmS());
+            Integer streak = row.vibAiStreak();
+            if (streak == null) ai = "na";
+            else if (streak >= Math.max(1, row.vibAiStreakLimit())) ai = "over";
+            else ai = streak > 0 ? "watch" : "good";
             if (row.vibeSrssMms() == null) {
                 alarm = (kind.equals("ADXL") || kind.equals("PIEZO")) ? "none" : "na";
             } else {
@@ -175,6 +198,7 @@ public final class SiteStateEvaluator {
             if (alarm.equals("over")) state = "alarm";
             else if (link.equals("lost")) state = "lost";
             else if (alarm.equals("warn")) state = "warn";
+            else if (ai.equals("over")) state = "ai_warn";
             else if (link.equals("late")) state = "late";
             else if (link.equals("ok")) {
                 if (alarm.equals("caution")) state = "caution";
@@ -186,7 +210,7 @@ public final class SiteStateEvaluator {
         return new SensorState(
                 upper(row.mac()),
                 row.displayName() == null ? "" : row.displayName(),
-                kind, state, link, alarm);
+                kind, state, link, alarm, ai);
     }
 
     private static Integer axisRank(String axis) {

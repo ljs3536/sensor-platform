@@ -1,4 +1,4 @@
-"""초음파 AI 추론 서브프로세스 워커 (`--stdin` JSONL 프로토콜, 파일 `mtime_ns` 기반 LRU 모델 캐시).
+"""초음파·진동 AI 추론 서브프로세스 워커 (`--stdin` JSONL 프로토콜, 파일 `mtime_ns` 기반 LRU 모델 캐시).
 
 역할 및 책임:
 - `WorkerPool`이 스폰한 독립 파이썬 서브프로세스로 상주하며, 표준입력(`stdin`)으로 한 줄씩 JSON 요청
@@ -30,9 +30,11 @@ if _TORCH_THREADS > 0:
 
 from app.ai.model_io import load_checkpoint, load_prototype, resolve_model_pair
 from app.ai.model_ultrasonic_cnn import Classifier
+from app.ai.model_vibe_cnn import Classifier as VibClassifier
 
 _SAFE_LOCATION = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
 EXPECTED_BINS = 320
+ARCH_VIB = "vib_protonet"
 MAX_MODEL_CACHE = 32
 
 
@@ -64,6 +66,14 @@ def load_cached_model(cache: OrderedDict, ckpt_path: str, proto_path: str):
         return hit[1], hit[2]
 
     bundle = load_checkpoint(ckpt_path)
+    if isinstance(bundle, dict) and bundle.get("arch") == ARCH_VIB:
+        model = _load_vib_bundle(bundle, proto_path)
+        cache[key] = (stamp, model, None)
+        cache.move_to_end(key)
+        while len(cache) > MAX_MODEL_CACHE:
+            cache.popitem(last=False)
+        return model, None
+
     state_dict = bundle["state_dict"] if isinstance(bundle, dict) and "state_dict" in bundle else bundle
     n_filters = int(bundle.get("n_filters", 20)) if isinstance(bundle, dict) else 20
 
@@ -82,6 +92,47 @@ def load_cached_model(cache: OrderedDict, ckpt_path: str, proto_path: str):
     while len(cache) > MAX_MODEL_CACHE:
         cache.popitem(last=False)
     return model, proto
+
+
+def _load_vib_bundle(bundle: dict, proto_path: str) -> dict:
+    """진동 ProtoNet 묶음(채널별 state_dict·임계치 + `[C, D]` prototype)을 추론용으로 올린다."""
+    channels = [str(c) for c in bundle["channels"]]
+    n_filters = int(bundle.get("n_filters", 20))
+    protos = np.load(proto_path, allow_pickle=False).astype(np.float32)
+    if protos.ndim != 2 or protos.shape[0] != len(channels):
+        raise ValueError("진동 모델 prototype 모양이 채널 수와 맞지 않습니다")
+    nets = {}
+    for idx, ch in enumerate(channels):
+        net = VibClassifier(n_filters=n_filters)
+        net.load_state_dict(normalize_state_dict(bundle["state_dicts"][ch]), strict=True)
+        net.eval()
+        nets[ch] = (net, torch.from_numpy(protos[idx]).float(), float(bundle["thresholds"][ch]))
+    return {"arch": ARCH_VIB, "channels": channels, "length": int(bundle.get("length") or 0), "nets": nets}
+
+
+def infer_vib(model: dict, sensor_data) -> tuple[float, dict]:
+    """채널별 거리/임계치 배율을 구해 최댓값을 점수로, 채널별 값을 detail로 돌려준다."""
+    channels = model["channels"]
+    if not isinstance(sensor_data, list) or len(sensor_data) != len(channels):
+        raise ValueError(f"이 모델은 채널 {channels} 순서의 특징 {len(channels)}개가 필요합니다")
+    detail = {}
+    best = 0.0
+    with torch.no_grad():
+        for ch, row in zip(channels, sensor_data):
+            arr = np.asarray(row, dtype=np.float32)
+            if arr.ndim != 1 or not np.isfinite(arr).all():
+                raise ValueError("진동 특징에 유효하지 않은 값(NaN/Inf)이 있습니다")
+            if model["length"] and arr.size != model["length"]:
+                raise ValueError(f"진동 특징 길이가 학습({model['length']})과 다릅니다 (현재 {arr.size})")
+            net, proto, thr = model["nets"][ch]
+            emb = net(torch.from_numpy(arr[None, :])).squeeze(0)
+            dist = float(torch.norm(emb - proto).item())
+            ratio = dist / thr
+            if not np.isfinite(ratio):
+                raise ValueError("점수가 유효하지 않은 값(NaN/Inf)입니다")
+            detail[ch] = {"score": dist, "threshold": thr, "ratio": ratio}
+            best = max(best, ratio)
+    return best, {"channels": detail}
 
 
 def parse_signal_text(text: str) -> np.ndarray:
@@ -122,8 +173,20 @@ def main() -> None:
             proto_path = os.path.join(url, f"{location}_prototype.npy")
             default_proto_path = os.path.join(url, "default_prototype.npy")
 
+            if payload.get("arch") == ARCH_VIB or not isinstance(sensor_data, str):
+                # 진동 모델은 기본 모델이 없으므로 대체하지 않는다(파일이 없으면 오류).
+                model, _ = load_cached_model(model_cache, ckpt_path, proto_path)
+                if not isinstance(model, dict):
+                    raise ValueError("진동 특징을 초음파 모델로 추론할 수 없습니다")
+                score, detail = infer_vib(model, sensor_data)
+                print(json.dumps({"ok": True, "location": location, "arch": ARCH_VIB, "score": score, "detail": detail},
+                                 ensure_ascii=False), flush=True)
+                continue
+
             target_ckpt, target_npy = resolve_model_pair(ckpt_path, proto_path, default_ckpt_path, default_proto_path)
             model, proto = load_cached_model(model_cache, target_ckpt, target_npy)
+            if isinstance(model, dict):
+                raise ValueError("진동 모델에는 채널별 진동 특징이 필요합니다")
             signal = parse_signal_text(sensor_data)
 
             # 추론 이상 점수 = 1D CNN 임베딩 벡터와 정상 클래스 프로토타입 간의 유클리드(L2) 거리

@@ -77,7 +77,6 @@ services:
       SESSION_TIMEOUT: ${SESSION_TIMEOUT:-8h}
       JAVA_OPTS: ${SPRING_JAVA_OPTS:--XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0}
       # Phase B·D: 현장 감시·보관 삭제·통계·AI 자동 추론·DSP 계산은 모두 spring-api(Java)가 담당
-      DSP_ENGINE: ${DSP_ENGINE:-java}
       SITE_WATCH_ENABLED: ${SITE_WATCH_ENABLED:-true}
       SITE_WATCH_INTERVAL_S: ${SITE_WATCH_INTERVAL_S:-60}
       RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
@@ -89,7 +88,7 @@ services:
       AUTO_INFER_POLL_S: ${AUTO_INFER_POLL_S:-2}
       AUTO_INFER_MAX_PER_SEC: ${AUTO_INFER_MAX_PER_SEC:-10.0}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
-      JOB_DB_POOL_SIZE: ${JOB_DB_POOL_SIZE:-4}
+      JOB_DB_POOL_SIZE: ${JOB_DB_POOL_SIZE:-8}
     ports:
       # 유일한 외부 진입점. 현장 PC에서 접속하려면 SPRING_HOST_BIND=0.0.0.0
       - "${SPRING_HOST_BIND:-0.0.0.0}:${SPRING_HOST_PORT:-18083}:8083"

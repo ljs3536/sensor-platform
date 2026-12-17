@@ -5,6 +5,9 @@ import com.sensorplatform.client.InternalApiClient;
 import com.sensorplatform.config.JobProperties;
 import com.sensorplatform.jobs.infer.AutoInferJob;
 import com.sensorplatform.jobs.infer.JdbcAutoInferStore;
+import com.sensorplatform.jobs.infer.JdbcVibAutoInferStore;
+import com.sensorplatform.jobs.infer.VibAutoInferJob;
+import com.sensorplatform.service.VibModelService;
 import com.sensorplatform.jobs.retention.JdbcRetentionStore;
 import com.sensorplatform.jobs.retention.RetentionJob;
 import com.sensorplatform.jobs.site.AlertNotifier;
@@ -77,6 +80,11 @@ public class JobsConfig {
         return singleThread("job-auto-infer-");
     }
 
+    @Bean(name = "vibAutoInferTaskScheduler")
+    public ThreadPoolTaskScheduler vibAutoInferTaskScheduler() {
+        return singleThread("job-auto-infer-vib-");
+    }
+
     @Bean(name = "trainSyncTaskScheduler")
     public ThreadPoolTaskScheduler trainSyncTaskScheduler() {
         return singleThread("job-train-sync-");
@@ -143,6 +151,17 @@ public class JobsConfig {
                 props.getAutoInferBatchSize(), props.getAutoInferRateLimitHz(), stopping::get, Thread::sleep);
     }
 
+    /** Phase E 진동 자동 추론(PIEZO 패킷 · ADXL 세트). 초음파 자동 추론과 같은 스위치·주기·속도 제한을 쓴다. */
+    @Bean
+    public VibAutoInferJob vibAutoInferJob(JdbcVibAutoInferStore store, InternalApiClient internal, JobDatabase db,
+                                           ObjectMapper mapper, JobProperties props) {
+        WorkerHeartbeat hb = new WorkerHeartbeat(WorkerHeartbeat.jdbcSink(db), mapper, "auto_infer_vib",
+                Math.max(5.0, props.getAutoInferPollS()), Duration.ofSeconds(15).toMillis(), System::currentTimeMillis);
+        VibAutoInferJob.InferClient client = (fileKey, features) -> VibModelService.callInfer(internal, fileKey, features);
+        return new VibAutoInferJob(store, client, hb, JobLock.mariadb(db), mapper, props.getStableWindowS(),
+                props.getAutoInferBatchSize(), props.getAutoInferRateLimitHz(), stopping::get, Thread::sleep);
+    }
+
     static boolean receiverConnected(InternalApiClient internal) {
         Map<String, Object> ready = internal.probeReady(false, Duration.ofSeconds(3));
         return Boolean.TRUE.equals(ready.get("mqtt_connected"));
@@ -194,6 +213,12 @@ public class JobsConfig {
             s.scheduleWithFixedDelay(job::runCycle, Instant.now().plus(Duration.ofSeconds(5)), interval);
             log.info("AutoInferScheduler started (interval={}s, rateLimit={}/s)",
                 props.getAutoInferPollS(), props.getAutoInferRateLimitHz());
+
+            VibAutoInferJob vjob = ctx.getBean(VibAutoInferJob.class);
+            ThreadPoolTaskScheduler vs = ctx.getBean("vibAutoInferTaskScheduler", ThreadPoolTaskScheduler.class);
+            vs.execute(vjob::starting);
+            vs.scheduleWithFixedDelay(vjob::runCycle, Instant.now().plus(Duration.ofSeconds(7)), interval);
+            log.info("VibAutoInferScheduler started (interval={}s)", props.getAutoInferPollS());
         } else {
             log.info("AutoInferScheduler disabled (AUTO_INFER_ENABLED=false)");
         }

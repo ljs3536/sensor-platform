@@ -307,6 +307,12 @@ class MockWorkerPool:
     def process(self, payload: dict[str, Any]) -> dict[str, Any]:
         """`infer` 모드에서는 320빈 결정적 점수를, `train` 모드에서는 더미 모델 파일과 통계를 생성한다."""
         location = str(payload.get("location") or "")
+        if self.mode == "infer" and payload.get("arch") == "vib_protonet":
+            data = payload["sensorData"]
+            ratios = {f"C{i}": float(np.std(np.asarray(r, dtype=np.float64))) for i, r in enumerate(data)}
+            detail = {k: {"score": v, "threshold": 1.0, "ratio": v} for k, v in ratios.items()}
+            return {"ok": True, "location": location, "arch": "vib_protonet", "score": max(ratios.values()),
+                    "detail": {"channels": detail}}
         if self.mode == "infer":
             parts = [float(p) for p in str(payload["sensorData"]).split("|") if p.strip()]
             arr = np.asarray(parts, dtype=np.float64)
@@ -327,6 +333,9 @@ class MockWorkerPool:
             np.save(str(save_url / f"{location}_prototype.npy"), np.zeros((1, 320), dtype=np.float32))
             vals = [0.004, 0.006, 0.005, 0.007]
             th = float(max(vals) * 1.3)
+            if payload.get("arch") == "vib_protonet":
+                vals = [0.4, 0.6, 0.5, 0.7]
+                th = 1.0
             return {
                 "ok": True,
                 "location": location,

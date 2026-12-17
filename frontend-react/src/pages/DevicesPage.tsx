@@ -228,7 +228,7 @@ export default function DevicesPage() {
                           </span>
                         </td>
                         <td title={fmtTime(d.lastAt)}>{ago(d.lastAt)}</td>
-                        <td>{isUltra(kind) ? (d.autoInferEnabled ? d.activeModelName || "기본 모델" : "끔") : "-"}</td>
+                        <td>{aiCell(d, kind)}</td>
                         <td>{!isUltra(kind) && d.limitMmS ? `${d.goodMmS ?? "-"} / ${d.cautionMmS ?? "-"} / ${d.limitMmS}` : "-"}</td>
                       </tr>
                     );
@@ -241,7 +241,7 @@ export default function DevicesPage() {
                       <td>{kind || "-"}</td>
                       <td>{d.visible ? "표시" : <span className="muted">숨김</span>}</td>
                       <td title={fmtTime(d.lastAt)}>{ago(d.lastAt)}</td>
-                      <td>{isUltra(kind) ? (d.autoInferEnabled ? d.activeModelName || "기본 모델" : "끔") : "-"}</td>
+                      <td>{aiCell(d, kind)}</td>
                       <td>{!isUltra(kind) && d.limitMmS ? `${d.goodMmS ?? "-"} / ${d.cautionMmS ?? "-"} / ${d.limitMmS}` : "-"}</td>
                     </tr>
                   );
@@ -520,10 +520,83 @@ function DeviceModal({ mac, onClose, onChanged }: { mac: string; onClose: () => 
               </section>
             )}
             {ultra && canOperate && <ActiveModelCard device={d} onSaved={done} />}
+            {!ultra && kind && canOperate && <VibModelCard device={d} onSaved={done} />}
           </div>
         </div>
       )}
     </Modal>
+  );
+}
+
+/** 목록의 'AI' 칸: 초음파는 자동 추론 모델, 진동은 센서 종류별 진동 모델(자동 꺼짐 표시). */
+function aiCell(d: Device, kind: string) {
+  if (isUltra(kind)) return d.autoInferEnabled ? d.activeModelName || "기본 모델" : "끔";
+  const v = d.vibModels || {};
+  const parts = (["ADXL", "PIEZO"] as const)
+    .filter((t) => v[t])
+    .map((t) => `${t} ${v[t]!.modelName || "#" + v[t]!.modelId}${v[t]!.autoInferEnabled ? "" : "(끔)"}`);
+  return parts.length ? parts.join(" · ") : "-";
+}
+
+/**
+ * 진동 센서의 센서 종류(ADXL/PIEZO)별 진동 AI 모델 적용·자동 추론 켜기/끄기 카드.
+ * 진동은 공용 기본 모델이 없어, 모델을 고르지 않으면 자동 추론과 AI 이중 알람이 꺼진다.
+ */
+function VibModelCard({ device, onSaved }: { device: Device; onSaved: () => void }) {
+  const models = useLoad((signal) => api.get<{ items: AiModel[] }>(`/api/models?mac=${encodeURIComponent(device.mac)}&domain=vibration`, { signal }), [device.mac]);
+  const ready = (models.data?.items || []).filter((m) => m.status === "ready");
+  const types = (["ADXL", "PIEZO"] as const).filter((t) => device.vibModels?.[t] || ready.some((m) => m.sensorType === t));
+  return (
+    <section className="card">
+      <header className="card-head">
+        <h2>진동 AI 자동 추론</h2>
+        <Link className="small" to="/models?domain=vib">
+          진동 진단모델 →
+        </Link>
+      </header>
+      <ErrorBox error={models.error} onRetry={models.reload} />
+      {!types.length && !models.loading && <div className="muted small">이 센서로 학습한 진동 모델이 없습니다. 진단모델 › 진동 AI에서 정상 데이터로 먼저 만드세요.</div>}
+      {types.map((t) => (
+        <VibModelRow key={t} device={device} type={t} models={ready.filter((m) => m.sensorType === t)} onSaved={onSaved} />
+      ))}
+    </section>
+  );
+}
+
+function VibModelRow({ device, type, models, onSaved }: { device: Device; type: "ADXL" | "PIEZO"; models: AiModel[]; onSaved: () => void }) {
+  const cur = device.vibModels?.[type];
+  const [modelId, setModelId] = useState<number>(cur?.modelId || 0);
+  const [enabled, setEnabled] = useState(cur ? cur.autoInferEnabled : true);
+  const { busy, run } = useAction();
+  return (
+    <div className="row" style={{ marginBottom: 6 }}>
+      <b style={{ width: 52 }}>{type}</b>
+      <select value={modelId} onChange={(e) => setModelId(Number(e.target.value))}>
+        <option value={0}>사용 안 함</option>
+        {models.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.name}
+          </option>
+        ))}
+        {cur && !models.some((m) => m.id === cur.modelId) && <option value={cur.modelId}>{cur.modelName || `#${cur.modelId}`}</option>}
+      </select>
+      <label className="check">
+        <input type="checkbox" checked={enabled} disabled={!modelId} onChange={(e) => setEnabled(e.target.checked)} />
+        자동 추론
+      </label>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() =>
+          void run(
+            () => api.put(`/api/devices/${encodeURIComponent(device.mac)}/vib-model`, { sensorType: type, modelId: modelId || null, autoInferEnabled: enabled }),
+            `${type} 진동 AI 설정을 저장했습니다.`,
+          ).then(onSaved)
+        }
+      >
+        저장
+      </button>
+    </div>
   );
 }
 

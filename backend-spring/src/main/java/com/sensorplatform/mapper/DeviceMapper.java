@@ -88,4 +88,19 @@ public interface DeviceMapper {
 
     /** 장치에 현재 적용된 진단모델 ID({@code active_model_id})를 조회한다. */
     Long findActiveModelIdByMac(@Param("mac") String mac);
+
+    // ---------------- Phase E 진동 모델 지정 ----------------
+
+    /** 장치의 센서 종류(PIEZO/ADXL)별 진동 모델 지정 목록. */
+    List<Map<String, Object>> selectVibActiveModels(@Param("mac") String mac);
+
+    /** 진동 모델 지정·자동 추론 스위치 저장(있으면 갱신). */
+    int upsertVibActiveModel(
+            @Param("mac") String mac,
+            @Param("sensorType") String sensorType,
+            @Param("modelId") long modelId,
+            @Param("autoInferEnabled") boolean autoInferEnabled);
+
+    /** 진동 모델 지정 해제(그 센서 종류는 진동 추론을 하지 않음). */
+    int deleteVibActiveModel(@Param("mac") String mac, @Param("sensorType") String sensorType);
 }

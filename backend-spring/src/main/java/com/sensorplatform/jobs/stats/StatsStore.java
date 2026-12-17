@@ -17,6 +17,9 @@ public interface StatsStore {
 
     long createStatProfile(Map<String, Object> settings, String note, boolean activate);
 
+    /** 메모가 정확히 {@code note}인 통계 기준이 하나라도 있는지(엔진 전환 1회 실행 판정). */
+    boolean hasStatProfileWithNote(String note);
+
     String getStatMeta(String table, String key);
 
     void setStatMeta(String table, String key, String value);

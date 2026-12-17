@@ -56,8 +56,6 @@ app:
   init-admin-display-name: ${INIT_ADMIN_DISPLAY_NAME:시스템 관리자}
   lockout-max-failures: 5
   lockout-minutes: 15
-  # Phase D 신호 계산 엔진: java | shadow(compute 값 응답 + Java 병행 비교 로그) | compute(되돌림)
-  dsp-engine: ${DSP_ENGINE:java}
   # 백그라운드 작업(통합-설계-보완사항 3.3·8장). 현장 감시·보관 삭제·통계·자동 추론을 Spring에서 단일 관리한다.
   jobs:
     site-watch-enabled: ${SITE_WATCH_ENABLED:true}
@@ -67,7 +65,7 @@ app:
     retention-enabled: ${RETENTION_ENABLED:true}
     retention-run-hour: ${RETENTION_RUN_HOUR:3}
     retention-batch-size: ${RETENTION_BATCH_SIZE:1000}
-    db-pool-size: ${JOB_DB_POOL_SIZE:4}
+    db-pool-size: ${JOB_DB_POOL_SIZE:8}
     stats-enabled: ${STATS_ENABLED:true}
     stats-poll-s: ${STATS_POLL_S:60}
     auto-infer-enabled: ${AUTO_INFER_ENABLED:true}

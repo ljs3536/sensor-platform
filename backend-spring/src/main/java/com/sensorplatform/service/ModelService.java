@@ -36,6 +36,8 @@ public class ModelService {
     public static final String DEFAULT_FILE_KEY = "default";
     public static final int MIN_TRAIN_PACKETS = 5;
     public static final int MAX_TRAIN_PACKETS = 500;
+    /** 학습 접수 후 sensor-ai가 모르는 상태(unknown)를 '유실'로 판정하기까지의 유예(초). */
+    static final long UNKNOWN_TRAIN_GRACE_S = 60;
 
     private final ModelMapper modelMapper;
     private final PacketMapper packetMapper;
@@ -74,7 +76,7 @@ public class ModelService {
 
     /** {@code ai_model} 조회 행의 JSON 컬럼({@code params}, {@code trainScores})을 파싱하고 {@code isDefault}를 불리언으로 정규화한다. */
     public void normalizeRow(Map<String, Object> m) {
-        settings.parseJsonFields(m, "params", "trainScores");
+        settings.parseJsonFields(m, "params", "trainScores", "preprocessConfig", "featureMeta");
         Object d = m.get("isDefault");
         m.put("isDefault", d instanceof Number n ? n.intValue() != 0 : Boolean.TRUE.equals(d));
     }
@@ -181,6 +183,8 @@ public class ModelService {
                 param.put("threshold", toDoubleObj(st.get("threshold")));
                 param.put("trainScores", settings.toJson(st.getOrDefault("trainScores", List.of())));
                 param.put("trainSeconds", toDoubleObj(st.get("trainSeconds")));
+                Object meta = st.get("featureMeta");
+                param.put("featureMeta", meta instanceof Map<?, ?> mm && !mm.isEmpty() ? settings.toJson(meta) : null);
                 modelMapper.markTrainingReady(param);
             } else if ("failed".equals(status)) {
                 modelMapper.markTrainingFailedWithSeconds(
@@ -199,7 +203,14 @@ public class ModelService {
         List<Map<String, Object>> training = modelMapper.selectTrainingModels();
         for (Map<String, Object> row : training) {
             long id = ((Number) row.get("id")).longValue();
-            syncTrainingStatus(id);
+            Map<String, Object> st = syncTrainingStatus(id);
+            // sensor-ai가 학습 도중 재시작되면 결과가 사라져 unknown이 된다. 접수 직후(아직 POST 응답 전)와 구분하려고
+            // 생성 후 일정 시간이 지난 행만 실패로 정리한다. 그대로 두면 training 행 때문에 다음 학습이 계속 409로 막힌다.
+            long age = row.get("ageS") instanceof Number n ? n.longValue() : 0;
+            if ("unknown".equals(st.get("status")) && age >= UNKNOWN_TRAIN_GRACE_S) {
+                modelMapper.markTrainingFailed(id, "AI 서버 재시작으로 학습이 중단되었습니다. 다시 학습하세요.");
+                log.warn("Training model {} lost on sensor-ai (status unknown, age {}s): marked failed", id, age);
+            }
         }
     }
 
@@ -230,6 +241,11 @@ public class ModelService {
     }
 
     // ---------------- 수동 추론 (Java 디코드 → sensor-ai 특징 추론 → Spring DB INSERT) ----------------
+    /** 진동(PIEZO·ADXL) 모델 여부. */
+    public static boolean isVibration(Map<String, Object> model) {
+        return "vibration".equals(model.get("sensorDomain"));
+    }
+
     /** 지정된 {@code ready} 모델로 단일 초음파 패킷을 수동 추론하고 {@code ai_infer}에 직접 기록한다. */
     public Map<String, Object> inferManual(AppUserPrincipal user, Map<String, Object> model, long packetId) {
         long modelId = ((Number) model.get("id")).longValue();

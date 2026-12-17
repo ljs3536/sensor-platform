@@ -23,12 +23,14 @@ import { VibDetail } from "./StatsPage";
 type GroupFilter = "" | "vib" | "ultra";
 type SideTab = "sensors" | "events";
 
-const PROBLEM_STATES = new Set(["alarm", "lost", "warn", "late"]);
-const LEGEND_STATES = ["alarm", "lost", "warn", "late", "caution", "good", "ok", "idle"] as const;
+const PROBLEM_STATES = new Set(["alarm", "lost", "warn", "ai_warn", "late"]);
+const LEGEND_STATES = ["alarm", "lost", "warn", "ai_warn", "late", "caution", "good", "ok", "idle"] as const;
 const RULE_TOOLTIP =
-  "판정 우선순위: 위험(빨강) > 미수신(진회색) > 경고(주황) > 지연(노랑) > 주의(올리브) > 양호(초록) > 정상(청록) > 확인 불가(연회색)\n" +
-  "• 진동: ISO 20816-3 SRSS mm/s RMS 구간 판정\n" +
+  "판정 우선순위: 위험(빨강) > 미수신(진회색) > 경고(주황) > AI 이상(자주) > 지연(노랑) > 주의(올리브) > 양호(초록) > 정상(청록) > 확인 불가(연회색)\n" +
+  "• 진동: ISO 20816-3 SRSS mm/s RMS 구간 판정 + 진동 AI 연속 이상 시 AI 이상(이중 알람)\n" +
   "• 초음파: 실시간 AI 추론 점수 ≥ 임계치 시 위험";
+
+const VIB_AI_LABEL: Record<string, string> = { good: "정상", watch: "이상 1회(관찰)", over: "연속 이상" };
 
 /** 센서 종류에 따라 목록·마커 툴팁에 표시할 대표 지표 텍스트(초음파 AI 점수 또는 진동 SRSS mm/s)를 포맷한다. */
 function metricText(s: SiteSensor): string {
@@ -37,7 +39,8 @@ function metricText(s: SiteSensor): string {
     return `점수 ${num(s.aiScore, 4)} / ${num(s.aiThreshold, 4)}`;
   }
   if (s.vibeSrssMms === null || s.vibeSrssMms === undefined) return "통계 없음";
-  return `${num(s.vibeSrssMms, 2)} mm/s`;
+  const ai = s.aiState === "over" ? " · AI 이상" : s.aiState === "watch" ? " · AI 관찰" : "";
+  return `${num(s.vibeSrssMms, 2)} mm/s${ai}`;
 }
 
 /**
@@ -770,7 +773,9 @@ function FloatingSensorCard({
         <Link className="card-alert" to={`/stats?tab=${ultra ? "ultrasonic" : "vibration"}&mac=${encodeURIComponent(sensor.mac)}`}>
           {ultra
             ? `초음파 이상 감지 (${num(sensor.aiScore, 4)} / 임계 ${num(sensor.aiThreshold, 4)}) · 통계 보기 →`
-            : `진동 ${STATE_LABEL[sensor.state]} (${num(sensor.vibeSrssMms, 2)} mm/s) · 통계 보기 →`}
+            : sensor.state === "ai_warn"
+              ? `[AI 이상] 진동 AI 연속 이상 판정 (배율 ${num(sensor.vibAiScore, 2)}) · [ISO SRSS] ${num(sensor.vibeSrssMms, 2)} mm/s · 통계 보기 →`
+              : `[ISO SRSS] 진동 ${STATE_LABEL[sensor.state]} (${num(sensor.vibeSrssMms, 2)} mm/s)${sensor.aiState === "over" ? " · [AI 이상]" : ""} · 통계 보기 →`}
         </Link>
       )}
       {sensor.photoFile && (
@@ -808,6 +813,17 @@ function FloatingSensorCard({
             <dd>
               {num(sensor.vibeSrssMms, 2)} mm/s (기준 {num(sensor.limitMmS ?? 4.5, 2)})
             </dd>
+            {sensor.aiState && sensor.aiState !== "na" && (
+              <>
+                <dt>진동 AI</dt>
+                <dd>
+                  {VIB_AI_LABEL[sensor.aiState] || sensor.aiState} · 배율 {num(sensor.vibAiScore, 2)} / {num(sensor.vibAiThreshold, 2)}
+                  <div className="muted small">
+                    {sensor.vibAiModelName || "-"} · {fmtTime(sensor.vibAiAt)}
+                  </div>
+                </dd>
+              </>
+            )}
           </>
         )}
       </dl>

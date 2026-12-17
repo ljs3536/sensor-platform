@@ -6,6 +6,7 @@ import com.sensorplatform.jobs.JobDatabase;
 import com.sensorplatform.jobs.site.SiteStateEvaluator.PacketTime;
 import com.sensorplatform.jobs.site.SiteStateEvaluator.SensorState;
 import com.sensorplatform.jobs.site.SiteStateEvaluator.SiteRow;
+import com.sensorplatform.service.VibModelService;
 import com.sensorplatform.support.Values;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
@@ -52,6 +53,7 @@ public class JdbcSiteWatchStore implements SiteWatchStore {
                 WHERE TRIM(d.display_name) <> '' AND d.visible = TRUE
                 ORDER BY d.display_name ASC, d.mac ASC
                 """);
+        int streakLimit = vibAiStreakLimit(jdbc);
         List<SiteRow> out = new ArrayList<>(rows.size());
         for (Map<String, Object> r : rows) {
             String mac = Values.str(r.get("mac"));
@@ -76,9 +78,37 @@ public class JdbcSiteWatchStore implements SiteWatchStore {
                     Values.toDouble(r.get("vibe_srss_mms")),
                     Values.toDouble(r.get("ai_score")),
                     r.get("ai_anomaly") == null ? null : Values.bool(r.get("ai_anomaly"), false),
-                    times));
+                    times,
+                    vibAiStreak(jdbc, mac, streakLimit),
+                    streakLimit));
         }
         return out;
+    }
+
+    /** {@code app_setting.auto_infer_vib.alarmStreak}(기본 2, 1~20). */
+    private int vibAiStreakLimit(JdbcTemplate jdbc) {
+        List<String> v = jdbc.query("SELECT value FROM app_setting WHERE `key` = 'auto_infer_vib'", (rs, i) -> rs.getString(1));
+        return v.isEmpty() ? 2 : VibModelService.VibSettings.of(parseConfig(v.get(0))).alarmStreak();
+    }
+
+    /**
+     * 최근 24시간 진동 자동 추론의 연속 이상 횟수(최신부터). 진동 모델이 지정·자동 추론 켜짐이 아니거나 최근 추론이 없으면 {@code null}.
+     */
+    private Integer vibAiStreak(JdbcTemplate jdbc, String mac, int limit) {
+        Integer on = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM device_active_model WHERE mac = ? AND auto_infer_enabled = TRUE", Integer.class, mac);
+        if (on == null || on == 0) return null;
+        List<Boolean> recent = jdbc.query(
+                "SELECT anomaly FROM ai_infer WHERE mac = ? AND sensor_domain = 'vibration' AND source = 'auto' "
+                    + "AND created_at >= NOW(3) - INTERVAL 1 DAY ORDER BY id DESC LIMIT " + Math.max(1, limit),
+                (rs, i) -> rs.getBoolean(1), mac);
+        if (recent.isEmpty()) return null;
+        int streak = 0;
+        for (Boolean a : recent) {
+            if (!Boolean.TRUE.equals(a)) break;
+            streak++;
+        }
+        return streak;
     }
 
     private Map<String, Object> parseConfig(Object raw) {
@@ -106,34 +136,35 @@ public class JdbcSiteWatchStore implements SiteWatchStore {
                 String prev = current.get(s.mac());
                 switch (SiteWatchStore.Transition.of(prev, s.state())) {
                     case NEW -> jdbc.update(
-                            "INSERT INTO site_state (mac, state, link, alarm, since, checked_at) VALUES (?, ?, ?, ?, ?, ?)",
-                            s.mac(), s.state(), s.link(), s.alarm(), nowStr, nowStr);
+                            "INSERT INTO site_state (mac, state, link, alarm, ai, since, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            s.mac(), s.state(), s.link(), s.alarm(), s.ai(), nowStr, nowStr);
                     case SILENT -> jdbc.update(
-                            "UPDATE site_state SET state = ?, link = ?, alarm = ?, checked_at = ? WHERE mac = ?",
-                            s.state(), s.link(), s.alarm(), nowStr, s.mac());
+                            "UPDATE site_state SET state = ?, link = ?, alarm = ?, ai = ?, checked_at = ? WHERE mac = ?",
+                            s.state(), s.link(), s.alarm(), s.ai(), nowStr, s.mac());
                     case SAME -> jdbc.update(
-                            "UPDATE site_state SET link = ?, alarm = ?, checked_at = ? WHERE mac = ?",
-                            s.link(), s.alarm(), nowStr, s.mac());
+                            "UPDATE site_state SET link = ?, alarm = ?, ai = ?, checked_at = ? WHERE mac = ?",
+                            s.link(), s.alarm(), s.ai(), nowStr, s.mac());
                     case CHANGED -> {
                         jdbc.update(
-                                "UPDATE site_state SET state = ?, link = ?, alarm = ?, since = ?, checked_at = ? WHERE mac = ?",
-                                s.state(), s.link(), s.alarm(), nowStr, nowStr, s.mac());
+                                "UPDATE site_state SET state = ?, link = ?, alarm = ?, ai = ?, since = ?, checked_at = ? WHERE mac = ?",
+                                s.state(), s.link(), s.alarm(), s.ai(), nowStr, nowStr, s.mac());
                         GeneratedKeyHolder key = new GeneratedKeyHolder();
                         jdbc.update(con -> {
                             PreparedStatement ps = con.prepareStatement(
-                                    "INSERT INTO site_state_history (mac, prev_state, state, link, alarm, changed_at) VALUES (?, ?, ?, ?, ?, ?)",
+                                    "INSERT INTO site_state_history (mac, prev_state, state, link, alarm, ai, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                                     Statement.RETURN_GENERATED_KEYS);
                             ps.setString(1, s.mac());
                             ps.setString(2, prev);
                             ps.setString(3, s.state());
                             ps.setString(4, s.link());
                             ps.setString(5, s.alarm());
-                            ps.setString(6, nowStr);
+                            ps.setString(6, s.ai());
+                            ps.setString(7, nowStr);
                             return ps;
                         }, key);
                         Number id = key.getKey();
                         events.add(new SiteEvent(id == null ? 0L : id.longValue(), s.mac(), s.name(), s.kind(),
-                                prev, s.state(), s.link(), s.alarm(), nowStr));
+                                prev, s.state(), s.link(), s.alarm(), nowStr, s.ai()));
                     }
                 }
             }

@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { AiModel, CsvStatus, ModelStatus, StatProfile, StatsStatus } from "../api/types";
+import type { AiModel, CsvStatus, ModelStatus, StatProfile, StatsStatus, VibAutoInferSettings } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import PlanEditor from "../components/PlanEditor";
 import UltraDbEditor from "../components/UltraDbEditor";
@@ -115,6 +115,7 @@ function SettingsModelsTab() {
         </div>
       </section>
       <DefaultModelCard model={(models.data?.items || []).find((m) => m.isDefault) || null} onChanged={() => models.reload()} />
+      <VibAutoInferCard />
       {mac ? (
         <ModelsTab
           mac={mac}
@@ -128,6 +129,80 @@ function SettingsModelsTab() {
         </section>
       )}
     </div>
+  );
+}
+
+/**
+ * 진동 AI 자동 추론·이중 알람 설정(ADMIN 수정). `app_setting.auto_infer_vib`.
+ * - minSrssMmS: 이 값 미만 SRSS(mm/s) 표본은 설비 정지로 보고 학습·자동 추론에서 뺀다(0이면 끔).
+ * - incompleteGraceS: ADXL 세트가 X·Y·Z를 다 받지 못했을 때 기다리는 시간(초). 지나면 그 세트는 건너뛴다.
+ * - alarmStreak: 최근 24시간 연속 이상 판정이 이 횟수 이상이면 현장 상태 'AI 이상'.
+ */
+function VibAutoInferCard() {
+  const { isAdmin } = useAuth();
+  const cur = useLoad((signal) => api.get<VibAutoInferSettings>("/api/models/vib-settings", { signal }), []);
+  const [f, setF] = useState<{ enabled: boolean; minSrssMmS: string; incompleteGraceS: string; alarmStreak: string } | null>(null);
+  const { busy, run } = useAction();
+  useEffect(() => {
+    if (cur.data)
+      setF({
+        enabled: cur.data.enabled,
+        minSrssMmS: String(cur.data.minSrssMmS),
+        incompleteGraceS: String(cur.data.incompleteGraceS),
+        alarmStreak: String(cur.data.alarmStreak),
+      });
+  }, [cur.data]);
+  return (
+    <section className="card">
+      <header className="card-head">
+        <h2>진동 AI 자동 추론 · 이중 알람</h2>
+      </header>
+      <p className="hint">
+        센서별 진동 모델 적용은 장치 화면이나 진단모델 › 진동 AI에서 합니다. ISO SRSS 판정과 별개로, 진동 AI가 연속으로 이상이라고 판정하면 현장 상태가
+        &lsquo;AI 이상&rsquo;이 됩니다(ISO 위험·경고가 더 우선).
+      </p>
+      <ErrorBox error={cur.error} onRetry={cur.reload} />
+      {f && (
+        <div className="row">
+          <label className="check">
+            <input type="checkbox" checked={f.enabled} disabled={!isAdmin} onChange={(e) => setF({ ...f, enabled: e.target.checked })} />
+            진동 자동 추론 사용
+          </label>
+          <label className="field">
+            <span>설비 정지 기준 SRSS (mm/s, 0=끔)</span>
+            <input type="number" min={0} step={0.1} disabled={!isAdmin} value={f.minSrssMmS} onChange={(e) => setF({ ...f, minSrssMmS: e.target.value })} />
+          </label>
+          <label className="field">
+            <span>미완성 ADXL 세트 대기 (초)</span>
+            <input type="number" min={0} max={3600} disabled={!isAdmin} value={f.incompleteGraceS} onChange={(e) => setF({ ...f, incompleteGraceS: e.target.value })} />
+          </label>
+          <label className="field">
+            <span>AI 이상 연속 횟수</span>
+            <input type="number" min={1} max={20} disabled={!isAdmin} value={f.alarmStreak} onChange={(e) => setF({ ...f, alarmStreak: e.target.value })} />
+          </label>
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void run(
+                  () =>
+                    api.put("/api/models/vib-settings", {
+                      enabled: f.enabled,
+                      minSrssMmS: Number(f.minSrssMmS),
+                      incompleteGraceS: Number(f.incompleteGraceS),
+                      alarmStreak: Number(f.alarmStreak),
+                    }),
+                  "진동 AI 설정을 저장했습니다.",
+                ).then(cur.reload)
+              }
+            >
+              저장
+            </button>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

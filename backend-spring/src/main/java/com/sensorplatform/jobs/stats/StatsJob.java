@@ -42,6 +42,8 @@ public class StatsJob {
     public static final String LOCK_COMPUTE = "stats_compute";
     public static final String LOCK_REBUILD = "stats_rebuild";
     static final int COMPUTE_LOCK_WAIT_S = 600;
+    public static final String LOCK_ENGINE_SWITCH = "stats_engine_switch";
+    public static final String ENGINE_SWITCH_NOTE = "Java 엔진 전환";
     private static final int FETCH_BATCH = 500;
 
     private final StatsStore store;
@@ -74,6 +76,40 @@ public class StatsJob {
 
     public void starting() {
         heartbeat.beat("starting", null, true);
+        try {
+            ensureEngineSwitchProfile();
+        } catch (RuntimeException ex) {
+            log.warn("Java 엔진 전환 통계 기준 준비 실패(다음 기동 때 다시 시도): {}", ex.toString());
+        }
+    }
+
+    /**
+     * Phase D3 ②: Python 계산값과 Java 계산값이 한 이력에 섞이지 않도록, 처음 한 번만 현재 활성 기준과 같은 설정으로
+     * 새 통계 기준(메모 {@value #ENGINE_SWITCH_NOTE})을 만들어 활성화하고 전체 재집계를 건다.
+     * 이름 잠금 안에서 메모 존재 여부를 다시 보므로 여러 프로세스가 동시에 떠도 한 번만 만든다.
+     */
+    void ensureEngineSwitchProfile() {
+        if (store.hasStatProfileWithNote(ENGINE_SWITCH_NOTE)) return;
+        Optional<Boolean> created = lock.run(LOCK_ENGINE_SWITCH, 0, () -> {
+            if (store.hasStatProfileWithNote(ENGINE_SWITCH_NOTE)) return false;
+            Map<String, Object> base = store.getActiveStatProfile() != null
+                ? store.getActiveStatProfile().settings()
+                : VibrationEngine.defaultStatProfileSettings(DspSettings.fromSaved(store::getSetting, mac -> null));
+            long pid = store.createStatProfile(base, ENGINE_SWITCH_NOTE, true);
+            log.info("통계 기준 {} 생성(메모 '{}') → 전체 재집계 시작", pid, ENGINE_SWITCH_NOTE);
+            return true;
+        });
+        if (created.orElse(false)) {
+            // 초음파는 기준 버전이 없으므로 함께 다시 계산해 전부 Java 값으로 맞춘다.
+            if (!triggerRebuildAsync("all")) log.warn("엔진 전환 전체 재집계를 시작하지 못했습니다(이미 진행 중).");
+        }
+    }
+
+    /** 갱신 시각 문자열의 시 단위 앞부분(YYYY-MM-DD HH). 비어 있으면 "". */
+    static String hourPrefix(String stamp) {
+        if (stamp == null || stamp.isEmpty()) return "";
+        String t = stamp.replace('T', ' ');
+        return t.length() >= 13 ? t.substring(0, 13) : t;
     }
 
     /** 재집계 진행 상태와 진동·초음파 최근 통계 갱신 시각을 반환한다. */
@@ -104,8 +140,19 @@ public class StatsJob {
     public void runCycle() {
         if (stopping.getAsBoolean()) return;
         try {
-            Map<String, Object> u = updateUltrasonic(false);
-            Map<String, Object> v = updateVibration(false);
+            // Python stats_worker와 같이 시간 버킷은 정각이 지난 뒤 한 번 계산한다(매 주기 현재 시 버킷 전체 FFT 재계산 방지).
+            // 초음파 dB 보정 설정이 바뀌면 시각과 상관없이 바로 전체 재계산한다.
+            String hourNow = hourPrefix(PyTime.dtMs(LocalDateTime.now(clock)));
+            Map<String, Object> v = Map.of();
+            Map<String, Object> u = Map.of();
+            if (hourPrefix(store.getStatMeta("stat_meta", "updated_at")).compareTo(hourNow) < 0) {
+                v = updateVibration(false);
+            }
+            String stored = store.getStatMeta("ultra_stat_meta", "config_hash");
+            boolean hashChanged = stored == null || !stored.equals(HourlyStats.ultraConfigHash(loadUltraConfig()));
+            if (hashChanged || hourPrefix(store.getStatMeta("ultra_stat_meta", "updated_at")).compareTo(hourNow) < 0) {
+                u = updateUltrasonic(hashChanged);
+            }
             Map<String, Object> detail = new LinkedHashMap<>();
             detail.put("ultrasonic_buckets", u.getOrDefault("buckets_updated", 0));
             detail.put("vibration_buckets", v.getOrDefault("buckets_updated", 0));

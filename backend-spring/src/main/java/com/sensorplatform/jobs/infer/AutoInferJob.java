@@ -158,9 +158,10 @@ public class AutoInferJob {
                 inferred++;
                 lastId = pid;
             } catch (ApiException ex) {
-                if (ex.getStatus() == HttpStatus.NOT_FOUND) {
-                    // 모델 파일 누락은 영구 건너뜀
-                    log.warn("Model file missing for fileKey={} (mac={}), skipping packet id={}", model.fileKey(), mac, pid);
+                if (ex.getStatus() == HttpStatus.NOT_FOUND || ex.getStatus() == HttpStatus.BAD_REQUEST) {
+                    // 모델 파일 누락(404)·입력/모델 불일치(400)는 재시도해도 같으므로 영구 건너뜀
+                    log.warn("Model rejected input for fileKey={} (mac={}, {}), skipping packet id={}", model.fileKey(), mac,
+                        ex.getStatus(), pid);
                     skipped++;
                     lastId = pid;
                 } else {

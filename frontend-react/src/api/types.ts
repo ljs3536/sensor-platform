@@ -49,7 +49,7 @@ export interface Me {
 // ---------------------------------------------------------------- 센서 현황 · 평면도 · 알림 이벤트
 
 /** 센서 현황 판정 상태 코드(심각도 순: alarm > lost > warn > late > caution > good > ok > idle). */
-export type SiteStateName = "alarm" | "lost" | "warn" | "late" | "caution" | "good" | "ok" | "idle";
+export type SiteStateName = "alarm" | "lost" | "warn" | "ai_warn" | "late" | "caution" | "good" | "ok" | "idle";
 
 /** 센서 현황 대시보드용 단일 센서 상태 요약 DTO(`GET /api/site/status`). */
 export interface SiteSensor {
@@ -84,6 +84,14 @@ export interface SiteSensor {
   aiAnomaly: boolean | null;
   aiAt: string | null;
   aiModelName: string | null;
+  /** 진동 AI 판정(Phase E): na · good · watch(연속 미달) · over(연속 이상 → ai_warn) */
+  aiState?: string;
+  vibAiScore?: number | null;
+  vibAiThreshold?: number | null;
+  vibAiAnomaly?: boolean | null;
+  vibAiAt?: string | null;
+  vibAiDetail?: VibInferDetail | null;
+  vibAiModelName?: string | null;
 }
 
 /** 센서 현황 전체 응답(센서 목록, 상태별 건수, 실시간 수집기 연결 상태). */
@@ -152,6 +160,8 @@ export interface Device {
   autoInferEnabled: boolean;
   activeModelId: number | null;
   activeModelName: string | null;
+  /** 센서 종류별 진동 모델 지정(Phase E). */
+  vibModels?: Partial<Record<"PIEZO" | "ADXL", { modelId: number; autoInferEnabled: boolean; modelName: string }>>;
   photoFile: string;
   meta: Record<string, unknown> | null;
   lastGw: string;
@@ -240,6 +250,56 @@ export interface AiModel {
   isDefault: boolean;
   appliedCount?: number;
   isActive?: boolean;
+  /** Phase E: ultrasonic | vibration */
+  sensorDomain?: "ultrasonic" | "vibration";
+  modelArch?: string;
+  /** 진동 모델 전처리 스냅샷 요약 */
+  preprocess?: VibPreprocess | null;
+  featureMeta?: { channels?: string[]; channelThresholds?: Record<string, number>; trainCount?: number; valCount?: number } | null;
+}
+
+export interface VibPreprocess {
+  sensorType: string;
+  channels: string[];
+  bins: number;
+  fMaxHz: number;
+  psd?: Record<string, unknown>;
+  statProfileId?: number | null;
+  filters?: Record<string, unknown>;
+  window?: Record<string, unknown>;
+  gPerLsb?: number;
+  summary: string;
+}
+
+/** 진동 추론 채널별 설명: score(거리) / threshold(채널 임계치) = ratio(배율). */
+export interface VibInferDetail {
+  channels: Record<string, { score: number; threshold: number; ratio: number }>;
+}
+
+/** 진동 표본(PIEZO 패킷 / ADXL 세트) 행(`GET /api/models/vib-samples`). */
+export interface VibSampleRow {
+  sampleKey: string;
+  setKey: string | null;
+  receivedAt: string;
+  packetId: number;
+  xId: number | null;
+  yId: number | null;
+  zId: number | null;
+  sampleRate: number | null;
+  sampleCount: number | null;
+  score: number | null;
+  threshold: number | null;
+  anomaly: boolean | null;
+  inferAt: string | null;
+  detailJson: VibInferDetail | null;
+  modelName: string | null;
+}
+
+export interface VibAutoInferSettings {
+  enabled: boolean;
+  minSrssMmS: number;
+  incompleteGraceS: number;
+  alarmStreak: number;
 }
 
 /** AI 모델 상세 정보(학습 점수 배열, 적용 장치 목록, 누적 추론 통계 포함, `GET /api/models/{id}`). */
@@ -267,6 +327,7 @@ export interface ModelStatus {
     trainWorkers?: { alive: number; total: number };
   };
   autoInferEnabled: boolean;
+  vibAutoInfer?: VibAutoInferSettings;
   defaultModel: AiModel | null;
   job: AiModel | null;
   limits: { minTrainPackets: number; maxTrainPackets: number };
@@ -313,6 +374,9 @@ export interface InferHistoryRow {
   createdByName: string | null;
   createdAt: string;
   packetReceivedAt: string | null;
+  sensorDomain?: "ultrasonic" | "vibration";
+  setKey?: string | null;
+  detailJson?: VibInferDetail | null;
 }
 
 // ---------------------------------------------------------------- 데이터 분석(초음파 · 진동 FFT/PSD · 속도 이력)

@@ -75,6 +75,7 @@ public class DeviceController {
         for (Map<String, Object> r : rows) {
             parseJson(r, "kindView");
             parseJson(r, "meta");
+            splitVibModel(r);
         }
         return Map.of("items", rows);
     }
@@ -92,8 +93,26 @@ public class DeviceController {
         parseJson(row, "kindView");
         parseJson(row, "meta");
         parseJson(row, "configPayload");
+        splitVibModel(row);
         row.put("packetCount", deviceMapper.countPacketsByMac(norm));
         return row;
+    }
+
+    /** SQL의 {@code "모델ID|자동추론(0/1)|모델명"} 요약을 {@code vibModels: {PIEZO: {...}, ADXL: {...}}}로 바꾼다. */
+    static void splitVibModel(Map<String, Object> row) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String[] kv : new String[][] {{"vibPiezo", "PIEZO"}, {"vibAdxl", "ADXL"}}) {
+            Object raw = row.remove(kv[0]);
+            if (raw == null) continue;
+            String[] parts = String.valueOf(raw).split("\\|", 3);
+            if (parts.length < 3) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("modelId", Values.toLongOr(parts[0], 0));
+            m.put("autoInferEnabled", "1".equals(parts[1]) || "true".equalsIgnoreCase(parts[1]));
+            m.put("modelName", parts[2]);
+            out.put(kv[1], m);
+        }
+        row.put("vibModels", out);
     }
 
     /** 장치 프로필(표시 이름·설치 위치·확장 메타) 수정 요청 바디 레코드. */
@@ -266,6 +285,9 @@ public class DeviceController {
             if (!"ready".equals(mStatus)) {
                 throw ApiException.badRequest("학습이 완료(ready)된 모델만 적용할 수 있습니다.");
             }
+            if ("vibration".equals(m.get("sensorDomain"))) {
+                throw ApiException.badRequest("진동 모델은 진동 모델 지정(/vib-model)으로 적용하세요.");
+            }
         }
         boolean enabled = body.autoInferEnabled() == null || body.autoInferEnabled();
         deviceMapper.updateActiveModel(norm, enabled, modelId);
@@ -274,6 +296,61 @@ public class DeviceController {
         detail.put("activeModelId", modelId);
         audit.record(user, "DEVICE_ACTIVE_MODEL", norm, detail, req);
         return Map.of("ok", true, "mac", norm, "autoInferEnabled", enabled, "activeModelId", modelId == null ? 0 : modelId);
+    }
+
+    /** Phase E: 장치의 센서 종류(PIEZO/ADXL)별 진동 모델 지정 목록. */
+    @GetMapping("/{mac}/vib-models")
+    public Map<String, Object> getVibModels(
+            @AuthenticationPrincipal AppUserPrincipal user,
+            @PathVariable String mac) {
+        String norm = Values.requireMac(mac);
+        access.requireMacAccess(user, norm);
+        return Map.of("mac", norm, "items", deviceMapper.selectVibActiveModels(norm));
+    }
+
+    /** 진동 모델 지정 요청: {@code modelId}가 없거나 0이면 지정 해제(그 센서 종류는 진동 추론 안 함). */
+    public record VibModelReq(String sensorType, Long modelId, Boolean autoInferEnabled) {}
+
+    /**
+     * 장치의 PIEZO 또는 ADXL 진동 모델과 자동 추론 스위치를 정한다(운영자 이상 + MAC 권한).
+     * 같은 MAC 전용이고, 같은 센서 종류이며, 학습이 끝난(ready) 진동 모델만 허용한다.
+     */
+    @PutMapping("/{mac}/vib-model")
+    public Map<String, Object> putVibModel(
+            @AuthenticationPrincipal AppUserPrincipal user,
+            @PathVariable String mac,
+            @RequestBody VibModelReq body,
+            HttpServletRequest req) {
+        access.requireOperatorOrAdmin(user);
+        String norm = Values.requireMac(mac);
+        access.requireMacAccess(user, norm);
+        String type = Values.str(body.sensorType()).toUpperCase(java.util.Locale.ROOT);
+        if (!type.equals("PIEZO") && !type.equals("ADXL")) throw ApiException.badRequest("sensorType은 PIEZO 또는 ADXL이어야 합니다.");
+        deviceMapper.ensureDevice(norm);
+        Long modelId = body.modelId() == null || body.modelId() <= 0 ? null : body.modelId();
+        boolean enabled = body.autoInferEnabled() == null || body.autoInferEnabled();
+        if (modelId == null) {
+            deviceMapper.deleteVibActiveModel(norm, type);
+        } else {
+            Map<String, Object> m = deviceMapper.findModelBasicById(modelId);
+            if (m == null) throw ApiException.notFound("모델을 찾을 수 없습니다: " + modelId);
+            if (!"vibration".equals(m.get("sensorDomain"))) throw ApiException.badRequest("진동 모델이 아닙니다.");
+            if (!type.equals(String.valueOf(m.get("sensorType")))) {
+                throw ApiException.badRequest(m.get("sensorType") + " 모델은 " + type + " 센서에 적용할 수 없습니다.");
+            }
+            if (!norm.equals(String.valueOf(m.get("mac")))) throw ApiException.badRequest("해당 센서에 적용할 수 없는 전용 모델입니다.");
+            if (!"ready".equals(String.valueOf(m.get("status")))) {
+                throw ApiException.badRequest("학습이 완료(ready)된 모델만 적용할 수 있습니다.");
+            }
+            deviceMapper.upsertVibActiveModel(norm, type, modelId, enabled);
+        }
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("sensorType", type);
+        detail.put("modelId", modelId);
+        detail.put("autoInferEnabled", enabled);
+        audit.record(user, "DEVICE_VIB_MODEL", norm, detail, req);
+        return Map.of("ok", true, "mac", norm, "sensorType", type, "modelId", modelId == null ? 0 : modelId,
+            "autoInferEnabled", enabled);
     }
 
     /** 장치에 등록된 설치 사진 바이너리를 권한 검증 후 반환한다({@code X-Content-Type-Options: nosniff}). */

@@ -27,6 +27,7 @@ import { useAuth } from "../auth/AuthContext";
 import { AxisBar, GraphCard } from "../components/Graph";
 import { Empty, ErrorBox, Modal, Pager, useAction, useLoad, usePolling, useToast } from "../components/ui";
 import UltraDbEditor from "../components/UltraDbEditor";
+import VibModelsPanel from "./VibModelsPanel";
 import { deviceLabel, fmtTime, num, today } from "../lib/format";
 import { isUltra, sensorKind, useDevices } from "../lib/devices";
 import { toPoints, type GraphChart } from "../lib/graph";
@@ -52,6 +53,8 @@ export default function ModelsPage() {
   ];
   const initialTab = allowedTabs.find((t) => t.id === params.get("tab"))?.id || allowedTabs[0]?.id || "data";
   const [tab, setTab] = useState<Tab>(initialTab);
+  // 진단 도메인: 초음파 AI(기존 화면) / 진동 AI(Phase E, 별도 패널)
+  const [domain, setDomain] = useState<"ultra" | "vib">(params.get("domain") === "vib" ? "vib" : "ultra");
   const status = useLoad((signal) => api.get<ModelStatus>("/api/models/status", { signal }), []);
   const models = useLoad(
     (signal) => (mac ? api.get<{ items: AiModel[]; activeModelId: number | null }>(`/api/models?mac=${encodeURIComponent(mac)}`, { signal }) : Promise.resolve(null)),
@@ -86,10 +89,54 @@ export default function ModelsPage() {
 
   const ai = status.data?.aiServer;
   const job = status.data?.job;
+  const domainSwitch = (
+    <div className="segmented" role="tablist" style={{ marginBottom: 5, marginRight: 8, alignSelf: "flex-end" }}>
+      {(
+        [
+          ["ultra", "초음파 AI"],
+          ["vib", "진동 AI"],
+        ] as const
+      ).map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          className={domain === id ? "active" : ""}
+          onClick={() => {
+            setDomain(id);
+            setParams(id === "vib" ? { domain: "vib" } : { mac, tab });
+          }}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+  const aiChip = ai && (
+    <span className={`chip ${ai.reachable && ai.ok ? "on" : "off"}`} style={{ marginBottom: 7 }}>
+      <span className={`dot ${ai.reachable && ai.ok ? "on" : "off"}`} />
+      AI 서버 {ai.reachable ? (ai.ok ? "정상" : "준비 안 됨") : "연결 불가"}
+    </span>
+  );
+
+  if (domain === "vib") {
+    return (
+      <div className="page">
+        <div className="underline-tabbar">
+          {domainSwitch}
+          <span className="grow" />
+          {aiChip}
+        </div>
+        <ErrorBox error={status.error} />
+        {job && <TrainingBanner job={job} onCanceled={() => status.reload()} />}
+        <VibModelsPanel status={status.data} onStatusChanged={status.reload} />
+      </div>
+    );
+  }
 
   return (
     <div className="page">
       <div className="underline-tabbar">
+        {domainSwitch}
         <div className="underline-tabs">
           {allowedTabs.map((t) => (
             <button key={t.id} type="button" className={tab === t.id ? "active" : ""} onClick={() => change({ tab: t.id })}>
@@ -106,12 +153,7 @@ export default function ModelsPage() {
           ))}
         </select>
         <span className="grow" />
-        {ai && (
-          <span className={`chip ${ai.reachable && ai.ok ? "on" : "off"}`} style={{ marginBottom: 7 }}>
-            <span className={`dot ${ai.reachable && ai.ok ? "on" : "off"}`} />
-            AI 서버 {ai.reachable ? (ai.ok ? "정상" : "준비 안 됨") : "연결 불가"}
-          </span>
-        )}
+        {aiChip}
         {status.data && (
           <span className="chip" style={{ marginBottom: 7 }}>
             자동 추론 {status.data.autoInferEnabled ? "켜짐" : "꺼짐"}
