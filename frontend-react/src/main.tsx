@@ -5,14 +5,18 @@
  */
 import { StrictMode, lazy, Suspense, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+} from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import Layout from "./components/Layout";
 import { ToastProvider } from "./components/ui";
 import { ThemeProvider } from "./lib/theme";
 import LoginPage from "./pages/LoginPage";
-import "./styles/app.css";
-import "./styles/legacy.css";
 
 // 초기 번들 크기를 줄이기 위해 인증 후 진입하는 주요 페이지는 React.lazy로 지연 로드한다.
 const SitePage = lazy(() => import("./pages/SitePage"));
@@ -28,18 +32,34 @@ const SettingsPage = lazy(() => import("./pages/SettingsPage"));
  * - 로그인 상태 로딩 중에는 대기 문구를 표시하고, 미로그인 시 원래 경로(`next`)를 쿼리에 담아 `/login`으로 이동시킨다.
  * - `adminOnly` 또는 `pages`(허용 페이지 키 목록) 조건을 만족하지 못하면 접근 거부 메시지를 렌더링한다.
  */
-function RequireAuth({ children, pages, adminOnly }: { children: ReactNode; pages?: string[]; adminOnly?: boolean }) {
+function RequireAuth({
+  children,
+  pages,
+  adminOnly,
+}: {
+  children: ReactNode;
+  pages?: string[];
+  adminOnly?: boolean;
+}) {
   const { me, loading, isAdmin, hasPage } = useAuth();
   const location = useLocation();
   // 세션 확인(/api/auth/me)이 끝나기 전에는 리다이렉트를 보류한다.
   if (loading) return <div className="page-loading">불러오는 중…</div>;
   // 미인증 사용자는 로그인 완료 후 복귀할 경로를 보존해 로그인 화면으로 보낸다.
-  if (!me) return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  if (!me)
+    return (
+      <Navigate
+        to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`}
+        replace
+      />
+    );
   // 최고 관리자 전용 화면 가드
   if (adminOnly && !isAdmin) {
     return (
       <div className="page">
-        <div className="error-box">관리자(ADMIN)만 접근할 수 있는 화면입니다.</div>
+        <div className="error-box">
+          관리자(ADMIN)만 접근할 수 있는 화면입니다.
+        </div>
       </div>
     );
   }
@@ -47,7 +67,10 @@ function RequireAuth({ children, pages, adminOnly }: { children: ReactNode; page
   if (pages && !hasPage(...pages)) {
     return (
       <div className="page">
-        <div className="error-box">현재 역할({me.roleName || me.role})에는 이 화면의 접근 권한이 없습니다.</div>
+        <div className="error-box">
+          현재 역할({me.roleName || me.role})에는 이 화면의 접근 권한이
+          없습니다.
+        </div>
       </div>
     );
   }
@@ -81,13 +104,36 @@ function App() {
         }
       >
         <Route index element={<HomeRedirect />} />
-        <Route path="/site" element={<RequireAuth pages={["site"]}><SitePage /></RequireAuth>} />
-        <Route path="/monitor" element={<RequireAuth pages={["monitor"]}><MonitorPage /></RequireAuth>} />
-        <Route path="/analysis" element={<RequireAuth pages={["analysis"]}><AnalysisPage /></RequireAuth>} />
+        <Route
+          path="/site"
+          element={
+            <RequireAuth pages={["site"]}>
+              <SitePage />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/monitor"
+          element={
+            <RequireAuth pages={["monitor"]}>
+              <MonitorPage />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/analysis"
+          element={
+            <RequireAuth pages={["analysis"]}>
+              <AnalysisPage />
+            </RequireAuth>
+          }
+        />
         <Route
           path="/models"
           element={
-            <RequireAuth pages={["models.data", "models.infer", "models.manage"]}>
+            <RequireAuth
+              pages={["models.data", "models.infer", "models.manage"]}
+            >
               <ModelsPage />
             </RequireAuth>
           }
@@ -101,8 +147,18 @@ function App() {
           }
         />
         {/* 기존 /devices 경로는 설정 > 장치 관리 탭으로 호환 리다이렉트 */}
-        <Route path="/devices" element={<Navigate to="/settings?tab=devices" replace />} />
-        <Route path="/admin" element={<RequireAuth adminOnly><AdminPage /></RequireAuth>} />
+        <Route
+          path="/devices"
+          element={<Navigate to="/settings?tab=devices" replace />}
+        />
+        <Route
+          path="/admin"
+          element={
+            <RequireAuth adminOnly>
+              <AdminPage />
+            </RequireAuth>
+          }
+        />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<HomeRedirect />} />
       </Route>
@@ -117,7 +173,9 @@ createRoot(document.getElementById("root")!).render(
       <BrowserRouter>
         <ToastProvider>
           <AuthProvider>
-            <Suspense fallback={<div className="page-loading">불러오는 중…</div>}>
+            <Suspense
+              fallback={<div className="page-loading">불러오는 중…</div>}
+            >
               <App />
             </Suspense>
           </AuthProvider>

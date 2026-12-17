@@ -1,7 +1,8 @@
 """초음파·진동 AI One-Class ProtoNet 학습 서브프로세스 워커 (`--stdin` JSONL 프로토콜, POSIX `nice +10`).
 
 역할 및 책임:
-- `arch`로 모델 구조를 고른다: `ultra_cnn_protonet`(기본, 초음파 320빈) · `vib_protonet`(Phase E, 진동 채널별 모델 묶음).
+- `arch`로 모델 구조를 고른다: `ultra_cnn_protonet`(기본, 초음파 320빈) · `vib_protonet`(Phase E, 진동 채널별 모델 묶음)
+  · `ultra_hoko`/`vib_hoko`(HOKO, `engine_hoko` — 초음파 스펙트럼·진동 g 파형 채널별 모델 묶음).
 - 정상 초음파 320빈 스펙트럼 목록을 고정 시드(`SPLIT_SEED=42`)로 학습/검증 분할한 뒤,
   `RandAugment` 가상 이상 증강 + `KAERIBatchSampler` 기반 PyTorch Lightning One-Class ProtoNet을 학습한다.
 - 학습 완료 후 학습 집합의 평균 임베딩(`prototype`)을 산출하고 검증 집합 거리 분포로부터
@@ -44,6 +45,7 @@ _TORCH_THREADS = int(os.environ.get("OMP_NUM_THREADS", "2") or 2)
 if _TORCH_THREADS > 0:
     torch.set_num_threads(_TORCH_THREADS)
 
+from app.ai import engine_hoko
 from app.ai.dataset import KAERIBatchSampler, LeakDataset
 from app.ai.loss import euclidean_dist
 from app.ai.model_io import save_model_pair
@@ -303,6 +305,14 @@ def main() -> None:
             hp = {"n_filters": n_filters, "n_support": n_support, "n_query": n_query, "lr": lr, "max_epochs": max_epochs}
 
             arch = str(payload.get("arch") or ARCH_ULTRA)
+            if arch in engine_hoko.HOKO_ARCHES:
+                batch_size = _opt_int("batchSize", 4)
+                if batch_size < 1:
+                    raise ValueError("batchSize는 1 이상이어야 합니다")
+                res = engine_hoko.train(payload, ckpt_path, proto_path, epochs=max_epochs, lr=lr, batch_size=batch_size,
+                                        threshold_fn=calc_threshold, save_fn=save_model_pair)
+                print(json.dumps({"ok": True, "location": location, **res}, ensure_ascii=False), flush=True)
+                continue
             if arch == ARCH_VIB:
                 result = {"ok": True, "location": location, "arch": arch, **train_vib(payload, ckpt_path, proto_path, hp)}
                 print(json.dumps(result, ensure_ascii=False), flush=True)

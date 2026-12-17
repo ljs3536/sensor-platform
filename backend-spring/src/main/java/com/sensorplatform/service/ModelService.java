@@ -96,7 +96,30 @@ public class ModelService {
     }
 
     // ---------------- 학습 시작 ----------------
-    public record TrainRequest(String mac, String name, List<Long> packetIds, Map<String, Object> params) {}
+    /** 초음파 모델 구조: 기존 1D CNN ProtoNet(기본) / HOKO. */
+    public static final String ARCH_ULTRA = "ultra_cnn_protonet";
+    public static final String ARCH_ULTRA_HOKO = "ultra_hoko";
+    public static final List<String> ULTRA_ARCHES = List.of(ARCH_ULTRA, ARCH_ULTRA_HOKO);
+    public static final List<String> ULTRA_CHANNELS = List.of("ULTRASONIC");
+
+    public record TrainRequest(String mac, String name, List<Long> packetIds, Map<String, Object> params, String arch) {
+        public TrainRequest(String mac, String name, List<Long> packetIds, Map<String, Object> params) {
+            this(mac, name, packetIds, params, ARCH_ULTRA);
+        }
+    }
+
+    /** 초음파 HOKO 전처리 스냅샷(입력은 패킷의 320점 스펙트럼 M 그대로, sensor-ai가 512점으로 보간). */
+    public static Map<String, Object> ultraHokoConfig() {
+        Map<String, Object> cfg = new LinkedHashMap<>();
+        cfg.put("version", 1);
+        cfg.put("arch", ARCH_ULTRA_HOKO);
+        cfg.put("sensorType", "ULTRASONIC");
+        cfg.put("channels", ULTRA_CHANNELS);
+        cfg.put("input", "ultrasonic_m320");
+        cfg.put("resampleTo", 512);
+        cfg.put("summary", "초음파 320점 스펙트럼(M) → 512점 보간 · HOKO");
+        return cfg;
+    }
 
     /**
      * 선택된 초음파 패킷을 Java에서 디코딩해 특징 배열을 만든 뒤, {@code ai_model}(status=training)을 DB에 기록하고
@@ -119,6 +142,7 @@ public class ModelService {
 
         String fileKey = "m_" + UUID.randomUUID().toString().replace("-", "").toLowerCase();
         String paramsJson = settings.toJson(r.params());
+        boolean hoko = ARCH_ULTRA_HOKO.equals(r.arch());
 
         Long modelId = tx.execute(status -> {
             modelMapper.lockDefaultModelForUpdate(DEFAULT_FILE_KEY);
@@ -137,6 +161,11 @@ public class ModelService {
             param.put("params", paramsJson);
             param.put("sampleCount", features.size());
             param.put("createdBy", user.getId());
+            if (hoko) {
+                param.put("modelArch", ARCH_ULTRA_HOKO);
+                param.put("modelType", "HOKO");
+                param.put("preprocessConfig", settings.toJson(ultraHokoConfig()));
+            }
             modelMapper.insertModel(param);
             long id = ((Number) param.get("id")).longValue();
             modelMapper.insertModelPackets(id, r.packetIds());
@@ -146,7 +175,14 @@ public class ModelService {
         Map<String, Object> reqBody = new LinkedHashMap<>();
         reqBody.put("modelId", modelId);
         reqBody.put("fileKey", fileKey);
-        reqBody.put("features", features);
+        if (hoko) {
+            // HOKO는 채널 묶음 입력: [샘플][채널 ULTRASONIC][320]
+            reqBody.put("arch", ARCH_ULTRA_HOKO);
+            reqBody.put("channels", ULTRA_CHANNELS);
+            reqBody.put("features", features.stream().map(List::of).toList());
+        } else {
+            reqBody.put("features", features);
+        }
         reqBody.put("params", r.params());
         try {
             internal.callCompute(HttpMethod.POST, "/internal/ai/train", reqBody, Duration.ofSeconds(15));
@@ -163,6 +199,7 @@ public class ModelService {
         out.put("modelId", modelId);
         out.put("status", "training");
         out.put("packetCount", features.size());
+        out.put("arch", hoko ? ARCH_ULTRA_HOKO : ARCH_ULTRA);
         return out;
     }
 
@@ -270,8 +307,14 @@ public class ModelService {
         Double score = toDoubleObj(aiRes.get("score"));
         if (score == null) throw ApiException.upstream(HttpStatus.BAD_GATEWAY, "AI 추론 응답에 점수가 없습니다.");
         boolean anomaly = threshold != null && score >= threshold;
+        // HOKO 등 채널 묶음 모델은 채널별 설명(detail)을 같이 돌려준다.
+        Object detail = null;
+        if (aiRes.get("results") instanceof List<?> results && !results.isEmpty() && results.get(0) instanceof Map<?, ?> r0) {
+            detail = r0.get("detail");
+        }
 
         Map<String, Object> param = new HashMap<>();
+        param.put("detailJson", detail == null ? null : settings.toJson(detail));
         param.put("packetId", packetId);
         param.put("modelId", modelId);
         param.put("modelName", modelName);
@@ -294,6 +337,7 @@ public class ModelService {
         out.put("score", score);
         out.put("threshold", threshold);
         out.put("anomaly", anomaly);
+        out.put("detail", detail);
         return out;
     }
 

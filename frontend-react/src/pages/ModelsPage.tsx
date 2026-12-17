@@ -26,6 +26,7 @@ import type {
 import { useAuth } from "../auth/AuthContext";
 import { AxisBar, GraphCard } from "../components/Graph";
 import { Empty, ErrorBox, Modal, Pager, useAction, useLoad, usePolling, useToast } from "../components/ui";
+import { ALGORITHM_LABEL, TrainAlgorithmFields, useTrainAlgorithm } from "../components/TrainAlgorithm";
 import UltraDbEditor from "../components/UltraDbEditor";
 import VibModelsPanel from "./VibModelsPanel";
 import { deviceLabel, fmtTime, num, today } from "../lib/format";
@@ -620,7 +621,7 @@ function PacketView({ packetId, lay, showHistory = true }: { packetId: number | 
 /** 체크한 정상 패킷 ID 목록과 하이퍼파라미터(epochs/lr/support/query/filters)로 AI 학습을 요청하는 모달. */
 function TrainModal({ mac, ids, onClose, onStarted }: { mac: string; ids: number[]; onClose: () => void; onStarted: () => void }) {
   const [name, setName] = useState("");
-  const [p, setP] = useState({ epochs: "20", lr: "0.00005", support: "5", query: "8", filters: "20" });
+  const algo = useTrainAlgorithm();
   const { busy, run } = useAction();
   return (
     <Modal
@@ -641,7 +642,7 @@ function TrainModal({ mac, ids, onClose, onStarted }: { mac: string; ids: number
                     mac,
                     name: name.trim(),
                     packetIds: ids,
-                    params: { epochs: Number(p.epochs), lr: Number(p.lr), support: Number(p.support), query: Number(p.query), filters: Number(p.filters) },
+                    ...algo.trainBody(),
                   }),
                 "학습을 시작했습니다. 완료되면 모델 관리에 나타납니다.",
               ).then((r) => r !== undefined && onStarted())
@@ -659,25 +660,7 @@ function TrainModal({ mac, ids, onClose, onStarted }: { mac: string; ids: number
         <span>모델 이름 (1~60자)</span>
         <input autoFocus maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
       </label>
-      <details>
-        <summary>학습 설정</summary>
-        <div className="form-grid" style={{ marginTop: 8 }}>
-          {(
-            [
-              ["epochs", "Epochs (1~1000)"],
-              ["lr", "학습률 (0~1)"],
-              ["support", "Support (1~100)"],
-              ["query", "Query (1~100)"],
-              ["filters", "Filters (1~256)"],
-            ] as const
-          ).map(([k, label]) => (
-            <label key={k} className="field">
-              <span>{label}</span>
-              <input value={p[k]} onChange={(e) => setP({ ...p, [k]: e.target.value })} />
-            </label>
-          ))}
-        </div>
-      </details>
+      <TrainAlgorithmFields state={algo} hokoHint="초음파는 패킷 1건의 320점 스펙트럼 모양을 입력으로 씁니다." />
     </Modal>
   );
 }
@@ -959,6 +942,7 @@ export function ModelsTab({
           <thead>
             <tr>
               <th>이름</th>
+              <th>알고리즘</th>
               <th>상태</th>
               <th className="num">학습 데이터</th>
               <th className="num">임계치</th>
@@ -976,6 +960,7 @@ export function ModelsTab({
                     <b>{m.name}</b> {m.isDefault && <span className="chip">공용</span>}
                     {m.error && m.status !== "ready" && <div className="error-text small">{m.error}</div>}
                   </td>
+                  <td>{ALGORITHM_LABEL[m.modelArch || ""] || "ProtoNet"}</td>
                   <td>{STATUS_LABEL[m.status] || m.status}</td>
                   <td className="num">{m.sampleCount || "-"}</td>
                   <td className="num">{num(m.threshold, 4)}</td>
@@ -1090,6 +1075,12 @@ function ModelDetailModal({
             </dd>
             <dt>대상</dt>
             <dd>{m.mac === "*" ? "모든 초음파 센서(공용)" : m.mac}</dd>
+            <dt>알고리즘</dt>
+            <dd>
+              {ALGORITHM_LABEL[m.modelArch || ""] || "ProtoNet"}
+              {m.preprocess?.summary ? <span className="muted small"> · {m.preprocess.summary}</span> : null}
+              {m.modelArch === "ultra_hoko" && <div className="muted small">점수 = HOKO 점수 ÷ 학습 임계치(배율), 1.0 이상이면 이상</div>}
+            </dd>
             <dt>학습</dt>
             <dd>
               {m.packetCount || m.sampleCount}건 · {m.trainSeconds ? `${m.trainSeconds}초` : "-"} · {fmtTime(m.trainedAt)}

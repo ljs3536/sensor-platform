@@ -187,8 +187,14 @@ public class VibModelService {
 
     // ---------------- 학습 ----------------
 
+    /** {@code arch}: {@code vib_protonet}(기본) 또는 {@code vib_hoko}. */
     public record TrainRequest(String mac, String name, String sensorType, List<Long> packetIds, List<String> setKeys,
-                               Map<String, Object> params) {}
+                               Map<String, Object> params, String arch) {
+        public TrainRequest(String mac, String name, String sensorType, List<Long> packetIds, List<String> setKeys,
+                            Map<String, Object> params) {
+            this(mac, name, sensorType, packetIds, setKeys, params, VibFeatures.ARCH);
+        }
+    }
 
     /**
      * 진동 표본을 특징으로 바꿔 {@code ai_model}(training)을 기록하고 sensor-ai에 비동기 학습을 요청한다.
@@ -205,7 +211,7 @@ public class VibModelService {
         List<Sample> decodable = new ArrayList<>();
         for (Sample s : samples) {
             try {
-                VibFeatures.buildConfig(r.sensorType(), statSettings, List.of(s.measurement()), profileId);
+                VibFeatures.buildConfig(r.sensorType(), r.arch(), statSettings, List.of(s.measurement()), profileId);
                 decodable.add(s);
             } catch (DspError ex) {
                 broken++;
@@ -216,7 +222,8 @@ public class VibModelService {
         }
         Map<String, Object> cfg;
         try {
-            cfg = VibFeatures.buildConfig(r.sensorType(), statSettings, decodable.stream().map(Sample::measurement).toList(), profileId);
+            cfg = VibFeatures.buildConfig(r.sensorType(), r.arch(), statSettings, decodable.stream().map(Sample::measurement).toList(),
+                profileId);
         } catch (DspError ex) {
             throw ApiException.badRequest(ex.getMessage());
         }
@@ -269,7 +276,8 @@ public class VibModelService {
             param.put("fileKey", fileKey);
             param.put("sensorType", r.sensorType());
             param.put("sensorDomain", VibFeatures.DOMAIN);
-            param.put("modelArch", VibFeatures.ARCH);
+            param.put("modelArch", r.arch());
+            param.put("modelType", VibFeatures.ARCH_HOKO.equals(r.arch()) ? "HOKO" : "CNN");
             param.put("params", settings.toJson(r.params()));
             param.put("preprocessConfig", cfgJson);
             param.put("sampleCount", features.size());
@@ -283,7 +291,7 @@ public class VibModelService {
         Map<String, Object> reqBody = new LinkedHashMap<>();
         reqBody.put("modelId", modelId);
         reqBody.put("fileKey", fileKey);
-        reqBody.put("arch", VibFeatures.ARCH);
+        reqBody.put("arch", r.arch());
         reqBody.put("channels", VibFeatures.channels(r.sensorType()));
         reqBody.put("features", features);
         reqBody.put("params", r.params());
@@ -306,8 +314,11 @@ public class VibModelService {
         out.put("packetCount", features.size());
         out.put("excludedIdle", idle);
         out.put("excludedBroken", broken);
+        out.put("arch", r.arch());
         out.put("bins", cfg.get("bins"));
         out.put("fMaxHz", cfg.get("fMaxHz"));
+        out.put("samples", cfg.get("samples"));
+        out.put("fsHz", cfg.get("fsHz"));
         return out;
     }
 
@@ -404,6 +415,16 @@ public class VibModelService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("sensorType", cfg.get("sensorType"));
         out.put("channels", cfg.get("channels"));
+        out.put("arch", cfg.get("arch"));
+        if (VibFeatures.ARCH_HOKO.equals(cfg.get("arch"))) {
+            out.put("fsHz", cfg.get("fsHz"));
+            out.put("samples", cfg.get("samples"));
+            out.put("gPerCount", cfg.get("gPerCount"));
+            out.put("statProfileId", cfg.get("statProfileId"));
+            out.put("summary", Py.str(cfg.get("sensorType")) + " · g 파형 " + cfg.get("samples") + "샘플 @ "
+                + Math.round(Py.toFloat(cfg.get("fsHz"))) + "Hz (DC 제거) · HOKO");
+            return out;
+        }
         out.put("bins", cfg.get("bins"));
         out.put("fMaxHz", cfg.get("fMaxHz"));
         out.put("psd", cfg.get("psd"));

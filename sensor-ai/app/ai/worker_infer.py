@@ -1,6 +1,8 @@
 """초음파·진동 AI 추론 서브프로세스 워커 (`--stdin` JSONL 프로토콜, 파일 `mtime_ns` 기반 LRU 모델 캐시).
 
 역할 및 책임:
+- 모델 파일(ckpt 묶음)의 `arch`로 추론 방식을 고른다: 초음파 ProtoNet(기존 단일 ckpt) · 진동 ProtoNet(`vib_protonet`)
+  · HOKO(`hoko`, 초음파·진동 공용 `engine_hoko`). 채널 묶음 모델에 파이프 문자열(초음파 320점)이 오면 1채널 입력으로 감싼다.
 - `WorkerPool`이 스폰한 독립 파이썬 서브프로세스로 상주하며, 표준입력(`stdin`)으로 한 줄씩 JSON 요청
   (`{location, sensorData, url}`)을 받아 초음파 320빈 스펙트럼의 이상 점수(프로토타입과의 L2 거리)를 계산한다.
 - 최대 `MAX_MODEL_CACHE`(32)개 모델을 파일 수정 시각(`st_mtime_ns`)과 함께 LRU 캐싱하여
@@ -28,6 +30,7 @@ _TORCH_THREADS = int(os.environ.get("OMP_NUM_THREADS", "2") or 2)
 if _TORCH_THREADS > 0:
     torch.set_num_threads(_TORCH_THREADS)
 
+from app.ai import engine_hoko
 from app.ai.model_io import load_checkpoint, load_prototype, resolve_model_pair
 from app.ai.model_ultrasonic_cnn import Classifier
 from app.ai.model_vibe_cnn import Classifier as VibClassifier
@@ -66,8 +69,8 @@ def load_cached_model(cache: OrderedDict, ckpt_path: str, proto_path: str):
         return hit[1], hit[2]
 
     bundle = load_checkpoint(ckpt_path)
-    if isinstance(bundle, dict) and bundle.get("arch") == ARCH_VIB:
-        model = _load_vib_bundle(bundle, proto_path)
+    if isinstance(bundle, dict) and bundle.get("arch") in (ARCH_VIB, engine_hoko.BUNDLE_ARCH):
+        model = _load_vib_bundle(bundle, proto_path) if bundle["arch"] == ARCH_VIB else engine_hoko.load_bundle(bundle)
         cache[key] = (stamp, model, None)
         cache.move_to_end(key)
         while len(cache) > MAX_MODEL_CACHE:
@@ -108,6 +111,13 @@ def _load_vib_bundle(bundle: dict, proto_path: str) -> dict:
         net.eval()
         nets[ch] = (net, torch.from_numpy(protos[idx]).float(), float(bundle["thresholds"][ch]))
     return {"arch": ARCH_VIB, "channels": channels, "length": int(bundle.get("length") or 0), "nets": nets}
+
+
+def infer_bundle(model: dict, sensor_data) -> tuple[float, dict]:
+    """채널 묶음 모델(진동 ProtoNet · HOKO) 추론."""
+    if model["arch"] == engine_hoko.BUNDLE_ARCH:
+        return engine_hoko.infer(model, sensor_data)
+    return infer_vib(model, sensor_data)
 
 
 def infer_vib(model: dict, sensor_data) -> tuple[float, dict]:
@@ -174,19 +184,25 @@ def main() -> None:
             default_proto_path = os.path.join(url, "default_prototype.npy")
 
             if payload.get("arch") == ARCH_VIB or not isinstance(sensor_data, str):
-                # 진동 모델은 기본 모델이 없으므로 대체하지 않는다(파일이 없으면 오류).
+                # 채널 묶음 입력: 진동 ProtoNet·HOKO. 기본 모델이 없으므로 대체하지 않는다(파일이 없으면 오류).
                 model, _ = load_cached_model(model_cache, ckpt_path, proto_path)
                 if not isinstance(model, dict):
-                    raise ValueError("진동 특징을 초음파 모델로 추론할 수 없습니다")
-                score, detail = infer_vib(model, sensor_data)
-                print(json.dumps({"ok": True, "location": location, "arch": ARCH_VIB, "score": score, "detail": detail},
+                    raise ValueError("채널별 입력을 초음파 ProtoNet 모델로 추론할 수 없습니다")
+                score, detail = infer_bundle(model, sensor_data)
+                print(json.dumps({"ok": True, "location": location, "arch": model["arch"], "score": score, "detail": detail},
                                  ensure_ascii=False), flush=True)
                 continue
 
             target_ckpt, target_npy = resolve_model_pair(ckpt_path, proto_path, default_ckpt_path, default_proto_path)
             model, proto = load_cached_model(model_cache, target_ckpt, target_npy)
             if isinstance(model, dict):
-                raise ValueError("진동 모델에는 채널별 진동 특징이 필요합니다")
+                # 초음파 HOKO 모델(1채널)에 기존 초음파 320점 입력이 온 경우
+                if len(model["channels"]) != 1:
+                    raise ValueError("이 모델은 채널별 입력이 필요합니다")
+                score, detail = infer_bundle(model, [parse_signal_text(sensor_data).tolist()])
+                print(json.dumps({"ok": True, "location": location, "arch": model["arch"], "score": score, "detail": detail},
+                                 ensure_ascii=False), flush=True)
+                continue
             signal = parse_signal_text(sensor_data)
 
             # 추론 이상 점수 = 1D CNN 임베딩 벡터와 정상 클래스 프로토타입 간의 유클리드(L2) 거리

@@ -333,7 +333,7 @@ class MockWorkerPool:
             np.save(str(save_url / f"{location}_prototype.npy"), np.zeros((1, 320), dtype=np.float32))
             vals = [0.004, 0.006, 0.005, 0.007]
             th = float(max(vals) * 1.3)
-            if payload.get("arch") == "vib_protonet":
+            if payload.get("arch") in ("vib_protonet", "ultra_hoko", "vib_hoko"):
                 vals = [0.4, 0.6, 0.5, 0.7]
                 th = 1.0
             return {

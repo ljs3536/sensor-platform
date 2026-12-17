@@ -1,6 +1,7 @@
 package com.sensorplatform.controller;
 
 import com.sensorplatform.client.InternalApiClient;
+import com.sensorplatform.dsp.VibFeatures;
 import com.sensorplatform.error.ApiException;
 import com.sensorplatform.mapper.DeviceMapper;
 import com.sensorplatform.mapper.ModelMapper;
@@ -248,12 +249,7 @@ public class ModelController {
         List<Map<String, Object>> rows = modelMapper.selectModels(domainFilter, norm, user.isAdmin(), allowed);
         for (Map<String, Object> r : rows) {
             models.normalizeRow(r);
-            if (ModelService.isVibration(r)) {
-                Map<String, Object> cfg = Values.asMap(r.remove("preprocessConfig"));
-                r.put("preprocess", VibModelService.configSummary(cfg));
-            } else {
-                r.remove("preprocessConfig");
-            }
+            r.put("preprocess", preprocessSummary(r, Values.asMap(r.remove("preprocessConfig"))));
             if (!norm.isEmpty()) {
                 long id = ((Number) r.get("id")).longValue();
                 if (ModelService.isVibration(r)) {
@@ -273,6 +269,12 @@ public class ModelController {
         return out;
     }
 
+    /** 화면용 전처리 요약: 진동은 스냅샷 요약, 초음파 HOKO는 스냅샷 그대로(요약 문구 포함), 초음파 ProtoNet은 없음. */
+    private static Map<String, Object> preprocessSummary(Map<String, Object> model, Map<String, Object> cfg) {
+        if (cfg == null) return null;
+        return ModelService.isVibration(model) ? VibModelService.configSummary(cfg) : cfg;
+    }
+
     /** 단일 진단모델의 상세 정보(정상 점수 분포·학습 패킷 수·적용 장치 목록·추론 통계)를 조회한다. */
     @GetMapping("/{id}")
     public Map<String, Object> modelDetail(
@@ -285,9 +287,7 @@ public class ModelController {
         Set<String> allowed = user.isAdmin() ? Set.of() : access.allowedMacs(user);
         m.put("appliedDevices", modelMapper.selectAppliedDevices(id, ModelService.isVibration(m), ModelService.isDefault(m),
             user.isAdmin(), allowed));
-        if (ModelService.isVibration(m)) {
-            m.put("preprocess", VibModelService.configSummary(Values.asMap(m.get("preprocessConfig"))));
-        }
+        m.put("preprocess", preprocessSummary(m, Values.asMap(m.get("preprocessConfig"))));
         m.put("inferStats", modelMapper.selectModelInferStats(id, user.isAdmin(), allowed));
         return m;
     }
@@ -330,26 +330,49 @@ public class ModelController {
         List<Long> other = refs.stream().filter(r -> !r.mac().equals(mac)).map(PacketAccessService.PacketRef::id).limit(5).toList();
         if (!other.isEmpty()) throw ApiException.badRequest("다른 센서의 데이터가 섞여 있습니다(패킷 " + other + ").");
 
-        Map<String, Object> params = trainParams(body);
+        boolean hoko = isHoko(body);
+        Map<String, Object> params = trainParams(body, hoko);
 
-        Map<String, Object> res = models.startTraining(user, new ModelService.TrainRequest(mac, name, ids, params));
+        Map<String, Object> res = models.startTraining(user, new ModelService.TrainRequest(mac, name, ids, params,
+            hoko ? ModelService.ARCH_ULTRA_HOKO : ModelService.ARCH_ULTRA));
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("modelId", res.get("modelId"));
         detail.put("name", name);
         detail.put("packetCount", ids.size());
+        detail.put("arch", res.get("arch"));
         detail.put("params", params);
         audit.record(user, "MODEL_TRAIN", mac, detail, req);
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(res);
     }
 
     /** 학습 하이퍼파라미터 검증(초음파·진동 공통). */
-    private static Map<String, Object> trainParams(Map<String, Object> body) {
+    /**
+     * 학습 알고리즘 선택: {@code algorithm}이 {@code hoko}면 HOKO, 없거나 {@code protonet}이면 기존 ProtoNet.
+     */
+    static boolean isHoko(Map<String, Object> body) {
+        String a = Values.str(body.get("algorithm")).toLowerCase(java.util.Locale.ROOT);
+        if (a.isEmpty() || a.equals("protonet")) return false;
+        if (a.equals("hoko")) return true;
+        throw ApiException.badRequest("algorithm은 protonet 또는 hoko입니다.");
+    }
+
+    /** HOKO 기본 학습률(ai_server diag_train과 같음). */
+    static final double HOKO_DEFAULT_LR = 1e-4;
+
+    private static Map<String, Object> trainParams(Map<String, Object> body, boolean hoko) {
         Map<String, Object> p = Values.asMap(body.get("params"));
         Map<String, Object> src = p != null ? p : body;
         Double lr = Values.optDouble(src.get("lr"), "lr");
-        double lrVal = lr == null ? DEFAULT_LR : lr;
+        double lrVal = lr == null ? (hoko ? HOKO_DEFAULT_LR : DEFAULT_LR) : lr;
         if (!(lrVal > 0 && lrVal < 1)) throw ApiException.badRequest("학습률(lr)은 0과 1 사이여야 합니다.");
         Map<String, Object> params = new LinkedHashMap<>();
+        if (hoko) {
+            params.put("model_type", "HOKO");
+            params.put("lr", lrVal);
+            params.put("epochs", Values.intInRange(src.get("epochs"), "epochs", 20, 1, 1000));
+            params.put("batchSize", Values.intInRange(src.get("batchSize"), "batchSize", 4, 1, 64));
+            return params;
+        }
         params.put("model_type", "CNN");
         params.put("lr", lrVal);
         params.put("support", Values.intInRange(src.get("support"), "support", 5, 1, 100));
@@ -381,12 +404,15 @@ public class ModelController {
             List<Long> other = refs.stream().filter(r -> !r.mac().equals(mac)).map(PacketAccessService.PacketRef::id).limit(5).toList();
             if (!other.isEmpty()) throw ApiException.badRequest("다른 센서의 데이터가 섞여 있습니다(패킷 " + other + ").");
         }
-        Map<String, Object> params = trainParams(body);
-        Map<String, Object> res = vib.startTraining(user, new VibModelService.TrainRequest(mac, name, sensorType, ids, setKeys, params));
+        boolean hoko = isHoko(body);
+        Map<String, Object> params = trainParams(body, hoko);
+        Map<String, Object> res = vib.startTraining(user, new VibModelService.TrainRequest(mac, name, sensorType, ids, setKeys, params,
+            hoko ? VibFeatures.ARCH_HOKO : VibFeatures.ARCH));
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("modelId", res.get("modelId"));
         detail.put("name", name);
         detail.put("sensorType", sensorType);
+        detail.put("arch", res.get("arch"));
         detail.put("sampleCount", res.get("packetCount"));
         detail.put("params", params);
         audit.record(user, "MODEL_TRAIN", mac, detail, req);

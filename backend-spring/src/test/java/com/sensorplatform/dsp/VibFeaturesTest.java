@@ -149,6 +149,54 @@ class VibFeaturesTest {
         assertEquals(1.75, fine[1], 1e-12); // [5,10)에 점 없음 → 중심 7.5Hz 선형 보간
     }
 
+    @Test
+    void hokoUsesGWaveformSnapshot() {
+        VibFeatures.Measurement m = adxlSet(120.0, 256.0, 11, 15);
+        Map<String, Object> s = statSettings();
+        Map<String, Object> cfg = VibFeatures.buildConfig("ADXL", VibFeatures.ARCH_HOKO, s, List.of(m), 3L);
+        assertEquals("vib_hoko", cfg.get("arch"));
+        assertEquals("wave", cfg.get("input"));
+        assertEquals(FS_ADXL, (double) cfg.get("fsHz"), 1e-9);
+        assertEquals(2048, cfg.get("samples"));
+        assertEquals(1.0 / 256.0, (double) cfg.get("gPerCount"), 1e-12);
+
+        List<List<Double>> f = VibFeatures.features(m, cfg);
+        assertEquals(3, f.size());
+        assertEquals(2048, f.get(0).size());
+        // DC 제거 + g 환산: 평균 0, 진폭 256 Count ≈ 1 g
+        double mean = f.get(0).stream().mapToDouble(Double::doubleValue).average().orElse(1);
+        double max = f.get(0).stream().mapToDouble(Double::doubleValue).max().orElse(0);
+        assertEquals(0.0, mean, 1e-4);
+        assertEquals(1.0, max, 0.05);
+        // float 표현(짧은 십진수)이어도 결정적
+        assertEquals(f, VibFeatures.features(m, cfg));
+        // 스냅샷 고정: 전역 g_per_lsb를 바꿔도 결과 동일
+        s.put("g_per_lsb", 1.0);
+        assertEquals(f, VibFeatures.features(m, cfg));
+    }
+
+    @Test
+    void hokoRejectsShortPacketsAndOtherFs() {
+        Map<String, Map<String, Object>> rows = new LinkedHashMap<>();
+        for (String ax : List.of("X", "Y", "Z")) rows.put(ax, adxlRow(1, ax, wave(256, FS_ADXL, 120, 100, 1), 15));
+        DspError e = assertThrows(DspError.class,
+            () -> VibFeatures.buildConfig("ADXL", VibFeatures.ARCH_HOKO, statSettings(), List.of(new VibFeatures.Measurement("ADXL", rows)), null));
+        assertTrue(e.getMessage().contains("512"), e.getMessage());
+
+        Map<String, Object> cfg = VibFeatures.buildConfig("ADXL", VibFeatures.ARCH_HOKO, statSettings(), List.of(adxlSet(120, 256, 5, 15)), null);
+        DspError fs = assertThrows(DspError.class, () -> VibFeatures.features(adxlSet(120, 256, 6, 14), cfg)); // 0x0E = 1600Hz
+        assertTrue(fs.getMessage().contains("Fs"), fs.getMessage());
+        // 학습 Fs가 섞이면 학습 거부
+        assertThrows(DspError.class, () -> VibFeatures.buildConfig("ADXL", VibFeatures.ARCH_HOKO, statSettings(),
+            List.of(adxlSet(120, 256, 7, 15), adxlSet(120, 256, 8, 14)), null));
+    }
+
+    @Test
+    void piezoHokoScaleMatchesStatFormula() {
+        Map<String, Object> s = statSettings();
+        assertEquals(1000.0 * 3.89 / 4096.0 / 100.0, VibFeatures.gPerCount("PIEZO", s), 1e-12);
+    }
+
     static int argmax(List<Double> v) {
         int best = 0;
         for (int i = 1; i < v.size(); i++) if (v.get(i) > v.get(best)) best = i;

@@ -13,6 +13,7 @@ import { api, qs } from "../api/client";
 import type { AiModel, AiModelDetail, ModelStatus, Paged, VibInferDetail, VibSampleRow } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { GraphCard } from "../components/Graph";
+import { ALGORITHM_LABEL, TrainAlgorithmFields, useTrainAlgorithm } from "../components/TrainAlgorithm";
 import { Empty, ErrorBox, Modal, Pager, useAction, useLoad, useToast } from "../components/ui";
 import { deviceLabel, fmtTime, num, today } from "../lib/format";
 import { isUltra, sensorKind, useDevices } from "../lib/devices";
@@ -118,7 +119,7 @@ export default function VibModelsPanel({ status, onStatusChanged }: { status: Mo
         </div>
         <div className="note small">
           점수는 축별 <b>배율</b>(거리 ÷ 그 축의 임계치) 중 가장 큰 값입니다. 1.0 이상이면 이상입니다. 특징은 학습 때의 필터·창·g 환산 설정으로
-          고정되어, 통계 설정을 바꿔도 이 모델의 판정 기준은 바뀌지 않습니다.
+          고정되어, 통계 설정을 바꿔도 이 모델의 판정 기준은 바뀌지 않습니다. 알고리즘은 ProtoNet(g 환산 PSD)과 HOKO(g 환산 파형) 중 고릅니다.
         </div>
       </section>
       {!mac ? (
@@ -425,7 +426,7 @@ function VibSampleDetail({
 
 function VibTrainModal({ mac, type, keys, onClose, onStarted }: { mac: string; type: VibType; keys: string[]; onClose: () => void; onStarted: () => void }) {
   const [name, setName] = useState("");
-  const [p, setP] = useState({ epochs: "20", lr: "0.00005", support: "5", query: "8", filters: "20" });
+  const algo = useTrainAlgorithm();
   const { busy, run } = useAction();
   const toast = useToast();
   return (
@@ -443,12 +444,20 @@ function VibTrainModal({ mac, type, keys, onClose, onStarted }: { mac: string; t
             onClick={() =>
               void run(
                 () =>
-                  api.post<{ packetCount: number; excludedIdle: number; excludedBroken: number; bins: number; fMaxHz: number }>("/api/models/train", {
+                  api.post<{
+                    packetCount: number;
+                    excludedIdle: number;
+                    excludedBroken: number;
+                    bins: number | null;
+                    fMaxHz: number | null;
+                    samples: number | null;
+                    fsHz: number | null;
+                  }>("/api/models/train", {
                     mac,
                     sensorType: type,
                     name: name.trim(),
                     ...(type === "ADXL" ? { setKeys: keys } : { packetIds: keys.map(Number) }),
-                    params: { epochs: Number(p.epochs), lr: Number(p.lr), support: Number(p.support), query: Number(p.query), filters: Number(p.filters) },
+                    ...algo.trainBody(),
                   }),
               ).then((r) => {
                 if (r === undefined) return;
@@ -456,7 +465,7 @@ function VibTrainModal({ mac, type, keys, onClose, onStarted }: { mac: string; t
                   `학습을 시작했습니다: ${r.packetCount}${type === "ADXL" ? "세트" : "건"} 사용` +
                     (r.excludedIdle ? ` · 설비 정지 ${r.excludedIdle} 제외` : "") +
                     (r.excludedBroken ? ` · 손상 ${r.excludedBroken} 제외` : "") +
-                    ` · 0~${Math.round(r.fMaxHz)}Hz ${r.bins}칸`,
+                    (r.bins ? ` · 0~${Math.round(r.fMaxHz || 0)}Hz ${r.bins}칸` : ` · g 파형 ${r.samples}샘플 @ ${Math.round(r.fsHz || 0)}Hz`),
                 );
                 onStarted();
               })
@@ -475,25 +484,10 @@ function VibTrainModal({ mac, type, keys, onClose, onStarted }: { mac: string; t
         <span>모델 이름 (1~60자)</span>
         <input autoFocus maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
       </label>
-      <details>
-        <summary>학습 설정</summary>
-        <div className="form-grid" style={{ marginTop: 8 }}>
-          {(
-            [
-              ["epochs", "Epochs (1~1000)"],
-              ["lr", "학습률 (0~1)"],
-              ["support", "Support (1~100)"],
-              ["query", "Query (1~100)"],
-              ["filters", "Filters (1~256)"],
-            ] as const
-          ).map(([k, label]) => (
-            <label key={k} className="field">
-              <span>{label}</span>
-              <input value={p[k]} onChange={(e) => setP({ ...p, [k]: e.target.value })} />
-            </label>
-          ))}
-        </div>
-      </details>
+      <TrainAlgorithmFields
+        state={algo}
+        hokoHint="진동은 g로 환산한 원시 파형(DC 제거, 필터 없음)을 입력으로 쓰며, 학습 표본의 Fs가 모두 같고 패킷당 512샘플 이상이어야 합니다."
+      />
     </Modal>
   );
 }
@@ -541,6 +535,7 @@ function VibModelsTable({
           <thead>
             <tr>
               <th>이름</th>
+              <th>알고리즘</th>
               <th>상태</th>
               <th className="num">학습 표본</th>
               <th>특징</th>
@@ -557,6 +552,7 @@ function VibModelsTable({
                   <b>{m.name}</b>
                   {m.error && m.status !== "ready" && <div className="error-text small">{m.error}</div>}
                 </td>
+                <td>{ALGORITHM_LABEL[m.modelArch || ""] || m.modelArch || "-"}</td>
                 <td>{STATUS_LABEL[m.status] || m.status}</td>
                 <td className="num">{m.sampleCount || "-"}</td>
                 <td className="small muted">{m.preprocess?.summary || "-"}</td>
@@ -642,7 +638,7 @@ function VibModelDetail({ id, onClose, onChanged }: { id: number; onClose: () =>
             </dd>
             <dt>대상</dt>
             <dd>
-              {m.mac} · {m.sensorType} · {m.modelArch}
+              {m.mac} · {m.sensorType} · {ALGORITHM_LABEL[m.modelArch || ""] || m.modelArch}
             </dd>
             <dt>학습</dt>
             <dd>
@@ -654,10 +650,18 @@ function VibModelDetail({ id, onClose, onChanged }: { id: number; onClose: () =>
               {pre ? (
                 <>
                   {pre.summary}
-                  <div className="muted small mono">
-                    PSD {JSON.stringify(pre.psd)} · 창 {JSON.stringify(pre.window)} · g/LSB {pre.gPerLsb ?? "-"} · 통계 기준 #{pre.statProfileId ?? "기본"}
-                  </div>
-                  <div className="muted small mono">필터 {JSON.stringify(pre.filters)}</div>
+                  {pre.arch === "vib_hoko" ? (
+                    <div className="muted small mono">
+                      Count→g {pre.gPerCount ?? "-"} · 필터 없음(DC 제거만) · 통계 기준 #{pre.statProfileId ?? "기본"}(정지 판정 SRSS용)
+                    </div>
+                  ) : (
+                    <>
+                      <div className="muted small mono">
+                        PSD {JSON.stringify(pre.psd)} · 창 {JSON.stringify(pre.window)} · g/LSB {pre.gPerLsb ?? "-"} · 통계 기준 #{pre.statProfileId ?? "기본"}
+                      </div>
+                      <div className="muted small mono">필터 {JSON.stringify(pre.filters)}</div>
+                    </>
+                  )}
                 </>
               ) : (
                 "-"

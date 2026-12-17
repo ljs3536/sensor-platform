@@ -59,7 +59,7 @@
         INSERT INTO ai_model (name, mac, sensor_type, model_type, file_key, sensor_domain, model_arch,
                               params, preprocess_config, sample_count, status, created_by)
         VALUES (#{name}, #{mac},
-                COALESCE(#{sensorType,jdbcType=VARCHAR}, 'ULTRASONIC'), 'CNN', #{fileKey},
+                COALESCE(#{sensorType,jdbcType=VARCHAR}, 'ULTRASONIC'), COALESCE(#{modelType,jdbcType=VARCHAR}, 'CNN'), #{fileKey},
                 COALESCE(#{sensorDomain,jdbcType=VARCHAR}, 'ultrasonic'),
                 COALESCE(#{modelArch,jdbcType=VARCHAR}, 'ultra_cnn_protonet'),
                 #{params}, #{preprocessConfig,jdbcType=VARCHAR}, #{sampleCount}, 'training', #{createdBy})

@@ -261,8 +261,14 @@ export interface AiModel {
 export interface VibPreprocess {
   sensorType: string;
   channels: string[];
-  bins: number;
-  fMaxHz: number;
+  arch?: string;
+  /** ProtoNet(PSD) 전용 */
+  bins?: number;
+  fMaxHz?: number;
+  /** HOKO(g 파형) 전용 */
+  fsHz?: number;
+  samples?: number;
+  gPerCount?: number;
   psd?: Record<string, unknown>;
   statProfileId?: number | null;
   filters?: Record<string, unknown>;

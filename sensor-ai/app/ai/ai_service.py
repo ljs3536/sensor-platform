@@ -26,7 +26,11 @@ MAX_TRAIN_SAMPLES = 500
 MAX_RESULT_HISTORY = 128
 ARCH_ULTRA = "ultra_cnn_protonet"
 ARCH_VIB = "vib_protonet"
-ENGINES = (ARCH_ULTRA, ARCH_VIB)
+ARCH_ULTRA_HOKO = "ultra_hoko"
+ARCH_VIB_HOKO = "vib_hoko"
+ENGINES = (ARCH_ULTRA, ARCH_VIB, ARCH_ULTRA_HOKO, ARCH_VIB_HOKO)
+# 채널 묶음 입력([샘플][채널][값])을 쓰는 구조. 초음파 ProtoNet만 기존 320점 문자열 입력이다.
+CHANNEL_ARCHES = (ARCH_VIB, ARCH_ULTRA_HOKO, ARCH_VIB_HOKO)
 # 워커 풀 자체의 일시 오류(재시도하면 될 수 있음). 그 밖의 워커 오류는 입력·모델 문제로 본다.
 _TRANSIENT_ERRORS = ("TIMEOUT", "WORKER_DIED", "WORKER_WRITE_FAILED", "BUSY", "CANCELLED")
 
@@ -188,7 +192,8 @@ class AiService:
     ) -> dict[str, Any]:
         """특징 배열 목록(5~500건)으로 비동기 모델 학습을 접수한다(단일 실행 제한).
 
-        `arch='vib_protonet'`이면 각 특징은 `[채널][빈]`이고 `channels`(예: `["X","Y","Z"]`)가 채널 이름이다.
+        `arch`가 `vib_protonet`·`ultra_hoko`·`vib_hoko`이면 각 특징은 `[채널][값]`이고 `channels`
+        (예: `["X","Y","Z"]`, `["ULTRASONIC"]`)가 채널 이름이다.
         """
         key = validate_file_key(file_key)
         if key == DEFAULT_MODEL_KEY:
@@ -200,10 +205,10 @@ class AiService:
         arch = str(arch or ARCH_ULTRA)
         if arch not in ENGINES:
             raise ValueError(f"지원하지 않는 모델 구조입니다: {arch}")
-        if arch == ARCH_VIB:
+        if arch in CHANNEL_ARCHES:
             chans = [str(c).strip() for c in (channels or []) if str(c).strip()]
             if not chans or len(set(chans)) != len(chans):
-                raise ValueError("진동 모델은 channels(예: [\"X\",\"Y\",\"Z\"])가 필요합니다")
+                raise ValueError("이 모델 구조는 channels(예: [\"X\",\"Y\",\"Z\"], [\"ULTRASONIC\"])가 필요합니다")
             signals: list[Any] = [_to_vib_sample(item, len(chans)) for item in features_list]
         else:
             chans = []
@@ -262,6 +267,7 @@ class AiService:
                 "nQuery": params.get("query", params.get("nQuery", 8)),
                 "lr": params.get("lr", 5.0e-05),
                 "epochs": params.get("epochs", 20),
+                "batchSize": params.get("batchSize", 4),
             }
             res = self.pool_train.process(payload)
             elapsed = round(time.monotonic() - started, 2)
