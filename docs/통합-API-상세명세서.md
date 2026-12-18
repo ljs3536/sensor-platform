@@ -170,8 +170,9 @@
 | `GET /api/stats/vibration/profiles` | 전체 | 진동 통계 계산 기준(`stat_profile`) 이력·활성 버전 조회 |
 | `POST /api/stats/vibration/profiles` | `ADMIN` | `{settings, note}` — Java 검증 통과 시 새 버전 INSERT + 즉시 활성화 후 `StatsScheduler` 진동 재집계 트리거 → `201` (재집계 중이면 `409 STATS_REBUILDING`) |
 | `POST /api/stats/rebuild` | `ADMIN` | `{target: "vibration" \| "ultrasonic" \| "all"}` → Spring `StatsScheduler` 비동기 전체 재집계 트리거 (`202` / `409`) |
-| `GET /api/stats/exclusions` | 전체 | **통계 제외 규칙 목록 조회 (Phase F):** `?mac=&scope=&reason=&page=&size=` (할당 MAC 필터) |
-| `POST /api/stats/exclusions` | `ADMIN`, `OPERATOR`(할당 MAC) | **통계 제외 규칙 등록 (Phase F):** `{mac, scope: "range"\|"packet"\|"set", startAt?, endAt?, packetId?, setKey?, reason, memo?}` → 저장 즉시 영향 `(mac, hour)` 버킷 부분 재계산 트리거 + `audit_log` |
+| `GET /api/stats/exclusions` | 전체 | **통계 제외 규칙 목록 조회 (Phase F):** `?mac=` (할당 MAC 필터, 최신 500건) → `{items, pendingBuckets}` |
+| `GET /api/stats/exclusions/packet/{packetId}` | 전체 | **패킷 제외 상태 (Phase F):** 그 패킷을 통계에서 빼고 있는 규칙(기간·단건·세트) → `{packetId, excluded, items}` |
+| `POST /api/stats/exclusions` | `ADMIN`, `OPERATOR`(할당 MAC) | **통계 제외 규칙 등록 (Phase F):** `{mac, scope: "range"\|"packet"\|"set", startAt?, endAt?, packetId?, setKey?, reason, memo?}` (range는 [startAt, endAt), 하나 이상 필수 · packet은 MAC을 패킷에서 · 대상 없음 400 · 같은 단건/세트 중복 409) → `201 {id, rule, targetPackets, buckets}`, 저장 즉시 영향 `(mac, hour)` 버킷 부분 재계산 트리거 + `audit_log` |
 | `DELETE /api/stats/exclusions/{id}` | `ADMIN`, `OPERATOR`(할당 MAC) | **통계 제외 규칙 복원·삭제 (Phase F):** 규칙 삭제 후 영향 `(mac, hour)` 버킷 부분 재계산(원본 통계 즉시 복원) + `audit_log` |
 | `GET /api/import/csv/status` | `ADMIN` | CSV 일괄 가져오기 진행 상태 |
 | `POST /api/import/csv` | `ADMIN` | 누적 CSV(`source='csv'`) DB 가져오기 시작 (`ingestor` 단일 쓰기 큐 경유) |

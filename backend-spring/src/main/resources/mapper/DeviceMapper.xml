@@ -15,7 +15,10 @@
                   JOIN ai_model vm ON vm.id = dam.model_id WHERE dam.mac = d.mac AND dam.sensor_type = 'ADXL') AS vibAdxl,
                d.last_gw AS lastGw, d.last_battery AS lastBattery, d.last_sensor AS lastSensor,
                d.last_rssi AS lastRssi, d.last_ssid AS lastSsid, d.last_at AS lastAt,
-               sl.limit_mm_s AS limitMmS, sl.good_mm_s AS goodMmS, sl.caution_mm_s AS cautionMmS
+               sl.limit_mm_s AS limitMmS, sl.good_mm_s AS goodMmS, sl.caution_mm_s AS cautionMmS,
+               (SELECT COUNT(*) FROM stat_exclusion se WHERE se.mac = d.mac) AS exclusionCount,
+               (SELECT MAX(se.end_at) FROM stat_exclusion se WHERE se.mac = d.mac AND se.reason = 'relocated'
+                   AND se.scope = 'range' AND se.start_at IS NULL) AS relocatedAt
         FROM device d
         LEFT JOIN ai_model am ON am.id = d.active_model_id
         LEFT JOIN srss_limit sl ON sl.mac = d.mac
@@ -51,6 +54,9 @@
                d.last_gw AS lastGw, d.last_battery AS lastBattery, d.last_sensor AS lastSensor,
                d.last_rssi AS lastRssi, d.last_ssid AS lastSsid, d.last_at AS lastAt,
                sl.limit_mm_s AS limitMmS, sl.good_mm_s AS goodMmS, sl.caution_mm_s AS cautionMmS,
+               (SELECT COUNT(*) FROM stat_exclusion se WHERE se.mac = d.mac) AS exclusionCount,
+               (SELECT MAX(se.end_at) FROM stat_exclusion se WHERE se.mac = d.mac AND se.reason = 'relocated'
+                   AND se.scope = 'range' AND se.start_at IS NULL) AS relocatedAt,
                sc.payload AS configPayload, sc.updated_at AS configUpdatedAt
         FROM device d
         LEFT JOIN ai_model am ON am.id = d.active_model_id

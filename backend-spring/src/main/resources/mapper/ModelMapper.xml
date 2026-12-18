@@ -232,6 +232,15 @@
     </select>
 
     <!-- 초음파 패킷과 최신 자동 추론 결과·모델명 조인 공통 FROM 절 -->
+    <!-- Phase F: 패킷 p가 통계 제외 규칙(기간·단건·ADXL 세트)에 걸리는지. StatsStore.NOT_EXCLUDED_SQL과 같은 조건 -->
+    <sql id="excludedExists">
+        EXISTS (SELECT 1 FROM stat_exclusion se WHERE se.mac = p.mac AND (
+              (se.scope = 'range' AND (se.start_at IS NULL OR p.received_at &gt;= se.start_at)
+                                  AND (se.end_at IS NULL OR p.received_at &lt; se.end_at))
+           OR (se.scope = 'packet' AND se.packet_id = p.id)
+           OR (se.scope = 'set' AND se.set_key = p.set_key)))
+    </sql>
+
     <sql id="ultraPacketFrom">
         FROM packet p
         LEFT JOIN ai_infer i
@@ -267,6 +276,9 @@
         <if test="trainOf != null and trainOf &gt; 0">
             AND p.id IN (SELECT amp.packet_id FROM ai_model_packet amp WHERE amp.model_id = #{trainOf})
         </if>
+        <if test="hideExcluded">
+            AND NOT <include refid="excludedExists"/>
+        </if>
     </sql>
 
     <!-- 필터 조건에 맞는 초음파 패킷 총 건수 조회 -->
@@ -289,6 +301,7 @@
     <select id="selectUltraPackets" resultType="java.util.LinkedHashMap">
         SELECT p.id, p.received_at AS receivedAt, i.score, i.threshold, i.anomaly,
                i.created_at AS inferAt, COALESCE(m.name, i.model_name) AS modelName,
+               CASE WHEN <include refid="excludedExists"/> THEN 1 ELSE 0 END AS excluded,
         <choose>
             <when test="manualModel &gt; 0">
                 t.score AS tScore, t.threshold AS tThreshold, t.anomaly AS tAnomaly, t.created_at AS tAt
@@ -458,13 +471,14 @@
         <choose>
             <when test="sensorType == 'ADXL'">
                 SELECT g.setKey AS sampleKey, g.setKey, g.receivedAt, g.lastId AS packetId, g.xId, g.yId, g.zId,
-                       g.sampleRate, g.sampleCount
+                       g.sampleRate, g.sampleCount, g.excluded
                 FROM (
                     SELECT p.set_key AS setKey, MAX(p.received_at) AS receivedAt, MAX(p.id) AS lastId,
                            MAX(CASE WHEN p.axis = 'X' THEN p.id END) AS xId,
                            MAX(CASE WHEN p.axis = 'Y' THEN p.id END) AS yId,
                            MAX(CASE WHEN p.axis = 'Z' THEN p.id END) AS zId,
-                           MAX(p.sample_rate) AS sampleRate, MAX(p.sample_count) AS sampleCount
+                           MAX(p.sample_rate) AS sampleRate, MAX(p.sample_count) AS sampleCount,
+                           MAX(CASE WHEN <include refid="excludedExists"/> THEN 1 ELSE 0 END) AS excluded
                     FROM packet p
                     WHERE p.mac = #{mac} AND p.sensor_type = 'ADXL' AND p.set_key &lt;&gt; ''
                     <if test="startAt != null and startAt != ''">AND p.received_at &gt;= #{startAt}</if>
@@ -475,7 +489,8 @@
             </when>
             <otherwise>
                 SELECT CAST(p.id AS CHAR) AS sampleKey, NULL AS setKey, p.received_at AS receivedAt, p.id AS packetId,
-                       NULL AS xId, NULL AS yId, NULL AS zId, p.sample_rate AS sampleRate, p.sample_count AS sampleCount
+                       NULL AS xId, NULL AS yId, NULL AS zId, p.sample_rate AS sampleRate, p.sample_count AS sampleCount,
+                       CASE WHEN <include refid="excludedExists"/> THEN 1 ELSE 0 END AS excluded
                 FROM packet p
                 WHERE p.mac = #{mac} AND p.sensor_type = 'PIEZO'
                 <if test="startAt != null and startAt != ''">AND p.received_at &gt;= #{startAt}</if>
@@ -501,6 +516,7 @@
             <if test="analyzed == 'Y'">AND t.inferAt IS NOT NULL</if>
             <if test="analyzed == 'N'">AND t.inferAt IS NULL</if>
             <if test="anomaly != null">AND t.anomaly = #{anomaly}</if>
+            <if test="hideExcluded">AND t.excluded = 0</if>
             <if test="trainOf != null and trainOf &gt; 0">
                 AND t.packetId IN (SELECT amp.packet_id FROM ai_model_packet amp WHERE amp.model_id = #{trainOf})
             </if>

@@ -34,6 +34,8 @@ import org.slf4j.LoggerFactory;
  * - 커서({@code worker_cursor}) + {@code inserted_at} 안정구간 이후 영향받은 {@code (mac, hour)} 버킷의 전체 패킷을
  *   처음부터 재계산해 {@code measurement}·{@code ultra_stat}에 UPSERT한다.
  * - {@code stats_compute}·{@code stats_rebuild} MariaDB 이름 잠금으로 프로세스 내·프로세스 간 경합을 직렬화한다.
+ * - Phase F: 버킷 계산은 통계 제외 규칙({@code stat_exclusion})에 걸린 패킷을 빼고 하며, 남는 패킷이 없으면 그 시간 행을 지운다.
+ *   규칙 등록·삭제로 쌓인 부분 재집계 대기열({@code stat_recompute})은 {@link #drainRecompute()}가 같은 잠금 안에서 처리한다.
  */
 public class StatsJob {
 
@@ -45,6 +47,7 @@ public class StatsJob {
     public static final String LOCK_ENGINE_SWITCH = "stats_engine_switch";
     public static final String ENGINE_SWITCH_NOTE = "Java 엔진 전환";
     private static final int FETCH_BATCH = 500;
+    static final int RECOMPUTE_BATCH = 200;
 
     private final StatsStore store;
     private final WorkerHeartbeat heartbeat;
@@ -62,6 +65,12 @@ public class StatsJob {
         t.setDaemon(true);
         return t;
     });
+    private final ExecutorService partialExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "job-stats-partial");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean drainQueued = new AtomicBoolean(false);
 
     public StatsJob(StatsStore store, WorkerHeartbeat heartbeat, WorkerHeartbeat rebuildBeat,
                     JobLock lock, Clock clock, int stableWindowS, BooleanSupplier stopping) {
@@ -133,6 +142,13 @@ public class StatsJob {
         out.put("rebuild_target", tgt);
         out.put("vibration_updated_at", vibeAt);
         out.put("ultrasonic_updated_at", ultraAt);
+        long pending = 0;
+        try {
+            pending = store.countRecompute();
+        } catch (Exception ex) {
+            log.warn("stats recompute queue check failed: {}", ex.toString());
+        }
+        out.put("recompute_pending", pending);
         return out;
     }
 
@@ -153,9 +169,12 @@ public class StatsJob {
             if (hashChanged || hourPrefix(store.getStatMeta("ultra_stat_meta", "updated_at")).compareTo(hourNow) < 0) {
                 u = updateUltrasonic(hashChanged);
             }
+            // 제외 규칙 변경으로 쌓인 부분 재집계(다른 프로세스가 요청했거나 즉시 처리 중 재시작된 경우 포함)
+            Map<String, Object> partial = store.countRecompute() > 0 ? drainRecompute() : Map.of();
             Map<String, Object> detail = new LinkedHashMap<>();
             detail.put("ultrasonic_buckets", u.getOrDefault("buckets_updated", 0));
             detail.put("vibration_buckets", v.getOrDefault("buckets_updated", 0));
+            detail.put("partial_buckets", partial.getOrDefault("buckets", 0));
             heartbeat.beat("ok", detail, false);
         } catch (Exception ex) {
             log.warn("StatsJob cycle error: {}", ex.toString());
@@ -235,12 +254,7 @@ public class StatsJob {
             int sep = key.indexOf('|');
             String mac = key.substring(0, sep);
             String hourStr = key.substring(sep + 1);
-            String[] range = hourRange(hourStr);
-            List<Map<String, Object>> bucketRows = store.fetchUltraBucketRows(mac, range[0], range[1]);
-            Map<String, Object> agg = HourlyStats.aggregateUltrasonicHour(mac, hourStr, bucketRows, cfg);
-            if (agg == null) continue;
-            store.upsertUltraStat(agg, nowMs());
-            updated++;
+            if (applyUltraBucket(mac, hourStr, cfg)) updated++;
         }
 
         if (maxId > cursorId) {
@@ -305,13 +319,8 @@ public class StatsJob {
         for (String[] b : bucketsList) {
             if (stopping.getAsBoolean()) break;
             String mac = b[0], stype = b[1], hourStr = b[2];
-            String[] range = hourRange(hourStr);
-            List<Map<String, Object>> bucketRows = store.fetchVibeBucketRows(mac, stype, range[0], range[1]);
-            Map<String, Object> agg = HourlyStats.aggregateVibrationHour(profileId, mac, stype, hourStr, bucketRows, profileSettings);
-            if (agg == null) continue;
-            store.upsertMeasurement(agg, nowMs());
-            updated++;
             touchedMacs.add(mac);
+            if (applyVibeBucket(profileId, profileSettings, mac, stype, hourStr)) updated++;
         }
 
         for (String mac : touchedMacs) {
@@ -331,6 +340,102 @@ public class StatsJob {
         out.put("through_id", maxId);
         out.put("updated_at", now);
         return out;
+    }
+
+    /** 초음파 1개 시간 버킷 재계산(제외 패킷 뺀 뒤). 남는 패킷이 없으면 행 삭제 후 {@code false}. */
+    private boolean applyUltraBucket(String mac, String hourStr, UltrasonicDb.Config cfg) {
+        String[] range = hourRange(hourStr);
+        List<Map<String, Object>> bucketRows = store.fetchUltraBucketRows(mac, range[0], range[1]);
+        Map<String, Object> agg = HourlyStats.aggregateUltrasonicHour(mac, hourStr, bucketRows, cfg);
+        if (agg == null) {
+            store.deleteUltraStat(mac, hourStr);
+            return false;
+        }
+        store.upsertUltraStat(agg, nowMs());
+        return true;
+    }
+
+    /** 진동 1개 시간 버킷 재계산(활성 통계 기준, 제외 패킷 뺀 뒤). 남는 세트가 없으면 행 삭제 후 {@code false}. */
+    private boolean applyVibeBucket(long profileId, Map<String, Object> settings, String mac, String stype, String hourStr) {
+        String[] range = hourRange(hourStr);
+        List<Map<String, Object>> bucketRows = store.fetchVibeBucketRows(mac, stype, range[0], range[1]);
+        Map<String, Object> agg = HourlyStats.aggregateVibrationHour(profileId, mac, stype, hourStr, bucketRows, settings);
+        if (agg == null) {
+            store.deleteMeasurement(profileId, mac, stype, hourStr);
+            return false;
+        }
+        store.upsertMeasurement(agg, nowMs());
+        return true;
+    }
+
+    /**
+     * 부분 재집계 대기열({@code stat_recompute})을 비울 때까지 처리한다. 통계 증분·전체 재집계와 같은
+     * {@code stats_compute} 잠금 안에서 돌고(최대 {@value #COMPUTE_LOCK_WAIT_S}초 대기), 진동은 활성 통계 기준만 다시 계산한다.
+     */
+    public Map<String, Object> drainRecompute() {
+        synchronized (computeMutex) {
+            Optional<Map<String, Object>> res = lock.run(LOCK_COMPUTE, COMPUTE_LOCK_WAIT_S, this::doDrainRecompute);
+            return res.orElseGet(() -> Map.of("skipped", "busy"));
+        }
+    }
+
+    private Map<String, Object> doDrainRecompute() {
+        StatsStore.ProfileRow profile = ensureStatProfile();
+        UltrasonicDb.Config cfg = loadUltraConfig();
+        int buckets = 0;
+        int kept = 0;
+        Set<String> vibMacs = new LinkedHashSet<>();
+        while (!stopping.getAsBoolean()) {
+            List<StatsStore.RecomputeItem> items = store.fetchRecompute(RECOMPUTE_BATCH);
+            if (items.isEmpty()) break;
+            for (StatsStore.RecomputeItem it : items) {
+                if (stopping.getAsBoolean()) break;
+                boolean ok;
+                if ("ULTRASONIC".equalsIgnoreCase(it.sensorType())) {
+                    ok = applyUltraBucket(it.mac(), it.hour(), cfg);
+                } else {
+                    ok = applyVibeBucket(profile.id(), profile.settings(), it.mac(), it.sensorType().toUpperCase(Locale.ROOT), it.hour());
+                    vibMacs.add(it.mac());
+                }
+                if (ok) kept++;
+                buckets++;
+                store.ackRecompute(it);
+            }
+        }
+        for (String mac : vibMacs) store.syncDeviceLastMeasurement(mac, profile.id());
+        if (buckets > 0) log.info("통계 부분 재집계 {}개 버킷(유지 {}, 삭제 {})", buckets, kept, buckets - kept);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("buckets", buckets);
+        out.put("kept", kept);
+        out.put("removed", buckets - kept);
+        return out;
+    }
+
+    /**
+     * 제외 규칙 변경 직후 호출: 부분 재집계를 백그라운드로 바로 시작한다(이미 예약돼 있으면 그 실행이 함께 처리).
+     * 처리 도중 들어온 요청도 대기열에 남아 있으므로 실행이 끝난 뒤 남은 건이 있으면 한 번 더 돈다.
+     */
+    public void requestRecomputeAsync() {
+        if (!drainQueued.compareAndSet(false, true)) return;
+        partialExecutor.execute(() -> {
+            try {
+                drainRecompute();
+            } catch (Exception ex) {
+                log.warn("통계 부분 재집계 실패(다음 주기에 다시 시도): {}", ex.toString());
+            } finally {
+                drainQueued.set(false);
+            }
+            try {
+                if (store.countRecompute() > 0 && !stopping.getAsBoolean()) requestRecomputeAsync();
+            } catch (Exception ignored) {
+                // 다음 StatsJob 주기에서 처리
+            }
+        });
+    }
+
+    /** 처리 대기 중인 부분 재집계 버킷 수. */
+    public long pendingRecompute() {
+        return store.countRecompute();
     }
 
     /**
@@ -390,5 +495,6 @@ public class StatsJob {
 
     public void shutdown() {
         rebuildExecutor.shutdownNow();
+        partialExecutor.shutdownNow();
     }
 }

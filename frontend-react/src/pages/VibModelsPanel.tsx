@@ -159,8 +159,8 @@ function VibSamples({
 }) {
   const { canOperate } = useAuth();
   const toast = useToast();
-  const [f, setF] = useState({ start: `${today(-7)}T00:00`, end: `${today()}T23:59`, analyzed: "", anomaly: "", page: 1, size: 20 });
-  const q = { mac, sensorType: type, ...f };
+  const [f, setF] = useState({ start: `${today(-7)}T00:00`, end: `${today()}T23:59`, analyzed: "", anomaly: "", hideExcluded: true, page: 1, size: 20 });
+  const q = { mac, sensorType: type, ...f, hideExcluded: f.hideExcluded ? 1 : 0 };
   const list = useLoad((signal) => api.get<Paged<VibSampleRow>>(`/api/models/vib-samples${qs(q)}`, { signal }), [JSON.stringify(q)]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focus, setFocus] = useState<VibSampleRow | null>(null);
@@ -238,6 +238,10 @@ function VibSamples({
               <option value="N">정상</option>
             </select>
           </label>
+          <label className="check" title="데이터 분석·통계 화면에서 통계 제외로 표시한 표본(이상·정비·이동 전 데이터)을 목록에서 뺍니다.">
+            <input type="checkbox" checked={f.hideExcluded} onChange={(e) => setF({ ...f, hideExcluded: e.target.checked, page: 1 })} />
+            통계 제외 데이터 숨기기
+          </label>
         </div>
         <ErrorBox error={list.error} onRetry={list.reload} />
         <div className="row center" style={{ margin: "8px 0" }}>
@@ -302,7 +306,14 @@ function VibSamples({
                         }}
                       />
                     </td>
-                    <td>{fmtTime(r.receivedAt)}</td>
+                    <td>
+                      {fmtTime(r.receivedAt)}
+                      {!!r.excluded && (
+                        <span className="chip off small" style={{ marginLeft: 6 }} title="통계 제외 규칙에 걸린 표본">
+                          통계 제외
+                        </span>
+                      )}
+                    </td>
                     <td className="mono small">{type === "ADXL" ? `${r.xId}/${r.yId}/${r.zId}` : r.packetId}</td>
                     <td className="num">{num(r.score, 2)}</td>
                     <td>{verdict(r.anomaly)}</td>

@@ -547,26 +547,45 @@ SELECT mac, 'ultrasonic', active_model_id FROM device WHERE active_model_id IS N
 
 ```sql
 CREATE TABLE stat_exclusion (
-    id          BIGINT      NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    mac         VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    scope       VARCHAR(16) NOT NULL DEFAULT 'range',                       -- 'range'(기간) / 'packet'(단건) / 'set'(ADXL 3축 세트)
-    start_at    DATETIME(3) NULL,                                           -- NULL이면 해당 MAC의 과거 전체
-    end_at      DATETIME(3) NULL,                                           -- NULL이면 현재 이후까지
-    packet_id   BIGINT      NULL,                                           -- scope='packet' 단건 제외
-    set_key     VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,     -- scope='set' ADXL 3축 세트 제외
-    reason      VARCHAR(32) NOT NULL DEFAULT 'anomaly',                     -- 'anomaly' / 'maintenance' / 'relocated' / 'other'
+    id          BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    mac         VARCHAR(32)  CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    scope       VARCHAR(16)  NOT NULL DEFAULT 'range',
+    start_at    DATETIME(3)  NULL,
+    end_at      DATETIME(3)  NULL,
+    packet_id   BIGINT       NULL,
+    set_key     VARCHAR(80)  CHARACTER SET ascii COLLATE ascii_bin NULL,
+    reason      VARCHAR(32)  NOT NULL DEFAULT 'anomaly',
     memo        VARCHAR(255) NOT NULL DEFAULT '',
-    created_by  BIGINT      NULL,
-    created_at  DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-    CONSTRAINT chk_se_mac    CHECK (mac = UPPER(mac)),
-    CONSTRAINT chk_se_scope  CHECK (scope  IN ('range', 'packet', 'set')),
+    created_by  BIGINT       NULL,
+    created_at  DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    CONSTRAINT chk_se_scope  CHECK (scope IN ('range', 'packet', 'set')),
     CONSTRAINT chk_se_reason CHECK (reason IN ('anomaly', 'maintenance', 'relocated', 'other')),
-    CONSTRAINT fk_se_user    FOREIGN KEY (created_by) REFERENCES app_user(id) ON DELETE SET NULL,
-    KEY idx_se_mac_range (mac, start_at, end_at),
+    CONSTRAINT chk_se_target CHECK (
+        (scope = 'range'  AND packet_id IS NULL AND set_key IS NULL
+                          AND (start_at IS NULL OR end_at IS NULL OR start_at < end_at)) OR
+        (scope = 'packet' AND packet_id IS NOT NULL) OR
+        (scope = 'set'    AND set_key IS NOT NULL AND set_key <> '')),
+    CONSTRAINT chk_se_mac CHECK (mac = UPPER(mac)),
+    KEY idx_se_mac_range (mac, scope, start_at, end_at),
     KEY idx_se_packet (packet_id),
-    KEY idx_se_set (set_key)
+    KEY idx_se_set (set_key),
+    CONSTRAINT fk_se_user FOREIGN KEY (created_by) REFERENCES app_user(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 부분 재집계 대기열: 규칙 등록·삭제 때 영향받는 (mac, sensor_type, 시) 버킷을 넣고,
+-- StatsJob이 같은 통계 잠금(stats_compute) 안에서 그 버킷만 다시 계산한 뒤 지운다.
+-- 프로세스가 재시작돼도 남은 요청은 다음 주기에 처리된다.
+CREATE TABLE stat_recompute (
+    mac          VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    sensor_type  VARCHAR(20) NOT NULL,
+    hour         DATETIME(3) NOT NULL,
+    requested_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (mac, sensor_type, hour),
+    KEY idx_sr_requested (requested_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
+
+- `stat_recompute`는 규칙 등록·삭제와 같은 트랜잭션에서 영향 `(mac, sensor_type, hour)` 버킷을 넣는 부분 재집계 대기열이다. `StatsJob`이 `stats_compute` 잠금 안에서 처리 후 지운다(테이블 수 집계에는 넣지 않은 보조 테이블).
 
 ---
 

@@ -164,9 +164,9 @@ public class JdbcStatsStore implements StatsStore {
     @Override
     public List<Map<String, Object>> fetchUltraBucketRows(String mac, String startMs, String endMs) {
         return db.jdbc().queryForList(
-            "SELECT id, mac, received_at, sensor_data_hex FROM packet "
-                + "WHERE mac = :mac AND sensor_type = 'ULTRASONIC' "
-                + "AND received_at >= :s AND received_at < :e ORDER BY id ASC",
+            "SELECT p.id, p.mac, p.received_at, p.sensor_data_hex FROM packet p "
+                + "WHERE p.mac = :mac AND p.sensor_type = 'ULTRASONIC' "
+                + "AND p.received_at >= :s AND p.received_at < :e AND " + NOT_EXCLUDED_SQL + " ORDER BY p.id ASC",
             Map.of("mac", mac, "s", startMs, "e", endMs)
         );
     }
@@ -174,10 +174,10 @@ public class JdbcStatsStore implements StatsStore {
     @Override
     public List<Map<String, Object>> fetchVibeBucketRows(String mac, String sensorType, String startMs, String endMs) {
         return db.jdbc().queryForList(
-            "SELECT id, mac, received_at, sensor_type, axis, seq, "
-                + "sample_rate, sample_count, sensor_data_hex, source, acq_status "
-                + "FROM packet WHERE mac = :mac AND sensor_type = :st "
-                + "AND received_at >= :s AND received_at < :e ORDER BY id ASC",
+            "SELECT p.id, p.mac, p.received_at, p.sensor_type, p.axis, p.seq, "
+                + "p.sample_rate, p.sample_count, p.sensor_data_hex, p.source, p.acq_status "
+                + "FROM packet p WHERE p.mac = :mac AND p.sensor_type = :st "
+                + "AND p.received_at >= :s AND p.received_at < :e AND " + NOT_EXCLUDED_SQL + " ORDER BY p.id ASC",
             Map.of("mac", mac, "st", sensorType, "s", startMs, "e", endMs)
         );
     }
@@ -279,9 +279,43 @@ public class JdbcStatsStore implements StatsStore {
             Map.of("mac", mac, "pid", profileId),
             (rs, i) -> rs.getLong(1)
         );
-        if (!ids.isEmpty()) {
-            db.jdbc().update("UPDATE device SET last_measurement_id = :mid WHERE mac = :mac", Map.of("mid", ids.get(0), "mac", mac));
-        }
+        // 제외로 그 장치의 통계가 모두 사라졌으면 NULL로 비운다(지워진 행을 가리키지 않게).
+        MapSqlParameterSource p = new MapSqlParameterSource().addValue("mid", ids.isEmpty() ? null : ids.get(0)).addValue("mac", mac);
+        db.jdbc().update("UPDATE device SET last_measurement_id = :mid WHERE mac = :mac", p);
+    }
+
+    @Override
+    public void deleteUltraStat(String mac, String hour) {
+        db.jdbc().update("DELETE FROM ultra_stat WHERE mac = :mac AND hour = :h", Map.of("mac", mac, "h", hour));
+    }
+
+    @Override
+    public void deleteMeasurement(long profileId, String mac, String sensorType, String hour) {
+        db.jdbc().update("DELETE FROM measurement WHERE profile_id = :pid AND mac = :mac AND sensor_type = :st AND hour = :h",
+            Map.of("pid", profileId, "mac", mac, "st", sensorType, "h", hour));
+    }
+
+    @Override
+    public List<RecomputeItem> fetchRecompute(int limit) {
+        return db.jdbc().query(
+            "SELECT mac, sensor_type, DATE_FORMAT(hour, '%Y-%m-%d %H:00:00.000') AS h, "
+                + "DATE_FORMAT(requested_at, '%Y-%m-%d %H:%i:%s.%f') AS r "
+                + "FROM stat_recompute ORDER BY requested_at ASC, mac, sensor_type, hour LIMIT :lim",
+            Map.of("lim", limit),
+            (rs, i) -> new RecomputeItem(rs.getString("mac"), rs.getString("sensor_type"), rs.getString("h"), rs.getString("r")));
+    }
+
+    @Override
+    public void ackRecompute(RecomputeItem item) {
+        db.jdbc().update(
+            "DELETE FROM stat_recompute WHERE mac = :mac AND sensor_type = :st AND hour = :h AND requested_at <= :r",
+            Map.of("mac", item.mac(), "st", item.sensorType(), "h", item.hour(), "r", item.requestedAt()));
+    }
+
+    @Override
+    public long countRecompute() {
+        Long n = db.jdbc().queryForObject("SELECT COUNT(*) FROM stat_recompute", Map.of(), Long.class);
+        return n == null ? 0L : n;
     }
 
     @Override

@@ -73,6 +73,7 @@ public class StatsController {
         out.put("rebuilding", Boolean.TRUE.equals(s.get("rebuilding")));
         out.put("rebuildTarget", s.getOrDefault("rebuild_target", ""));
         out.put("computeAvailable", true);
+        out.put("recomputePending", s.getOrDefault("recompute_pending", 0L));
         return out;
     }
 

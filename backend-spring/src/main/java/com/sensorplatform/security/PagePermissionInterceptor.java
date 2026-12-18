@@ -65,6 +65,10 @@ public class PagePermissionInterceptor implements HandlerInterceptor {
             requireAny(user, "analysis");
         } else if (uri.startsWith("/api/models")) {
             requireAny(user, "models.data", "models.infer", "models.manage", "settings.models");
+        } else if (uri.startsWith("/api/stats/exclusions")) {
+            // 통계 제외 규칙: 통계·분석(단건 제외)·장치 관리(센서 이동 초기화)·진단모델(제외 숨기기) 화면에서 쓴다.
+            requireAny(user, "stats.vibration", "stats.ultrasonic", "settings.stat", "analysis", "settings.devices",
+                "models.data", "models.infer");
         } else if (uri.startsWith("/api/stats/vibration/profiles")) {
             requireAny(user, "stats.vibration", "settings.stat");
         } else if (uri.startsWith("/api/stats/vibration")) {

@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 통계 제외 규칙(stat_exclusion) · 부분 재집계 대기열(stat_recompute) — Phase F -->
+<mapper namespace="com.sensorplatform.mapper.StatExclusionMapper">
+
+    <sql id="ruleColumns">
+        se.id, se.mac, se.scope, se.start_at AS startAt, se.end_at AS endAt, se.packet_id AS packetId,
+        se.set_key AS setKey, se.reason, se.memo, se.created_by AS createdBy, u.username AS createdByName,
+        se.created_at AS createdAt, d.display_name AS displayName
+    </sql>
+
+    <select id="selectExclusions" resultType="java.util.LinkedHashMap">
+        SELECT <include refid="ruleColumns"/>
+        FROM stat_exclusion se
+        LEFT JOIN app_user u ON u.id = se.created_by
+        LEFT JOIN device d ON d.mac = se.mac
+        <where>
+            <choose>
+                <when test="mac != null and mac != ''">se.mac = #{mac}</when>
+                <when test="!isAdmin">
+                    <choose>
+                        <when test="allowedMacs == null or allowedMacs.isEmpty()">1 = 0</when>
+                        <otherwise>
+                            se.mac IN
+                            <foreach collection="allowedMacs" item="am" open="(" separator="," close=")">#{am}</foreach>
+                        </otherwise>
+                    </choose>
+                </when>
+            </choose>
+        </where>
+        ORDER BY se.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="findExclusion" resultType="java.util.LinkedHashMap">
+        SELECT <include refid="ruleColumns"/>
+        FROM stat_exclusion se
+        LEFT JOIN app_user u ON u.id = se.created_by
+        LEFT JOIN device d ON d.mac = se.mac
+        WHERE se.id = #{id}
+    </select>
+
+    <select id="findSameTarget" resultType="long">
+        SELECT id FROM stat_exclusion
+        WHERE mac = #{mac} AND scope = #{scope}
+          <choose>
+              <when test="scope == 'packet'">AND packet_id = #{packetId}</when>
+              <otherwise>AND set_key = #{setKey}</otherwise>
+          </choose>
+        LIMIT 1
+    </select>
+
+    <insert id="insertExclusion" parameterType="map" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO stat_exclusion (mac, scope, start_at, end_at, packet_id, set_key, reason, memo, created_by)
+        VALUES (#{mac}, #{scope}, #{startAt,jdbcType=VARCHAR}, #{endAt,jdbcType=VARCHAR}, #{packetId,jdbcType=BIGINT},
+                #{setKey,jdbcType=VARCHAR}, #{reason}, #{memo}, #{createdBy,jdbcType=BIGINT})
+    </insert>
+
+    <delete id="deleteExclusion">
+        DELETE FROM stat_exclusion WHERE id = #{id}
+    </delete>
+
+    <!-- 규칙 대상 패킷 조건(별칭 p). 통계 대상 센서 종류만 -->
+    <sql id="ruleTarget">
+        p.mac = #{mac} AND p.sensor_type IN ('ULTRASONIC', 'ADXL', 'PIEZO')
+        <choose>
+            <when test="scope == 'packet'">AND p.id = #{packetId}</when>
+            <when test="scope == 'set'">AND p.set_key = #{setKey}</when>
+            <otherwise>
+                <if test="startAt != null">AND p.received_at &gt;= #{startAt}</if>
+                <if test="endAt != null">AND p.received_at &lt; #{endAt}</if>
+            </otherwise>
+        </choose>
+    </sql>
+
+    <insert id="enqueueForRule" parameterType="map">
+        INSERT INTO stat_recompute (mac, sensor_type, hour, requested_at)
+        SELECT p.mac, p.sensor_type, DATE_FORMAT(p.received_at, '%Y-%m-%d %H:00:00') AS h, NOW(3)
+        FROM packet p
+        WHERE <include refid="ruleTarget"/>
+        GROUP BY p.mac, p.sensor_type, h
+        ON DUPLICATE KEY UPDATE requested_at = NOW(3)
+    </insert>
+
+    <select id="countTargetPackets" parameterType="map" resultType="long">
+        SELECT COUNT(*) FROM packet p WHERE <include refid="ruleTarget"/>
+    </select>
+
+    <select id="selectRulesForPacket" resultType="java.util.LinkedHashMap">
+        SELECT <include refid="ruleColumns"/>
+        FROM packet p
+        JOIN stat_exclusion se ON se.mac = p.mac AND (
+              (se.scope = 'range' AND (se.start_at IS NULL OR p.received_at &gt;= se.start_at)
+                                  AND (se.end_at IS NULL OR p.received_at &lt; se.end_at))
+           OR (se.scope = 'packet' AND se.packet_id = p.id)
+           OR (se.scope = 'set' AND se.set_key = p.set_key))
+        LEFT JOIN app_user u ON u.id = se.created_by
+        LEFT JOIN device d ON d.mac = se.mac
+        WHERE p.id = #{packetId}
+        ORDER BY se.id DESC
+    </select>
+
+    <select id="countByMac" resultType="java.util.LinkedHashMap">
+        SELECT mac, COUNT(*) AS cnt FROM stat_exclusion
+        <where>
+            <if test="macs != null and !macs.isEmpty()">
+                mac IN <foreach collection="macs" item="m" open="(" separator="," close=")">#{m}</foreach>
+            </if>
+        </where>
+        GROUP BY mac
+    </select>
+</mapper>

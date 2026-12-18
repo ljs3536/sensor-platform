@@ -45,6 +45,8 @@ class StatsJobTest {
         final Map<String, Map<String, Object>> measurements = new LinkedHashMap<>();
         ProfileRow activeProfile;
         int ultraResets;
+        /** 통계 제외 규칙을 흉내 낸 제외 패킷 id(JdbcStatsStore의 NOT EXISTS 조건 대신). */
+        final java.util.Set<Long> excludedIds = new java.util.HashSet<>();
 
         @Override public Map<String, Object> getSetting(String key) { return settings.get(key); }
         @Override public ProfileRow getActiveStatProfile() { return activeProfile; }
@@ -73,6 +75,11 @@ class StatsJobTest {
         @Override public List<Map<String, Object>> fetchUltraBucketRows(String mac, String s, String e) {
             return packets.stream()
                 .filter(p -> mac.equals(p.get("mac")) && "ULTRASONIC".equals(p.get("sensor_type")))
+                .filter(p -> !excludedIds.contains(((Number) p.get("id")).longValue()))
+                .filter(p -> {
+                    String at = String.valueOf(p.get("received_at"));
+                    return at.compareTo(s) >= 0 && at.compareTo(e) < 0;
+                })
                 .toList();
         }
         @Override public List<Map<String, Object>> fetchVibeBucketRows(String mac, String st, String s, String e) {
@@ -87,6 +94,16 @@ class StatsJobTest {
         @Override public void syncDeviceLastMeasurement(String mac, long profileId) {}
         @Override public boolean isNamedLockInUse(String lockName) { return false; }
         @Override public String findRebuildTargetFromHeartbeat() { return ""; }
+        @Override public void deleteUltraStat(String mac, String hour) { ultraStats.remove(mac + "|" + hour); }
+        @Override public void deleteMeasurement(long profileId, String mac, String sensorType, String hour) {
+            measurements.remove(mac + "|" + hour);
+        }
+        final List<RecomputeItem> queue = new ArrayList<>();
+        @Override public List<RecomputeItem> fetchRecompute(int limit) {
+            return new ArrayList<>(queue.subList(0, Math.min(limit, queue.size())));
+        }
+        @Override public void ackRecompute(RecomputeItem item) { queue.remove(item); }
+        @Override public long countRecompute() { return queue.size(); }
     }
 
     @Test
@@ -131,6 +148,55 @@ class StatsJobTest {
                 return Optional.ofNullable(work.get());
             }
         };
+    }
+
+    @Test
+    void partialRecomputeRemovesAndRestoresBucket() {
+        MemStatsStore store = new MemStatsStore();
+        store.packets.add(Map.of("id", 1L, "mac", "AA11", "sensor_type", "ULTRASONIC",
+            "received_at", "2026-12-16 10:15:00.000", "sensor_data_hex", makeUltraHex(0.5f)));
+        store.packets.add(Map.of("id", 2L, "mac", "AA11", "sensor_type", "ULTRASONIC",
+            "received_at", "2026-12-16 10:40:00.000", "sensor_data_hex", makeUltraHex(2.0f)));
+        store.packets.add(Map.of("id", 3L, "mac", "AA11", "sensor_type", "ULTRASONIC",
+            "received_at", "2026-12-16 11:10:00.000", "sensor_data_hex", makeUltraHex(1.0f)));
+        ObjectMapper om = new ObjectMapper();
+        WorkerHeartbeat hb = new WorkerHeartbeat((n, i, st, d, h) -> {}, om, "stats", 60, 0, () -> 0L);
+        Clock clock = Clock.fixed(Instant.parse("2026-12-16T03:30:00Z"), ZoneId.of("Asia/Seoul"));
+        StatsJob job = new StatsJob(store, hb, hb, passLock(), clock, 3, () -> false);
+        job.updateUltrasonic(false);
+        String h10 = "2026-12-16 10:00:00.000";
+        String h11 = "2026-12-16 11:00:00.000";
+        Map<String, Object> orig10 = new HashMap<>(store.ultraStats.get("AA11|" + h10));
+        Map<String, Object> orig11 = new HashMap<>(store.ultraStats.get("AA11|" + h11));
+
+        // 단건 제외(id 2) → 10시 버킷만 다시 계산되고 값이 바뀜, 11시는 그대로
+        store.excludedIds.add(2L);
+        store.queue.add(new StatsStore.RecomputeItem("AA11", "ULTRASONIC", h10, "2026-12-16 12:00:00.000"));
+        Map<String, Object> r1 = job.drainRecompute();
+        assertEquals(1, r1.get("buckets"));
+        assertEquals(0, store.queue.size());
+        assertNotEquals(orig10.get("peak_db"), store.ultraStats.get("AA11|" + h10).get("peak_db"));
+        assertEquals(orig11, store.ultraStats.get("AA11|" + h11));
+
+        // 그 시간대 패킷 전부 제외 → 행 삭제
+        store.excludedIds.add(1L);
+        store.queue.add(new StatsStore.RecomputeItem("AA11", "ULTRASONIC", h10, "2026-12-16 12:01:00.000"));
+        Map<String, Object> r2 = job.drainRecompute();
+        assertEquals(1, r2.get("removed"));
+        assertFalse(store.ultraStats.containsKey("AA11|" + h10));
+
+        // 규칙 삭제(복원) → 원래 값과 같음(계산 시각 제외)
+        store.excludedIds.clear();
+        store.queue.add(new StatsStore.RecomputeItem("AA11", "ULTRASONIC", h10, "2026-12-16 12:02:00.000"));
+        job.drainRecompute();
+        Map<String, Object> restored = store.ultraStats.get("AA11|" + h10);
+        assertNotNull(restored);
+        for (Map.Entry<String, Object> e : orig10.entrySet()) {
+            if (e.getKey().contains("computed")) continue;
+            assertEquals(e.getValue(), restored.get(e.getKey()), "복원 값 " + e.getKey());
+        }
+        assertEquals(0L, (Long) job.status().get("recompute_pending"));
+        job.shutdown();
     }
 
     @Test

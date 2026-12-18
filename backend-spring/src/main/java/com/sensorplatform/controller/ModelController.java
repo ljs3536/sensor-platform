@@ -159,9 +159,11 @@ public class ModelController {
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(defaultValue = "0") long manualModel,
             @RequestParam(defaultValue = "0") long trainOf,
-            @RequestParam(defaultValue = "0") int ids) {
+            @RequestParam(defaultValue = "0") int ids,
+            @RequestParam(defaultValue = "1") int hideExcluded) {
         String norm = Values.requireMac(mac);
         access.requireMacAccess(user, norm);
+        boolean hide = hideExcluded != 0 && trainOf <= 0;  // Phase F: 통계 제외 패킷 숨김(기본, 학습셋 보기는 그대로)
         // trainOf: 그 모델 학습에 쓰인 패킷만(레거시 train_of · model-goto). 모델 접근 권한도 확인한다.
         Long trainFilter = null;
         if (trainOf > 0) {
@@ -177,11 +179,11 @@ public class ModelController {
         Double smin = Values.optDouble(scoreMin, "scoreMin");
         Double smax = Values.optDouble(scoreMax, "scoreMax");
 
-        long totalVal = modelMapper.countUltraPackets(norm, s, e, analyzedFlag, anomalyFlag, smin, smax, trainFilter);
+        long totalVal = modelMapper.countUltraPackets(norm, s, e, analyzedFlag, anomalyFlag, smin, smax, trainFilter, hide);
         if (ids != 0) {
             List<List<Object>> idRows = new ArrayList<>();
             for (Map<String, Object> r : modelMapper.selectUltraPacketIds(
-                    norm, s, e, analyzedFlag, anomalyFlag, smin, smax, trainFilter, IDS_LIMIT)) {
+                    norm, s, e, analyzedFlag, anomalyFlag, smin, smax, trainFilter, hide, IDS_LIMIT)) {
                 idRows.add(List.of(
                     ((Number) r.get("id")).longValue(),
                     Values.fmt(Values.toLdt(r.get("receivedAt")))
@@ -194,7 +196,7 @@ public class ModelController {
         long pages = Math.max(1, (totalVal + safeSize - 1) / safeSize);
         long safePage = Math.max(1, Math.min(page, pages));
         List<Map<String, Object>> rows = modelMapper.selectUltraPackets(
-            norm, s, e, analyzedFlag, anomalyFlag, smin, smax, trainFilter, manualModel, safeSize, (safePage - 1) * safeSize);
+            norm, s, e, analyzedFlag, anomalyFlag, smin, smax, trainFilter, hide, manualModel, safeSize, (safePage - 1) * safeSize);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("total", totalVal);
@@ -664,9 +666,11 @@ public class ModelController {
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(defaultValue = "0") long trainOf,
-            @RequestParam(defaultValue = "0") int ids) {
+            @RequestParam(defaultValue = "0") int ids,
+            @RequestParam(defaultValue = "1") int hideExcluded) {
         String norm = Values.requireMac(mac);
         access.requireMacAccess(user, norm);
+        boolean hide = hideExcluded != 0 && trainOf <= 0;  // Phase F: 통계 제외 표본 숨김(기본, 학습셋 보기는 그대로)
         String type = VibModelService.normType(sensorType);
         Long trainFilter = null;
         if (trainOf > 0) {
@@ -677,10 +681,10 @@ public class ModelController {
         String e = Values.dateParam(end, true, "end");
         String analyzedFlag = "Y".equalsIgnoreCase(analyzed) ? "Y" : ("N".equalsIgnoreCase(analyzed) ? "N" : null);
         Boolean anomalyFlag = "Y".equalsIgnoreCase(anomaly) ? Boolean.TRUE : ("N".equalsIgnoreCase(anomaly) ? Boolean.FALSE : null);
-        long total = modelMapper.countVibSamples(norm, type, s, e, analyzedFlag, anomalyFlag, trainFilter);
+        long total = modelMapper.countVibSamples(norm, type, s, e, analyzedFlag, anomalyFlag, trainFilter, hide);
         if (ids != 0) {
             List<List<Object>> keys = new ArrayList<>();
-            for (Map<String, Object> r : modelMapper.selectVibSamples(norm, type, s, e, analyzedFlag, anomalyFlag, trainFilter, IDS_LIMIT, 0)) {
+            for (Map<String, Object> r : modelMapper.selectVibSamples(norm, type, s, e, analyzedFlag, anomalyFlag, trainFilter, hide, IDS_LIMIT, 0)) {
                 keys.add(List.of(Values.str(r.get("sampleKey")), Values.fmt(Values.toLdt(r.get("receivedAt")))));
             }
             return Map.of("total", total, "limit", IDS_LIMIT, "ids", keys);
@@ -688,7 +692,7 @@ public class ModelController {
         int safeSize = Math.max(1, Math.min(100, size));
         long pages = Math.max(1, (total + safeSize - 1) / safeSize);
         long safePage = Math.max(1, Math.min(page, pages));
-        List<Map<String, Object>> rows = modelMapper.selectVibSamples(norm, type, s, e, analyzedFlag, anomalyFlag, trainFilter,
+        List<Map<String, Object>> rows = modelMapper.selectVibSamples(norm, type, s, e, analyzedFlag, anomalyFlag, trainFilter, hide,
             safeSize, (safePage - 1) * safeSize);
         for (Map<String, Object> r : rows) settings.parseJsonFields(r, "detailJson");
         Map<String, Object> out = new LinkedHashMap<>();

@@ -144,7 +144,13 @@ services:
       - "host.docker.internal:host-gateway"
     stop_grace_period: 15s
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health/live', timeout=2)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health/live', timeout=2)",
+        ]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -177,7 +183,13 @@ services:
       - ai_models:/data/models
     stop_grace_period: 20s
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)",
+        ]
       interval: 15s
       timeout: 5s
       retries: 5

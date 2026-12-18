@@ -113,7 +113,8 @@ public interface ModelMapper {
             @Param("anomaly") Boolean anomaly,
             @Param("scoreMin") Double scoreMin,
             @Param("scoreMax") Double scoreMax,
-            @Param("trainOf") Long trainOf);
+            @Param("trainOf") Long trainOf,
+            @Param("hideExcluded") boolean hideExcluded);
 
     /** 필터 조건에 해당하는 초음파 패킷 ID 목록을 상한 내에서 일괄 조회한다(일괄 학습/추론 선택용). */
     List<Map<String, Object>> selectUltraPacketIds(
@@ -125,6 +126,7 @@ public interface ModelMapper {
             @Param("scoreMin") Double scoreMin,
             @Param("scoreMax") Double scoreMax,
             @Param("trainOf") Long trainOf,
+            @Param("hideExcluded") boolean hideExcluded,
             @Param("limit") int limit);
 
     /** 초음파 패킷 페이지 목록을 자동/수동 추론 결과와 조인하여 조회한다. */
@@ -137,6 +139,7 @@ public interface ModelMapper {
             @Param("scoreMin") Double scoreMin,
             @Param("scoreMax") Double scoreMax,
             @Param("trainOf") Long trainOf,
+            @Param("hideExcluded") boolean hideExcluded,
             @Param("manualModel") long manualModel,
             @Param("limit") int limit,
             @Param("offset") long offset);
@@ -188,7 +191,8 @@ public interface ModelMapper {
             @Param("endAt") String endAt,
             @Param("analyzed") String analyzed,
             @Param("anomaly") Boolean anomaly,
-            @Param("trainOf") Long trainOf);
+            @Param("trainOf") Long trainOf,
+            @Param("hideExcluded") boolean hideExcluded);
 
     /** 진동 표본 페이지(최신 자동 추론 결과 포함). */
     List<Map<String, Object>> selectVibSamples(
@@ -199,6 +203,7 @@ public interface ModelMapper {
             @Param("analyzed") String analyzed,
             @Param("anomaly") Boolean anomaly,
             @Param("trainOf") Long trainOf,
+            @Param("hideExcluded") boolean hideExcluded,
             @Param("limit") int limit,
             @Param("offset") long offset);
 

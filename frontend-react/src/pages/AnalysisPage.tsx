@@ -15,6 +15,7 @@ import { api, qs } from "../api/client";
 import type { AdxlSet, ExportResult, PacketBrief, SetsResponse, UltrasonicItem, VelocityHistory, VibrationResult } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { AxisBar, GraphCard } from "../components/Graph";
+import { PacketExclusionToggle } from "../components/StatExclusion";
 import { Empty, ErrorBox, Modal, useAction, useLoad, useToast } from "../components/ui";
 import {
   BASE_OPTS,
@@ -149,7 +150,7 @@ interface Query {
   end: string;
 }
 
-type Item = { key: string; ids: number[]; at: string; text: string; sub: string; partial?: boolean };
+type Item = { key: string; ids: number[]; at: string; text: string; sub: string; partial?: boolean; setKey?: string };
 
 /**
  * 데이터 분석 스튜디오 메인 페이지 컴포넌트.
@@ -241,6 +242,7 @@ export default function AnalysisPage() {
         text: s.complete ? "XYZ" : `${s.packetCount}축`,
         sub: s.sampleCount ? `N=${s.sampleCount}` : "",
         partial: !s.complete,
+        setKey: s.setKey,
       }));
     return (d.packets || []).map((p: PacketBrief) => ({
       key: String(p.id),
@@ -568,6 +570,9 @@ export default function AnalysisPage() {
                 {current.partial ? " · 일부 축만 수신" : ""}
                 {busy ? " · 계산 중…" : ""}
               </span>
+            )}
+            {current && query.mac && current.ids.length > 0 && (
+              <PacketExclusionToggle key={current.key} packetId={current.ids[0]} mac={query.mac} setKey={current.setKey || null} />
             )}
           </div>
         </div>

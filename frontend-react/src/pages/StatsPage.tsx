@@ -16,6 +16,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, qs } from "../api/client";
 import type { StatsStatus, UltraSensorStats, UltraStats, VibStats, VibStatsItem, VibZones } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
+import { ExclusionManageModal } from "../components/StatExclusion";
 import { GraphCard } from "../components/Graph";
 import { MiniChart, type MiniSeries } from "../components/MiniChart";
 import { Empty, ErrorBox, Modal, useAction, useLoad, usePolling } from "../components/ui";
@@ -57,8 +58,12 @@ export default function StatsPage() {
   const focus = params.get("mac") || "";
   const status = useLoad((signal) => api.get<StatsStatus>("/api/stats/status", { signal }), []);
   const { busy, run } = useAction();
+  const [exclOpen, setExclOpen] = useState(false);
 
-  usePolling(async () => status.setData(await api.get<StatsStatus>("/api/stats/status")), status.data?.rebuilding ? 3000 : 30000);
+  usePolling(
+    async () => status.setData(await api.get<StatsStatus>("/api/stats/status")),
+    status.data?.rebuilding || status.data?.recomputePending ? 3000 : 30000,
+  );
 
   const set = (next: Record<string, string>) => {
     const p = new URLSearchParams(params);
@@ -94,9 +99,13 @@ export default function StatsPage() {
           <span className="muted small" style={{ marginBottom: 10 }}>
             마지막 계산 {fmtTime(tab === "vibration" ? st.vibrationUpdatedAt : st.ultrasonicUpdatedAt)}
             {st.rebuilding && <b> · 재집계 중({st.rebuildTarget})</b>}
+            {!!st.recomputePending && <b> · 제외 반영 중({st.recomputePending}개 시간)</b>}
             {!st.computeAvailable && " · 통계 집계 불가"}
           </span>
         )}
+        <button type="button" className="ghost small" style={{ marginBottom: 6 }} onClick={() => setExclOpen(true)} title="원본은 두고 통계 계산에서만 빼는 규칙">
+          통계 제외 관리
+        </button>
         {isAdmin && (
           <button
             type="button"
@@ -117,6 +126,15 @@ export default function StatsPage() {
         <VibrationStats period={period} focus={focus} onFocus={(mac) => set({ mac })} />
       ) : (
         <UltrasonicStats period={period} focus={focus} onFocus={(mac) => set({ mac })} />
+      )}
+      {exclOpen && (
+        <ExclusionManageModal
+          defaultMac={focus}
+          onClose={() => {
+            setExclOpen(false);
+            status.reload();
+          }}
+        />
       )}
     </div>
   );

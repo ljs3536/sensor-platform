@@ -170,6 +170,9 @@ export interface Device {
   lastRssi: string;
   lastSsid: string;
   lastAt: string | null;
+  /** Phase F: 통계 제외 규칙 수 · 마지막 센서 이동 초기화 시각. */
+  exclusionCount?: number;
+  relocatedAt?: string | null;
   limitMmS: number | null;
   goodMmS: number | null;
   cautionMmS: number | null;
@@ -285,6 +288,8 @@ export interface VibInferDetail {
 /** 진동 표본(PIEZO 패킷 / ADXL 세트) 행(`GET /api/models/vib-samples`). */
 export interface VibSampleRow {
   sampleKey: string;
+  /** Phase F: 통계 제외 규칙에 걸린 표본(세트는 한 축이라도)이면 1. */
+  excluded?: number;
   setKey: string | null;
   receivedAt: string;
   packetId: number;
@@ -352,6 +357,8 @@ export interface PacketRow {
   tThreshold: number | null;
   tAnomaly: boolean | null;
   tAt: string | null;
+  /** Phase F: 통계 제외 규칙에 걸린 패킷이면 1. */
+  excluded?: number;
 }
 
 /** 1-기반 페이지네이션 응답 래퍼(`rows` 기반, 모델 패킷/이력 조회용). */
@@ -765,6 +772,30 @@ export interface StatsStatus {
   rebuilding: boolean;
   rebuildTarget: string;
   computeAvailable: boolean;
+  /** Phase F: 통계 제외 규칙 변경으로 다시 계산할 시간 버킷 수. */
+  recomputePending?: number;
+}
+
+/** 통계 제외 규칙(`/api/stats/exclusions`, Phase F). 원본 패킷은 그대로 두고 통계 계산에서만 뺀다. */
+export type ExclusionScope = "range" | "packet" | "set";
+export type ExclusionReason = "anomaly" | "maintenance" | "relocated" | "other";
+export interface StatExclusion {
+  id: number;
+  mac: string;
+  displayName: string | null;
+  scope: ExclusionScope;
+  startAt: string | null;
+  endAt: string | null;
+  packetId: number | null;
+  setKey: string | null;
+  reason: ExclusionReason;
+  memo: string;
+  createdByName: string | null;
+  createdAt: string;
+}
+export interface StatExclusionList {
+  items: StatExclusion[];
+  pendingBuckets: number;
 }
 
 /** 누적 CSV 폴더 일괄 가져오기 진행 상태 DTO(`GET /api/import/csv/status`). */

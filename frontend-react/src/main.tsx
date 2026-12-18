@@ -17,6 +17,8 @@ import Layout from "./components/Layout";
 import { ToastProvider } from "./components/ui";
 import { ThemeProvider } from "./lib/theme";
 import LoginPage from "./pages/LoginPage";
+import "./styles/app.css";
+import "./styles/legacy.css";
 
 // 초기 번들 크기를 줄이기 위해 인증 후 진입하는 주요 페이지는 React.lazy로 지연 로드한다.
 const SitePage = lazy(() => import("./pages/SitePage"));

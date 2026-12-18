@@ -12,6 +12,7 @@ import { Link } from "react-router-dom";
 import { api, qs } from "../api/client";
 import type { AiModel, Device } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
+import { RelocateResetButton } from "../components/StatExclusion";
 import { Empty, ErrorBox, Modal, useAction, useLoad, useToast } from "../components/ui";
 import { ago, fmtTime } from "../lib/format";
 import { isUltra, sensorKind } from "../lib/devices";
@@ -192,6 +193,7 @@ export default function DevicesPage() {
                   <th>마지막 수신</th>
                   <th>자동 추론 모델</th>
                   <th>평가 구간(mm/s)</th>
+                  <th title="통계 계산에서 빼는 규칙 수">통계 제외</th>
                 </tr>
               </thead>
               <tbody>
@@ -230,6 +232,7 @@ export default function DevicesPage() {
                         <td title={fmtTime(d.lastAt)}>{ago(d.lastAt)}</td>
                         <td>{aiCell(d, kind)}</td>
                         <td>{!isUltra(kind) && d.limitMmS ? `${d.goodMmS ?? "-"} / ${d.cautionMmS ?? "-"} / ${d.limitMmS}` : "-"}</td>
+                        <td title={d.relocatedAt ? `이동 초기화 ${fmtTime(d.relocatedAt)}` : ""}>{d.exclusionCount ? `${d.exclusionCount}건` : "-"}</td>
                       </tr>
                     );
                   }
@@ -243,6 +246,7 @@ export default function DevicesPage() {
                       <td title={fmtTime(d.lastAt)}>{ago(d.lastAt)}</td>
                       <td>{aiCell(d, kind)}</td>
                       <td>{!isUltra(kind) && d.limitMmS ? `${d.goodMmS ?? "-"} / ${d.cautionMmS ?? "-"} / ${d.limitMmS}` : "-"}</td>
+                        <td title={d.relocatedAt ? `이동 초기화 ${fmtTime(d.relocatedAt)}` : ""}>{d.exclusionCount ? `${d.exclusionCount}건` : "-"}</td>
                     </tr>
                   );
                 })}
@@ -384,6 +388,14 @@ function DeviceModal({ mac, onClose, onChanged }: { mac: string; onClose: () => 
               </dd>
               <dt>센서 설정</dt>
               <dd className="mono small">{d.configPayload ? JSON.stringify(d.configPayload) : "-"}</dd>
+              <dt>통계 제외</dt>
+              <dd className="row">
+                <span>
+                  규칙 {d.exclusionCount ?? 0}건{d.relocatedAt ? ` · 마지막 이동 초기화 ${fmtTime(d.relocatedAt)}` : ""}
+                </span>
+                {canOperate && <RelocateResetButton mac={mac} onDone={done} />}
+                <Link to={`/stats?tab=${ultra ? "ultrasonic" : "vibration"}&mac=${encodeURIComponent(mac)}`}>규칙 보기</Link>
+              </dd>
               <dt>바로가기</dt>
               <dd className="row">
                 <Link to={`/analysis?mac=${encodeURIComponent(mac)}`}>분석</Link>

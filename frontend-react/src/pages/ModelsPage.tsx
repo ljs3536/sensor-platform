@@ -263,6 +263,8 @@ interface PacketFilter {
   anomaly: string;
   scoreMin: string;
   scoreMax: string;
+  /** Phase F: 통계 제외 규칙에 걸린 패킷 숨기기(기본 켬). */
+  hideExcluded: boolean;
   page: number;
   size: number;
 }
@@ -274,6 +276,7 @@ const initialFilter = (): PacketFilter => ({
   anomaly: "",
   scoreMin: "",
   scoreMax: "",
+  hideExcluded: true,
   page: 1,
   size: 20,
 });
@@ -281,7 +284,7 @@ const initialFilter = (): PacketFilter => ({
 /** 조회 조건 → 쿼리 객체(점수 범위는 숫자일 때만). */
 function filterQuery(f: PacketFilter) {
   const n = (v: string) => (v.trim() !== "" && Number.isFinite(Number(v)) ? v.trim() : undefined);
-  return { start: f.start, end: f.end, analyzed: f.analyzed, anomaly: f.anomaly, scoreMin: n(f.scoreMin), scoreMax: n(f.scoreMax), page: f.page, size: f.size };
+  return { start: f.start, end: f.end, analyzed: f.analyzed, anomaly: f.anomaly, scoreMin: n(f.scoreMin), scoreMax: n(f.scoreMax), hideExcluded: f.hideExcluded ? 1 : 0, page: f.page, size: f.size };
 }
 
 /** 패킷 목록 조회용 필터 바(기간 시작/끝, 자동 추론 여부, 정상/이상 판정, 점수 최소/최대, 페이지 크기). */
@@ -322,6 +325,10 @@ function PacketFilterBar({ f, onChange }: { f: PacketFilter; onChange: (f: Packe
       <label className="field">
         <span>점수 최대</span>
         <input className="w-num" value={draft.scoreMax} inputMode="decimal" onChange={(e) => setDraft({ ...draft, scoreMax: e.target.value })} onBlur={applyScore} onKeyDown={(e) => e.key === "Enter" && applyScore()} />
+      </label>
+      <label className="check" title="데이터 분석·통계 화면에서 통계 제외로 표시한 패킷(이상·정비·이동 전 데이터)을 목록에서 뺍니다.">
+        <input type="checkbox" checked={f.hideExcluded} onChange={(e) => onChange({ ...f, hideExcluded: e.target.checked, page: 1 })} />
+        통계 제외 데이터 숨기기
       </label>
       <label className="field">
         <span>쪽 크기</span>
@@ -503,7 +510,14 @@ function DataTab({
                       }}
                     />
                   </td>
-                  <td>{fmtTime(r.receivedAt)}</td>
+                  <td>
+                    {fmtTime(r.receivedAt)}
+                    {!!r.excluded && (
+                      <span className="chip off small" style={{ marginLeft: 6 }} title="통계 제외 규칙에 걸린 패킷">
+                        통계 제외
+                      </span>
+                    )}
+                  </td>
                   <td className="num">{num(r.score, 4)}</td>
                   <td className="num">{num(r.threshold, 4)}</td>
                   <td>{verdict(r.anomaly)}</td>
@@ -836,7 +850,14 @@ function InferTab({
                       }}
                     />
                   </td>
-                  <td>{fmtTime(r.receivedAt)}</td>
+                  <td>
+                    {fmtTime(r.receivedAt)}
+                    {!!r.excluded && (
+                      <span className="chip off small" style={{ marginLeft: 6 }} title="통계 제외 규칙에 걸린 패킷">
+                        통계 제외
+                      </span>
+                    )}
+                  </td>
                   <td className="num">{num(r.tScore, 4)}</td>
                   <td>{verdict(r.tAnomaly)}</td>
                   <td className="muted">{fmtTime(r.tAt)}</td>
