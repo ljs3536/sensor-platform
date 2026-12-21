@@ -659,7 +659,6 @@ input.locked, input[readonly].locked { background: var(--chip); color: var(--mut
 details.fold { border: 1px solid var(--card-border); border-radius: 8px; padding: 4px 10px; background: var(--card); }
 details.fold summary { cursor: pointer; font-size: 12px; font-weight: 700; color: var(--muted); }
 details.fold pre { margin: 6px 0 4px; white-space: pre-wrap; word-break: break-all; font-size: 12px; line-height: 1.5; max-height: 260px; overflow: auto; }
-.rotation { color: var(--title); }
 .history-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
 .history-axis-limits { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; border: 1px solid var(--card-border); border-radius: 8px; padding: 4px 10px 6px; margin: 0 0 6px; }
 .history-axis-limits legend { font-size: 12px; font-weight: 700; color: var(--muted); padding: 0 4px; }

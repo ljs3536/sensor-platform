@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * - 영위상 주파수 영역 Butterworth HPF/LPF + Gaussian Notch ({@link #spectralFilter}).
  * - 8종 FFT 창함수(NumPy 정의와 동일 수식)와 진폭/에너지 보정.
- * - 단측 FFT Peak, 단일 패킷 Welch PSD, Parseval SRSS 전력, FFT↔IFFT 왕복 검증, 회전 고조파 후보.
+ * - 단측 FFT Peak, 단일 패킷 Welch PSD, Parseval SRSS 전력, FFT↔IFFT 왕복 검증.
  */
 public final class SignalProc {
 
@@ -414,77 +414,5 @@ public final class SignalProc {
             + "IFFT " + (Boolean.TRUE.equals(d.get("passed")) ? "PASS" : "FAIL") + " | "
             + "최대 오차=" + Py.e((Double) d.get("max_error"), 3) + " Count | RMS 오차=" + Py.e((Double) d.get("rms_error"), 3)
             + " | 잔류 허수=" + Py.e((Double) d.get("imag_error"), 3);
-    }
-
-    // ------------------------------------------------------------------ 회전 고조파
-    /** 회전부품 차수 후보 (점수, 부품 수, 기본 주파수, 일치 고조파 수). */
-    public record RotCandidate(double score, int count, double baseHz, int matched) {}
-
-    /** RPM과 FFT 피크를 대조한 상위 5개 후보. */
-    public static List<RotCandidate> rotatingCandidates(double[] f, double[] a, double rpm) {
-        int minCount = 2;
-        int maxCount = 48;
-        List<RotCandidate> results = new ArrayList<>();
-        if (rpm <= 0 || f.length < 5) return results;
-        List<Integer> peakList = new ArrayList<>();
-        for (int i = 1; i < a.length - 1; i++) {
-            if (a[i] > a[i - 1] && a[i] >= a[i + 1]) peakList.add(i);
-        }
-        if (peakList.isEmpty()) return results;
-        List<Double> pos = new ArrayList<>();
-        for (double v : a) if (v > 0) pos.add(v);
-        double floor = 0.0;
-        if (!pos.isEmpty()) {
-            double[] arr = new double[pos.size()];
-            for (int i = 0; i < arr.length; i++) arr[i] = pos.get(i);
-            floor = Np.median(arr);
-        }
-        double amax = Np.max(a);
-        double cut = Math.max(3.0 * floor, 0.015 * amax);
-        List<Integer> kept = new ArrayList<>();
-        for (int p : peakList) if (a[p] >= cut) kept.add(p);
-        kept.sort((p, q) -> {
-            int c = Double.compare(a[p], a[q]);
-            return c != 0 ? c : Integer.compare(p, q);
-        });
-        if (kept.size() > 120) kept = new ArrayList<>(kept.subList(kept.size() - 120, kept.size()));
-        double[] diffs = new double[f.length - 1];
-        for (int i = 0; i < diffs.length; i++) diffs[i] = f[i + 1] - f[i];
-        double df = Np.median(diffs);
-        double rot = rpm / 60.0;
-        double fLast = f[f.length - 1];
-        double maxA = Math.max(amax, 1e-12);
-        for (int count = minCount; count <= maxCount; count++) {
-            double base = rot * count;
-            if (base >= fLast - df) continue;
-            double score = 0.0;
-            List<Integer> matchedH = new ArrayList<>();
-            int hmax = (int) Math.min(5, Math.floor(fLast / base));
-            for (int h = 1; h <= hmax; h++) {
-                double target = base * h;
-                double tol = Math.max(1.5 * df, 0.015 * target);
-                int j = -1;
-                for (int p : kept) {
-                    if (Math.abs(f[p] - target) <= tol && (j < 0 || a[p] > a[j])) j = p;
-                }
-                if (j < 0) continue;
-                double ratio = a[j] / maxA;
-                double proximity = Math.max(0.0, 1.0 - Math.abs(f[j] - target) / tol);
-                score += Math.pow(ratio, 0.5) * (0.5 + 0.5 * proximity) / Math.pow(h, 0.6);
-                matchedH.add(h);
-            }
-            if (!matchedH.isEmpty()) {
-                score *= matchedH.contains(1) ? 1.0 : 0.35;
-                score *= 1.0 + 0.18 * Math.min(matchedH.size() - 1, 3);
-                results.add(new RotCandidate(score, count, base, matchedH.size()));
-            }
-        }
-        results.sort((p, q) -> {
-            int c = Double.compare(q.score(), p.score());
-            if (c != 0) return c;
-            c = Integer.compare(q.count(), p.count());
-            return c != 0 ? c : Double.compare(q.baseHz(), p.baseHz());
-        });
-        return results.size() > 5 ? new ArrayList<>(results.subList(0, 5)) : results;
     }
 }

@@ -26,6 +26,7 @@ import {
   VibResultInfo,
   VibSettingsFields,
   vibFftSeries,
+  vibRawSeries,
   type AnalysisDefaults,
   type VibOpts,
 } from "../components/VibOptions";
@@ -388,7 +389,7 @@ export default function AnalysisPage() {
 
   // ---- 그래프 시리즈
   const rawSeries: SeriesSpec[] = useMemo(
-    () => Object.entries(result?.series || {}).map(([axis, s]) => ({ label: axis, points: toPoints(s.t, s.y) })),
+    () => vibRawSeries(result),
     [result],
   );
   const fftSeries: SeriesSpec[] = useMemo(() => vibFftSeries(result), [result]);
@@ -700,7 +701,6 @@ function SettingsPane({
         defaults={defaults}
         windowFactor={windowFactor}
         showAvg
-        showRotation
         busy={busy}
         psdExtra={
           <button type="button" className="ghost small" disabled={!canHistory || busy} onClick={onHistory}>

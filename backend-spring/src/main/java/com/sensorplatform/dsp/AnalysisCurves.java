@@ -442,7 +442,6 @@ public final class AnalysisCurves {
             + " 감도=" + Py.g(sens) + " mV/g" + peakNote);
         out.put("formula", detail + " | " + filterText(piezo.get("filters")) + " | FFT Window=" + window + " N="
             + (count != null ? String.valueOf(count) : "전체") + " 보정=" + corrMode + " | 미리보기 전용, 원본 유지");
-        out.put("rotation", "");
         out.put("window_correction", corrMode);
         out.put("window_factor", factor);
         return out;
@@ -696,7 +695,6 @@ public final class AnalysisCurves {
             + "감도 보정=" + ((Boolean) corrMap.get("sensitivity_enabled") ? "ON" : "OFF") + " | AC g RMS=std(Count/LSB) | "
             + (fftMode.equals("mm/s RMS") ? "속도 RMS[mm/s]=보정 g RMS×9806.65/(2πf), f>0. RAW는 가속도 유지 | " : "")
             + "미리보기 전용";
-        String rotation = rotation(spectra, options);
         Map<String, Object> srss = Py.flag(enabled.get("SRSS"), true)
             ? adxlSrss(packets == null || packets.isEmpty() ? List.of(packet) : packets, index, options, fftMode, autoGain, fftLabel)
             : srssMissing("SRSS 표시 꺼짐");
@@ -769,35 +767,9 @@ public final class AnalysisCurves {
         info.addAll(peaks);
         out.put("info", summaries.isEmpty() ? "표시할 축 없음" : String.join(" | ", info));
         out.put("formula", formula);
-        out.put("rotation", rotation);
         out.put("window_correction", corrMode);
         out.put("window_factor", factorText(factorLabels));
         return out;
-    }
-
-    static String rotation(Map<String, Spectrum> spectra, Map<String, Object> options) {
-        Map<String, Object> adxl = Opts.block(options, "adxl");
-        Object ra = adxl.get("rot_axis");
-        String axis = Py.truthy(ra) ? Py.str(ra) : "X";
-        Spectrum data = spectra.get(axis);
-        if (data == null) return axis + " 축 FFT 데이터가 없습니다";
-        double rpm = Py.num(adxl.get("rpm"), 1800);
-        if (rpm <= 0) return "RPM은 양수여야 합니다";
-        List<SignalProc.RotCandidate> candidates;
-        try {
-            candidates = SignalProc.rotatingCandidates(data.freq(), data.amp(), rpm);
-        } catch (RuntimeException ex) {
-            return "회전부품 추정 오류: " + ex.getMessage();
-        }
-        Object rt = adxl.get("rot_type");
-        String kind = Py.truthy(rt) ? Py.str(rt) : "미지정";
-        if (candidates.isEmpty()) return "[" + kind + " / " + axis + " / " + Py.g(rpm) + " RPM] 일치하는 후보가 없습니다";
-        List<String> parts = new ArrayList<>();
-        for (SignalProc.RotCandidate c : candidates) {
-            parts.add(c.count() + "개 (" + Py.f(c.baseHz(), 2) + " Hz, 일치 " + c.matched() + "개, 점수 " + Py.f(c.score(), 3) + ")");
-        }
-        return "[" + kind + " / " + axis + " / " + Py.g(rpm) + " RPM] 후보: " + String.join(" | ", parts)
-            + " ※ 차수 일치 후보이며 부품 수 확정이 아닙니다";
     }
 
     // ---------------------------------------------------------------- PSD (Welch)

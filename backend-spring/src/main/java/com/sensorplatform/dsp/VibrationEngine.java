@@ -70,10 +70,7 @@ public final class VibrationEngine {
             "window_n", "전체",
             "beta", 8.6,
             "filters", filterBlock(10.0, 1000.0),
-            "correction", s.memsCorrection(),
-            "rpm", 1800.0,
-            "rot_axis", "X",
-            "rot_type", "미지정"));
+            "correction", s.memsCorrection()));
         return o;
     }
 

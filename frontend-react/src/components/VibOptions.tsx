@@ -2,7 +2,7 @@
  * 진동(PIEZO · MEMS) 그래프 변환 옵션 폼 및 계산 결과 표시 공용 모듈.
  * 기존 web_db `partials/drawer.html` + `static/filters.js` 이식.
  * - 담당 기능: RAW/FFT 단위, 창함수(Window·N·Kaiser β·보정), HPF/LPF/Notch 필터 및 전달함수 수식 안내,
- *   FFT 선형 평균, 로그 축, Welch PSD, MEMS 1 LSB 및 주파수·감도 보정, 회전부품 고조파 추정 설정 UI와
+ *   FFT 선형 평균, 로그 축, Welch PSD, MEMS 1 LSB 및 주파수·감도 보정 설정 UI와
  *   계산 결과 시리즈 변환(`vibFftSeries`) 및 요약/PSD 판정 표시(`VibResultInfo`).
  * - 주요 사용처: `pages/AnalysisPage.tsx`(데이터 분석 서랍), `pages/MonitorPage.tsx`(실시간 그래프 설정).
  */
@@ -65,9 +65,6 @@ export interface VibOpts {
   avgCount: string;
   gPerLsb: string;
   corr: CorrectionOpt;
-  rpm: string;
-  rotAxis: string;
-  rotType: string;
 }
 
 /** `GET /api/analysis/defaults` 서버 기본 설정 및 선택지 응답 타입. */
@@ -81,8 +78,6 @@ export interface AnalysisDefaults {
 export const PIEZO_WINDOWS = ["Blackman", "Hann", "Hamming", "Rectangular"];
 /** FFT 선형 평균(Linear Averaging) 선택 개수 목록. */
 export const AVG_COUNTS = ["2", "4", "8", "16", "32", "64", "128", "전체"];
-/** 회전부품 고조파 추정 대상 부품 종류 목록. */
-export const ROT_TYPES = ["미지정", "베어링 볼", "기어 이", "팬 날개", "임펠러 날개", "벨트·풀리"];
 
 /** 서버 기본값 수신 전 폴백으로 사용하는 MEMS 보정 기본값. */
 const BASE_CORR: CorrectionOpt = {
@@ -122,9 +117,6 @@ export const BASE_OPTS: VibOpts = {
   avgCount: "16",
   gPerLsb: "0.00390625",
   corr: BASE_CORR,
-  rpm: "1800",
-  rotAxis: "X",
-  rotType: "미지정",
 };
 
 const s = (v: unknown, fallback: string) => (v === undefined || v === null || v === "" ? fallback : String(v));
@@ -199,9 +191,6 @@ export function optsFromDefaults(d: AnalysisDefaults | null, kind: VibKind): Vib
     avgCount: s(d.analysis.fft_avg_count, "16"),
     gPerLsb: s(d.analysis.adxl?.g_per_lsb ?? d.mems?.g_per_lsb, BASE_OPTS.gPerLsb),
     corr: corrFrom((d.analysis.adxl?.correction as Record<string, unknown>) || d.mems?.correction),
-    rpm: s(d.analysis.adxl?.rpm, "1800"),
-    rotAxis: s(d.analysis.adxl?.rot_axis, "X"),
-    rotType: s(d.analysis.adxl?.rot_type, "미지정"),
   };
 }
 
@@ -232,9 +221,6 @@ export function buildOptions(d: AnalysisDefaults | null, kind: VibKind, o: VibOp
           axes: o.axes,
           g_per_lsb: nf(o.gPerLsb),
           correction: corrToJson(o.corr),
-          rpm: nf(o.rpm),
-          rot_axis: o.rotAxis,
-          rot_type: o.rotType,
         };
   return {
     ...base,
@@ -318,8 +304,6 @@ export interface VibFieldsProps {
   windowFactor?: string;
   /** FFT 평균(Linear Averaging) 칸 보이기(분석 화면). */
   showAvg?: boolean;
-  /** 회전부품 고조파 추정 칸 보이기(분석 화면, MEMS). */
-  showRotation?: boolean;
   /** PSD 칸 아래 붙일 버튼(속도 RMS 시간 이력 등). */
   psdExtra?: ReactNode;
   /** MEMS 표시 칸 아래(SRSS 한계값 적용 등). */
@@ -339,7 +323,6 @@ export function VibSettingsFields({
   defaults,
   windowFactor,
   showAvg,
-  showRotation,
   psdExtra,
   limitTool,
   onSaveLsb,
@@ -649,54 +632,34 @@ export function VibSettingsFields({
         </fieldset>
       )}
 
-      {showRotation && !piezo && (
-        <fieldset>
-          <legend>회전부품 고조파 추정</legend>
-          <div className="pair three">
-            <label className="field">
-              <span>RPM</span>
-              <input value={opts.rpm} inputMode="decimal" onChange={(e) => set("rpm", e.target.value)} />
-            </label>
-            <label className="field">
-              <span>기준 축</span>
-              <select value={opts.rotAxis} onChange={(e) => set("rotAxis", e.target.value)}>
-                {["X", "Y", "Z"].map((a) => (
-                  <option key={a}>{a}</option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>부품 종류</span>
-              <select value={opts.rotType} onChange={(e) => set("rotType", e.target.value)}>
-                {ROT_TYPES.map((t) => (
-                  <option key={t}>{t}</option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <p className="field-note">1X = RPM/60 Hz. 기준 축 FFT의 봉우리와 1X×개수(2~48)의 1~5차 고조파가 맞는 후보를 점수순으로 보입니다.</p>
-        </fieldset>
-      )}
     </>
   );
 }
 
 // ---------------------------------------------------------------- 결과 표시(분석 · 모니터 공용)
+/** 진동 축별 고정 색(기존 web_db와 같음). 순서가 아니라 축 이름으로 정해, 일부 축만 켜도 색이 바뀌지 않는다. */
+export const VIB_COLORS: Record<string, string> = { X: "#1f77b4", Y: "#2ca02c", Z: "#d62728", PIEZO: "#1377a6", gN: "#17a2b8", SRSS: "#9467bd", limit: "#b45309" };
+
+/** RAW 파형 그래프 시리즈(축별 고정 색). */
+export function vibRawSeries(result: VibrationResult | null | undefined): SeriesSpec[] {
+  return Object.entries(result?.series || {}).map(([axis, s]) => ({ label: axis, points: toPoints(s.t, s.y), color: VIB_COLORS[axis] }));
+}
+
 /** FFT(또는 PSD) 그래프 시리즈: 축별 곡선 + gN + SRSS 가로선 + 장치 SRSS 한계 가로선. */
 export function vibFftSeries(result: VibrationResult | null | undefined): SeriesSpec[] {
   if (!result) return [];
-  const out: SeriesSpec[] = Object.entries(result.fft || {}).map(([axis, s]) => ({ label: axis, points: toPoints(s.f, s.y) }));
-  if (result.gn?.ok && result.gn.f?.length) out.push({ label: result.psd?.on ? "XYZ 합성 PSD" : "gN (XYZ 합성)", points: toPoints(result.gn.f, result.gn.y), color: "#7f7f7f" });
+  const out: SeriesSpec[] = Object.entries(result.fft || {}).map(([axis, s]) => ({ label: axis, points: toPoints(s.f, s.y), color: VIB_COLORS[axis] }));
+  if (result.gn?.ok && result.gn.f?.length) out.push({ label: result.psd?.on ? "XYZ 합성 PSD" : "gN (XYZ 합성)", points: toPoints(result.gn.f, result.gn.y), color: VIB_COLORS.gN });
   if (result.srss?.ok && result.srss.f?.length && result.srss.f.length === result.srss.y?.length) {
-    out.push({ label: "SRSS", points: toPoints(result.srss.f, result.srss.y), color: "#9467bd", dashed: true, width: 2 });
+    out.push({ label: "SRSS", points: toPoints(result.srss.f, result.srss.y), color: VIB_COLORS.SRSS, dashed: true, width: 2 });
   }
   if (result.srss_limit?.ok && result.srss_limit.f?.length) {
-    out.push({ label: `SRSS 한계 ${result.srss_limit.value}`, points: toPoints(result.srss_limit.f, result.srss_limit.y), color: "#d62728", dashed: true, width: 2 });
+    out.push({ label: `SRSS 한계 ${result.srss_limit.value}`, points: toPoints(result.srss_limit.f, result.srss_limit.y), color: VIB_COLORS.limit, dashed: true, width: 2 });
   }
   return out;
 }
 
-/** 그래프 위 정보 칩 + PSD 결과(요약·판정·연산 단계·경고) + 계산식 접기 + 회전부품 후보. */
+/** 그래프 위 정보 칩 + PSD 결과(요약·판정·연산 단계·경고) + 계산식 접기. */
 export function VibResultInfo({ result, compact }: { result: VibrationResult; compact?: boolean }) {
   const psd = result.psd;
   return (
@@ -738,7 +701,6 @@ export function VibResultInfo({ result, compact }: { result: VibrationResult; co
           <pre>{[result.formula, result.avg_status].filter(Boolean).join("\n")}</pre>
         </details>
       )}
-      {!compact && result.rotation && result.sensorType === "ADXL" && <p className="field-note rotation">회전부품 고조파 추정 · {result.rotation}</p>}
     </div>
   );
 }

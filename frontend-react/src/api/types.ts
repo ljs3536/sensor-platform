@@ -477,7 +477,6 @@ export interface VibrationResult {
   srss_limit?: Trace;
   info: string;
   formula?: string;
-  rotation?: string;
   avg_status?: string;
   fft_avg?: { on: boolean; count: string };
   fft_log_x?: boolean;

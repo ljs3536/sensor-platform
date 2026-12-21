@@ -790,9 +790,9 @@ export function VibDetail({
       ];
       if (!piezo) {
         out.push(
-          { label: "X", points: pts("x_mms"), color: "#17becf", hidden: true },
-          { label: "Y", points: pts("y_mms"), color: "#ff7f0e", hidden: true },
-          { label: "Z", points: pts("z_mms"), color: "#2ca02c", hidden: true },
+          { label: "X", points: pts("x_mms"), color: "#0ea5e9", hidden: true },
+          { label: "Y", points: pts("y_mms"), color: "#22c55e", hidden: true },
+          { label: "Z", points: pts("z_mms"), color: "#f59e0b", hidden: true },
         );
       }
       out.push(

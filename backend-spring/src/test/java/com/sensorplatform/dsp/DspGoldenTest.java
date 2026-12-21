@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -301,6 +302,17 @@ class DspGoldenTest {
         return tests.stream();
     }
 
+    /** 회전부품 고조파 추정은 Java에서 없앤 기능이라, Python 골든에 남아 있는 그 항목만 빼고 비교한다. */
+    static JsonNode withoutRotation(JsonNode expected) {
+        if (expected instanceof ObjectNode o) {
+            o.remove("rotation");
+            for (JsonNode adxl : List.of(o.path("adxl"), o.path("analysis").path("adxl"))) {
+                if (adxl instanceof ObjectNode a) a.remove(List.of("rpm", "rot_axis", "rot_type"));
+            }
+        }
+        return expected;
+    }
+
     static void check(JsonNode c, Map<String, DspSettings> settings, List<Map<String, Object>> rows) throws IOException {
         String fn = c.get("fn").asText();
         DspSettings s = settings.getOrDefault(c.path("settings").asText("factory"), DspSettings.factory());
@@ -320,7 +332,7 @@ class DspGoldenTest {
         if (c.has("error")) fail("Python 오류인데 Java 정상: " + c.get("error").asText());
         JsonNode got = JSON.valueToTree(actual);
         ResultDiff cmp = new ResultDiff("format".equals(fn) || "float".equals(fn) || "ultra_hash".equals(fn), Set.of());
-        cmp.node(c.get("out"), got, "", 0.0);
+        cmp.node(withoutRotation(c.get("out")), got, "", 0.0);
         COMPARED.addAndGet(cmp.compared());
         synchronized (DspGoldenTest.class) {
             if (cmp.maxRel() > maxRel) {

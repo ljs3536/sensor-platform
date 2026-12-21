@@ -2,10 +2,10 @@
  * 실시간 센서 수신 모니터 및 원격 제어 페이지 (`/monitor`, 기존 `index.html` + `monitor.js` 이식).
  * - 담당 기능:
  *   1) 브로커 연결 바(ADMIN): MQTT Broker/Port/구독 Topic/QoS/CSV 저장 설정 및 연결·해제, DB·스풀 상태 표시
- *   2) 수신 MAC 칩 그리드: 1.5초 폴링 기반 수신 건수·시각·retain 수집 대기 상태 표시, 클릭=그래프 대상, 체크=명령 대상
+ *   2) 수신 MAC 칩 그리드: WebSocket(끊기면 1.5초 폴링) 기반 수신 건수·시각·retain 수집 대기 상태 표시, 클릭=그래프 대상, 체크=명령 대상
  *   3) 센서 명령 패널(`CommandPanel`): 초음파·MEMS·PIEZO 프로토콜 명령 생성, JSON 미리보기/직접 수정/전송, 현재 retain 조회
- *   4) 최신 실시간 그래프(`LatestGraphs`, `VibrationGraphs`, `MonitorViewPanel`): 초음파 M/dB 또는 진동 RAW/FFT/PSD + IFFT 검증
- *   5) 구조화 수신 로그: MAC 필터, 화면 멈춤(폴링 일시 정지), 로그 비우기(ADMIN)
+ *   4) 그래프 장치 선택(최근 수신 / 데이터가 들어온 MAC)과 최신 실시간 그래프(`LatestGraphs`, `VibrationGraphs`, `MonitorViewPanel`): 초음파 M/dB 또는 진동 RAW/FFT/PSD + IFFT 검증
+ *   5) 구조화 수신 로그: MAC 필터, 화면 멈춤(화면 갱신 일시 정지), 로그 비우기(ADMIN)
  * - 주요 연동 API: `GET /api/monitor/state`, `POST /api/monitor/connect`, `POST /api/monitor/disconnect`,
  *   `POST /api/monitor/command`, `POST /api/monitor/command/preview`, `GET/POST /api/monitor/view`,
  *   `POST /api/monitor/fft-check`, `POST /api/monitor/logs/clear`, `PATCH/DELETE /api/devices/{mac}`.
@@ -23,6 +23,7 @@ import {
   VibResultInfo,
   VibSettingsFields,
   vibFftSeries,
+  vibRawSeries,
   type AnalysisDefaults,
   type VibKind,
   type VibOpts,
@@ -111,6 +112,7 @@ export default function MonitorPage() {
     return [...all].sort();
   }, [state]);
 
+  const graphMacs = useMemo(() => [...(state?.graph_devices || [])].sort(), [state]);
   const activeTarget = device || state?.target || "";
   const logs = (state?.logs || []).filter((l) => !logMac || !l.mac || l.mac === logMac);
   const connLocked = !isAdmin || !!(state?.connected || state?.active);
@@ -265,8 +267,8 @@ export default function MonitorPage() {
                   </div>
                   <div className="right" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
                     <span className="mac-chip-count">{arrival?.count ?? 0}</span>
-                    <span className="muted" style={{ fontSize: 10 }}>
-                      {arrival?.last ? arrival.last.slice(11, 19) : ""}
+                    <span className="muted" style={{ fontSize: 10, whiteSpace: "nowrap" }} title="마지막 수신 시각">
+                      {arrival?.last || ""}
                     </span>
                   </div>
                 </div>
@@ -279,7 +281,7 @@ export default function MonitorPage() {
             )}
           </div>
           <p className="hint" style={{ margin: 0 }}>
-            MAC 칩을 클릭하면 아래 그래프에 표시되고, 체크한 MAC 전체(최대 100대)가 센서 명령 대상입니다.
+            MAC 칩을 클릭하거나 아래 '그래프 장치'에서 고르면 그래프에 표시되고, 체크한 MAC 전체(최대 100대)가 센서 명령 대상입니다.
           </p>
         </section>
 
@@ -298,8 +300,32 @@ export default function MonitorPage() {
         />
       </div>
 
-      {/* 3. 최신 그래프 (풀 폭 2열) */}
-      <LatestGraphs state={state} />
+      {/* 3. 최신 그래프 (풀 폭 2열). 그래프 장치: 데이터가 들어온 MAC 중에서 고르며, '최근 수신'은 마지막에 수신한 MAC을 따라간다. */}
+      <section className="card">
+        <div className="row center">
+          <label className="row center" style={{ gap: 8 }}>
+            <b>그래프 장치</b>
+            <select value={device} style={{ minWidth: 280 }} onChange={(e) => setDevice(e.target.value)}>
+              <option value="">최근 수신{!device && state?.target ? ` · ${state.target}` : ""}</option>
+              {graphMacs.map((m) => (
+                <option key={m} value={m}>
+                  {state?.names[m] ? `${state.names[m]} (${m})` : m}
+                  {state?.arrivals[m]?.last ? ` · ${state.arrivals[m].last}` : ""}
+                </option>
+              ))}
+              {device && !graphMacs.includes(device) && <option value={device}>{device} · 수신 데이터 없음</option>}
+            </select>
+          </label>
+          <span className="muted small">데이터가 들어온 센서 {graphMacs.length}대</span>
+        </div>
+      </section>
+      {device && state && !graphMacs.includes(device) ? (
+        <section className="card">
+          <div className="empty">{device}에서 받은 데이터가 아직 없습니다. 데이터가 들어오면 그래프가 나타납니다.</div>
+        </section>
+      ) : (
+        <LatestGraphs state={state} />
+      )}
 
       {/* 4. 수신 로그 */}
       <section className="card">
@@ -542,7 +568,7 @@ function VibrationGraphs({
 }) {
   const [check, setCheck] = useState<Record<string, unknown> | null>(null);
   const { busy, run } = useAction();
-  const raw: SeriesSpec[] = Object.entries(computed?.series || {}).map(([axis, s]) => ({ label: axis, points: toPoints(s.t, s.y) }));
+  const raw: SeriesSpec[] = vibRawSeries(computed);
   const fft: SeriesSpec[] = vibFftSeries(computed);
   return (
     <div className="page">
