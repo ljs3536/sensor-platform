@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 원본 패킷(packet) IDOR 검증 및 데이터 분석 화면용 세트·패킷 목록 MyBatis SQL 매퍼 -->
+<mapper namespace="com.sensorplatform.analysis.mapper.PacketMapper">
+
+    <!-- 패킷 ID 목록의 소유 MAC·센서 종류 일괄 조회 (IDOR 및 센서 종류 검증용) -->
+    <select id="selectPacketRefsByIds" resultType="com.sensorplatform.analysis.vo.PacketRefVO">
+        SELECT id, mac, sensor_type AS sensorType
+        FROM packet
+        WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+
+    <!-- Phase D: Java DSP 계산 입력 행 (compute db.fetch_packets_by_ids 와 같은 열·순서). DSP 엔진이 열 이름 그대로 읽으므로 Map 유지 -->
+    <select id="selectPacketsForDsp" resultType="java.util.LinkedHashMap">
+        SELECT id, mac, received_at, inserted_at, gw_mac, sensor_type, axis, seq, tick,
+               battery, sample_rate, sample_count, payload_bytes, sensor_data_hex,
+               min_khz, interval_hz, freq_start_khz, freq_end_khz,
+               set_key, set_no, source, acq_status, ap_ssid, ap_rssi, mcu_temp, rev
+        FROM packet
+        WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY received_at ASC, id ASC
+    </select>
+
+    <!-- 데이터 분석용 패킷 조회 공통 WHERE 절 (MAC·센서 종류·기간·수집 소스) -->
+    <sql id="analysisPacketWhere">
+        WHERE mac = #{mac}
+          AND sensor_type = #{sensorType}
+        <if test="startAt != null and startAt != ''">
+            AND received_at &gt;= #{startAt}
+        </if>
+        <if test="endAt != null and endAt != ''">
+            AND received_at &lt;= #{endAt}
+        </if>
+        <if test="source != null">
+            AND source = #{source}
+        </if>
+    </sql>
+
+    <!-- ADXL 3축(X/Y/Z) 세트 묶음 조회: 최근 innerLimit건만 먼저 잘라 set_key 기준으로 피벗 집계 -->
+    <select id="selectAdxlSets" parameterType="com.sensorplatform.analysis.vo.AnalysisSearchVO" resultType="com.sensorplatform.analysis.vo.AdxlSetVO">
+        SELECT set_key AS setKey,
+               MAX(set_no) AS setNo,
+               MIN(received_at) AS firstAt,
+               MAX(received_at) AS receivedAt,
+               COUNT(*) AS packetCount,
+               MAX(source) AS source,
+               MAX(sample_rate) AS sampleRate,
+               MAX(sample_count) AS sampleCount,
+               MAX(CASE WHEN axis = 'X' THEN id END) AS xId,
+               MAX(CASE WHEN axis = 'Y' THEN id END) AS yId,
+               MAX(CASE WHEN axis = 'Z' THEN id END) AS zId
+        FROM (
+            SELECT id, set_key, set_no, received_at, source, sample_rate, sample_count, axis
+            FROM packet
+            <include refid="analysisPacketWhere"/>
+              AND set_key &lt;&gt; ''
+            ORDER BY received_at DESC, id DESC
+            LIMIT #{innerLimit}
+        ) p
+        GROUP BY set_key
+        ORDER BY receivedAt DESC
+        LIMIT #{limit}
+    </select>
+
+    <!-- PIEZO·초음파 등 단건 패킷 목록 최신순 조회 (데이터 분석 선택 목록용) -->
+    <select id="selectPacketsForAnalysis" parameterType="com.sensorplatform.analysis.vo.AnalysisSearchVO" resultType="com.sensorplatform.analysis.vo.AnalysisPacketVO">
+        SELECT id,
+               received_at AS receivedAt,
+               axis,
+               seq,
+               tick,
+               sample_rate AS sampleRate,
+               sample_count AS sampleCount,
+               payload_bytes AS payloadBytes,
+               source,
+               min_khz AS minKhz,
+               interval_hz AS intervalHz
+        FROM packet
+        <include refid="analysisPacketWhere"/>
+        ORDER BY received_at DESC, id DESC
+        LIMIT #{limit}
+    </select>
+
+    <!-- Phase E: ADXL 세트(set_key) 단위 계산 입력 행. 같은 MAC·ADXL만 -->
+    <select id="selectAdxlSetPacketsForDsp" resultType="java.util.LinkedHashMap">
+        SELECT id, mac, received_at, inserted_at, gw_mac, sensor_type, axis, seq, tick,
+               battery, sample_rate, sample_count, payload_bytes, sensor_data_hex,
+               min_khz, interval_hz, freq_start_khz, freq_end_khz,
+               set_key, set_no, source, acq_status, ap_ssid, ap_rssi, mcu_temp, rev
+        FROM packet
+        WHERE mac = #{mac}
+          AND sensor_type = 'ADXL'
+          AND set_key IN
+        <foreach collection="setKeys" item="k" open="(" separator="," close=")">
+            #{k}
+        </foreach>
+        ORDER BY id ASC
+    </select>
+
+</mapper>

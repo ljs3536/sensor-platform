@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 시스템 공통 인프라(헬스 핑, app_setting, audit_log, SPRING_SESSION) MyBatis SQL 매퍼 -->
+<mapper namespace="com.sensorplatform.system.mapper.SystemMapper">
+
+    <!-- MariaDB 연결 정상 여부 점검용 경량 핑 쿼리 -->
+    <select id="ping" resultType="java.lang.Integer">
+        SELECT 1
+    </select>
+
+    <!-- app_setting 테이블에서 키별 JSON 설정 문자열 조회 -->
+    <select id="findSettingValue" resultType="java.lang.String">
+        SELECT value
+        FROM app_setting
+        WHERE `key` = #{key}
+        LIMIT 1
+    </select>
+
+    <!-- app_setting 키-값 설정 UPSERT -->
+    <insert id="upsertSetting">
+        INSERT INTO app_setting (`key`, value)
+        VALUES (#{key}, #{value})
+        ON DUPLICATE KEY UPDATE value = VALUES(value)
+    </insert>
+
+    <!-- 감사 로그(audit_log) 1건 기록 -->
+    <insert id="insertAuditLog" parameterType="com.sensorplatform.system.vo.AuditLogVO">
+        INSERT INTO audit_log (user_id, username, action, target_mac, detail, ip_addr)
+        VALUES (#{userId}, #{username}, #{action}, #{targetMac}, #{detail}, #{ipAddr})
+    </insert>
+
+    <!-- 감사 로그 필터링 공통 WHERE 절 (사용자·대상 MAC·액션·생성 기간) -->
+    <sql id="auditLogWhere">
+        <where>
+            <if test="userId != null">
+                AND user_id = #{userId}
+            </if>
+            <if test="mac != null and mac != ''">
+                AND target_mac = #{mac}
+            </if>
+            <if test="action != null and action != ''">
+                AND action = #{action}
+            </if>
+            <if test="start != null and start != ''">
+                AND created_at &gt;= #{start}
+            </if>
+            <if test="end != null and end != ''">
+                AND created_at &lt;= #{end}
+            </if>
+        </where>
+    </sql>
+
+    <!-- 필터 조건에 맞는 감사 로그 총 건수 조회 -->
+    <select id="countAuditLogs" parameterType="com.sensorplatform.system.vo.AuditLogSearchVO" resultType="long">
+        SELECT COUNT(*)
+        FROM audit_log
+        <include refid="auditLogWhere"/>
+    </select>
+
+    <!-- 감사 로그 최신순 페이징 조회 -->
+    <select id="selectAuditLogs" parameterType="com.sensorplatform.system.vo.AuditLogSearchVO" resultType="com.sensorplatform.system.vo.AuditLogVO">
+        SELECT id,
+               user_id AS userId,
+               username,
+               action,
+               target_mac AS targetMac,
+               detail,
+               ip_addr AS ipAddr,
+               created_at AS createdAt
+        FROM audit_log
+        <include refid="auditLogWhere"/>
+        ORDER BY created_at DESC, id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <!-- 특정 사용자의 모든 Spring Session JDBC 행 강제 삭제 (역할 변경·비활성화·비밀번호 초기화 시) -->
+    <delete id="deleteSessionsByUsername">
+        DELETE FROM SPRING_SESSION
+        WHERE PRINCIPAL_NAME = #{username}
+    </delete>
+
+    <!-- 현재 세션을 제외한 특정 사용자의 타 기기 세션 삭제 (본인 비밀번호 변경 시) -->
+    <delete id="deleteOtherSessionsByUsername">
+        DELETE FROM SPRING_SESSION
+        WHERE PRINCIPAL_NAME = #{username}
+          AND SESSION_ID &lt;&gt; #{keepSessionId}
+    </delete>
+
+</mapper>
