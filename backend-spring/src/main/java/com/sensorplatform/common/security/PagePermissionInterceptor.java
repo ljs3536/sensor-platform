@@ -60,7 +60,11 @@ public class PagePermissionInterceptor implements HandlerInterceptor {
         } else if (uri.equals("/api/analysis/mems-correction")) {
             requireAny(user, "analysis", "settings.mems");
         } else if (uri.equals("/api/analysis/defaults")) {
-            requireAny(user, "analysis", "monitor", "settings.stat", "settings.mems", "settings.ultradb");
+            requireAny(user, "analysis", "monitor", "settings.stat", "settings.mems", "settings.ultradb",
+                "models.data", "models.infer");
+        } else if (uri.equals("/api/analysis/vibration")) {
+            // 진단모델 진동 AI 탭도 표본의 RAW·FFT 그래프를 그린다(이력·내보내기는 데이터 분석 전용).
+            requireAny(user, "analysis", "models.data", "models.infer");
         } else if (uri.startsWith("/api/analysis")) {
             requireAny(user, "analysis");
         } else if (uri.startsWith("/api/models")) {

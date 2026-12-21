@@ -88,6 +88,7 @@ def main() -> int:
             received_at=now_str,
             tick=tick,
             seq=seq,
+            sensor_data_hex="".join(str(obj.get("sensorData") or "").split()),
             bucket_mode=args.bucket_mode,
         )
 

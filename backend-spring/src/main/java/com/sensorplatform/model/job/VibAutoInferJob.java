@@ -25,6 +25,7 @@ import org.springframework.http.HttpStatus;
 /**
  * Phase E 진동 자동 추론 스케줄러 (커서 {@code worker_cursor('auto_infer_vib')}).
  * <p>
+ * - 대상은 운영자가 그 센서에 모델을 직접 적용한 장치다. 표시 이름이 없어도 추론한다(진동은 공용 기본 모델이 없다).
  * - PIEZO는 패킷마다, ADXL은 X·Y·Z가 모두 모인 세트마다 1회 추론한다. 세트는 <b>마지막으로 들어온 축 패킷</b>에
  *   커서가 닿을 때 처리하므로 같은 세트를 두 번 추론하지 않는다.
  * - 축이 덜 모인 세트는 {@code incompleteGraceS}(기본 120초) 동안 커서를 멈춰 기다리고, 넘으면 버리고 지나간다.
@@ -134,7 +135,7 @@ public class VibAutoInferJob {
             }
             VibAutoInferStore.Target t = targets.computeIfAbsent(mac + "|" + type,
                 k -> Optional.ofNullable(store.findTarget(mac, type))).orElse(null);
-            if (t == null || !t.deviceNamed() || !t.autoInferEnabled() || !"ready".equals(t.status())) {
+            if (t == null || !t.autoInferEnabled() || !"ready".equals(t.status())) {
                 lastId = pid;
                 skipped++;
                 continue;

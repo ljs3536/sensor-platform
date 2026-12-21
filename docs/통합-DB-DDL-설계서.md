@@ -43,6 +43,7 @@
 9. **`ai_infer` 이력 보존 규칙:** `packet_id`·`model_id`를 NULL 허용 + `ON DELETE SET NULL`로 두고 `model_name` 사본을 함께 저장한다. 보관 삭제로 원본 패킷이 지워지거나 모델이 삭제되어도 추론 감사 이력과 센서 현황(`device.last_auto_infer_id`)이 깨지지 않는다.
 10. **`packet.dedup_key` 규칙:**
     - 실시간 패킷: `mac|sensor_type|axis|YYYYMMDD|tick|seq` (수신일 KST `YYYYMMDD`, Phase 1에서 센서 재부팅 시 `tick`/`seq` 초기화 동작 실측 후 필요 시 시(hour) 버킷 등 보정).
+    - **`tick`이 없는 실시간 패킷(진동 센서):** `mac|sensor_type|axis|YYYYMMDDHHMM||seq|<HEX 해시 16자>`. 진동 `seq`는 하위 4비트만 순환해 날짜+`seq` 키로는 센서·축마다 하루 16건까지만 저장되고 나머지가 버려진다. 수신 분과 내용이 모두 같을 때만 중복(QoS1 재전송)으로 본다.
     - CSV 가져오기(`source='csv'`): 행에 `tick`·`seq`가 있으면 실시간과 **동일한 키**를 써서 `ingestor`가 남긴 CSV 재가져오기 중복을 차단하고, 없을 때만 `csv|<filehash>|<lineno>`를 쓴다.
     - 저장은 `INSERT IGNORE`가 아닌 **`INSERT INTO packet (...) VALUES (...) ON DUPLICATE KEY UPDATE id = id`**로 중복만 무시한다.
 

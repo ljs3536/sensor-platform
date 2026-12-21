@@ -4,7 +4,7 @@
  * - 특징은 서버(Spring)가 g 환산 Welch PSD(log10)로 만들고, 학습 시점 전처리 설정을 모델에 고정한다.
  * - 점수는 축(채널)별 `거리 / 축 임계치`의 최댓값(배율)이다. 1.0 이상이면 어느 한 축이 정상 범위를 벗어났다는 뜻.
  * - 초음파와 같은 3개 탭:
- *   1) 데이터 확인(`VibDataTab`): 표본 목록(최신 자동 추론·축별 배율), 표본별 추론 이력, 선택 표본으로 모델 학습
+ *   1) 데이터 확인(`VibDataTab`): 표본 목록, 고른 표본의 RAW·FFT 그래프(`VibSampleGraphs`)·축별 배율·추론 이력, 선택 표본으로 모델 학습
  *   2) 추론 테스트(`VibInferTab`): 준비된 모델로 1건 또는 최대 50건 수동 추론, 수동 테스트 이력 조회·삭제
  *   3) 모델 관리(`VibModelsTable`): 모델 목록·적용(장치·센서 종류별)·상세(전처리 요약·축 임계치·학습 점수)·임계치·삭제
  * - 탭·센서·종류는 URL(`tab`, `mac`, `type`, `trainOf`, `model`)에 둔다.
@@ -14,18 +14,26 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, qs } from "../api/client";
-import type { AiModel, AiModelDetail, InferHistoryRow, ModelStatus, Paged, VibInferDetail, VibSampleRow } from "../api/types";
+import type { AiModel, AiModelDetail, InferHistoryRow, ModelStatus, Paged, VibInferDetail, VibrationResult, VibSampleRow } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
-import { GraphCard } from "../components/Graph";
-import { ALGORITHM_LABEL, TrainAlgorithmFields, useTrainAlgorithm } from "../components/TrainAlgorithm";
+import { AxisBar, GraphCard } from "../components/Graph";
+import { LayoutBar, useModelLayout, type ModelLayout } from "../components/ModelLayout";
+import { AutoInferNote, SensorModelTable } from "../components/SensorModelTable";
+import { ALGORITHM_LABEL, ThresholdText, TrainAlgorithmFields, useTrainAlgorithm } from "../components/TrainAlgorithm";
 import { Empty, ErrorBox, Modal, Pager, useAction, useLoad, useToast } from "../components/ui";
+import { buildOptions, optsFromDefaults, vibFftSeries, vibRawSeries, VibResultInfo, type AnalysisDefaults } from "../components/VibOptions";
 import { deviceLabel, fmtTime, num, today } from "../lib/format";
 import { isUltra, sensorKind, useDevices } from "../lib/devices";
+import { xText, yText, type GraphChart } from "../lib/graph";
 
 type VibType = "PIEZO" | "ADXL";
 type VibTab = "data" | "infer" | "models";
 const STATUS_LABEL: Record<string, string> = { training: "학습 중", ready: "사용 가능", failed: "실패", canceled: "취소됨" };
 const MAX_BATCH_INFER = 50;
+const VIB_CHARTS = [
+  { key: "showRaw", label: "RAW 그래프" },
+  { key: "showFft", label: "FFT 그래프" },
+] as const;
 const RATIO_NOTE = "배율 = 거리 ÷ 그 축의 임계치(세로선 = 1.0). 가장 큰 축의 배율이 이 표본의 점수입니다.";
 
 function verdict(anomaly: boolean | null | undefined) {
@@ -84,7 +92,7 @@ export default function VibModelsPanel({
   status: ModelStatus | null;
   onStatusChanged: () => void;
 }) {
-  const { devices, loading } = useDevices();
+  const { devices, loading, reload: reloadDevices } = useDevices();
   const [params, setParams] = useSearchParams();
   const vibDevices = devices.filter((d) => !isUltra(sensorKind(d)) && sensorKind(d));
   const dev = vibDevices.find((d) => d.mac === params.get("mac")) || vibDevices[0];
@@ -108,7 +116,7 @@ export default function VibModelsPanel({
   );
   const typeModels = (models.data?.items || []).filter((m) => m.mac === mac && m.sensorType === type);
   const activeId = models.data?.vibActive?.[type] ?? null;
-  const reloadAll = () => (models.reload(), onStatusChanged());
+  const reloadAll = () => (models.reload(), reloadDevices(), onStatusChanged());
 
   return (
     <div className="page">
@@ -148,6 +156,8 @@ export default function VibModelsPanel({
           <Empty>{loading ? "불러오는 중…" : "진동 센서를 고르세요."}</Empty>
         </section>
       ) : tab === "data" ? (
+        <>
+          {dev && !loading && <AutoInferNote device={dev} type={type} status={status} />}
         <VibDataTab
           key={`${mac}|${type}|${trainOf}`}
           mac={mac}
@@ -157,10 +167,14 @@ export default function VibModelsPanel({
           onClearTrainOf={() => setParams({ domain: "vib", mac, type, tab: "data" })}
           onTrained={reloadAll}
         />
+        </>
       ) : tab === "infer" ? (
         <VibInferTab key={`${mac}|${type}|${goModel}`} mac={mac} type={type} readyModels={typeModels.filter((m) => m.status === "ready")} initialModel={goModel} />
       ) : (
-        <VibModelsTable key={`${mac}|${type}`} mac={mac} type={type} models={typeModels} activeId={activeId} onChanged={reloadAll} />
+        <>
+          <VibModelsTable key={`${mac}|${type}`} mac={mac} type={type} models={typeModels} activeId={activeId} onChanged={reloadAll} />
+          <SensorModelTable domain="vibration" devices={vibDevices} onChanged={reloadAll} />
+        </>
       )}
     </div>
   );
@@ -270,7 +284,7 @@ function VibFilterBar({ f, onChange }: { f: SampleFilter; onChange: (f: SampleFi
   );
 }
 
-/** 표본 표(체크·수신 시각·표본 번호는 공통, 나머지 열은 탭이 `columns`로 정한다) + 페이지 이동. */
+/** 표본 표(체크·수신 시각은 공통, 나머지 열은 탭이 `columns`로 정한다) + 페이지 이동. */
 function VibSampleTable({ type, s, columns }: { type: VibType; s: VibSampleList; columns: { head: string; num?: boolean; cell: (r: VibSampleRow) => ReactNode }[] }) {
   return (
     <>
@@ -288,7 +302,6 @@ function VibSampleTable({ type, s, columns }: { type: VibType; s: VibSampleList;
                 />
               </th>
               <th>수신 시각</th>
-              <th>{type === "ADXL" ? "세트" : "패킷"}</th>
               {columns.map((c) => (
                 <th key={c.head} className={c.num ? "num" : undefined}>
                   {c.head}
@@ -310,7 +323,6 @@ function VibSampleTable({ type, s, columns }: { type: VibType; s: VibSampleList;
                     </span>
                   )}
                 </td>
-                <td className="mono small">{type === "ADXL" ? `${r.xId}/${r.yId}/${r.zId}` : r.packetId}</td>
                 {columns.map((c) => (
                   <td key={c.head} className={c.num ? "num" : undefined}>
                     {c.cell(r)}
@@ -327,14 +339,66 @@ function VibSampleTable({ type, s, columns }: { type: VibType; s: VibSampleList;
   );
 }
 
-function SampleHead({ type, row }: { type: VibType; row: VibSampleRow }) {
+function SampleHead({ row }: { row: VibSampleRow }) {
   return (
     <header className="card-head">
       <h2>{fmtTime(row.receivedAt)}</h2>
       <span className="muted small">
-        {type === "ADXL" ? `세트 ${row.setKey}` : `패킷 ${row.packetId}`} · {row.sampleRate ?? "-"} · {row.sampleCount ?? "-"}샘플
+        {row.sampleRate ?? "-"} · {row.sampleCount ?? "-"}샘플
       </span>
     </header>
+  );
+}
+
+/** 고른 표본의 RAW·FFT 그래프. 데이터 분석 화면과 같은 계산 API를 서버에 저장된 기본 설정으로 부른다. */
+function VibSampleGraphs({ type, row, lay }: { type: VibType; row: VibSampleRow; lay: ModelLayout }) {
+  const defaults = useLoad((signal) => api.get<AnalysisDefaults>("/api/analysis/defaults", { signal }), []);
+  const d = defaults.data;
+  const calc = useLoad(
+    (signal) => {
+      if (!d) return Promise.resolve(null);
+      const packetIds = type === "ADXL" ? [row.xId, row.yId, row.zId] : [row.packetId];
+      return api.post<VibrationResult>("/api/analysis/vibration", { packetIds, options: buildOptions(d, type, optsFromDefaults(d, type)) }, { signal });
+    },
+    [row.sampleKey, d],
+  );
+  const [charts, setCharts] = useState<Record<string, GraphChart | null>>({});
+  const register = (name: string) => (c: GraphChart | null) => setCharts((cur) => (cur[name] === c ? cur : { ...cur, [name]: c }));
+  const error = defaults.error || calc.error;
+  // 계산에 실패했을 때 앞 표본의 그래프가 남아 있으면 지금 표본으로 오해하므로 숨긴다.
+  const result = error ? null : calc.data;
+  const raw = useMemo(() => vibRawSeries(result), [result]);
+  const fft = useMemo(() => vibFftSeries(result), [result]);
+  const height = lay.tall ? 380 : 240;
+  if (!lay.showRaw && !lay.showFft) return null;
+  return (
+    <>
+      <ErrorBox error={error} onRetry={defaults.error ? defaults.reload : calc.reload} />
+      {!result && !error && (
+        <section className="card">
+          <Empty>계산 중…</Empty>
+        </section>
+      )}
+      {result && (
+        <>
+          <VibResultInfo result={result} compact />
+          {lay.showRaw && <GraphCard title="RAW" series={raw} xLabel={xText(result.x_label)} yLabel={yText(result.y_label)} height={height} onChart={register("RAW")} />}
+          {lay.showFft && (
+            <GraphCard
+              title={result.psd?.on ? "PSD (Welch)" : "FFT"}
+              series={fft}
+              xLabel={xText(result.fft_x_label)}
+              yLabel={yText(result.fft_label)}
+              logX={!!result.fft_log_x}
+              logY={!!result.fft_log_y}
+              height={height}
+              onChart={register("FFT")}
+            />
+          )}
+          <AxisBar charts={{ ...(lay.showRaw ? { RAW: charts.RAW ?? null } : {}), ...(lay.showFft ? { FFT: charts.FFT ?? null } : {}) }} />
+        </>
+      )}
+    </>
   );
 }
 
@@ -363,9 +427,10 @@ function VibDataTab({
   const min = limits?.minTrainPackets ?? 5;
   const max = limits?.maxTrainPackets ?? 500;
   const unit = unitOf(type);
+  const [lay, setLay] = useModelLayout();
 
   return (
-    <div className="model-two-col">
+    <div className={`model-two-col${lay.narrow ? " narrow" : ""}`}>
       <section className="card">
         {trainOf && (
           <div className="note row center">
@@ -412,7 +477,10 @@ function VibDataTab({
           ]}
         />
       </section>
-      <VibSampleDetail mac={mac} type={type} row={s.focus} />
+      <div className="page" style={{ minWidth: 0 }}>
+        <LayoutBar lay={lay} setLay={setLay} charts={VIB_CHARTS} />
+        <VibSampleDetail mac={mac} type={type} row={s.focus} lay={lay} />
+      </div>
       {training && (
         <VibTrainModal
           mac={mac}
@@ -429,8 +497,8 @@ function VibDataTab({
   );
 }
 
-/** 고른 표본의 최근 자동 추론 축별 배율과 추론 이력(자동·수동). */
-function VibSampleDetail({ mac, type, row }: { mac: string; type: VibType; row: VibSampleRow | null }) {
+/** 고른 표본의 RAW·FFT 그래프, 최근 자동 추론 축별 배율, 추론 이력(자동·수동). */
+function VibSampleDetail({ mac, type, row, lay }: { mac: string; type: VibType; row: VibSampleRow | null; lay: ModelLayout }) {
   const hist = useLoad(
     (signal) =>
       row
@@ -444,16 +512,22 @@ function VibSampleDetail({ mac, type, row }: { mac: string; type: VibType; row: 
   if (!row) {
     return (
       <section className="card">
-        <Empty>표본을 누르면 축별 이상 기여도와 추론 이력을 보여 줍니다.</Empty>
+        <Empty>표본을 누르면 RAW·FFT 그래프와 축별 배율, 추론 이력을 보여 줍니다.</Empty>
       </section>
     );
   }
   return (
-    <section className="card" style={{ minWidth: 0 }}>
-      <SampleHead type={type} row={row} />
-      <h3 className="small">최근 자동 추론 축별 배율</h3>
-      <AxisRatioBars detail={row.detailJson} />
-      <div className="muted small">{RATIO_NOTE}</div>
+    <>
+      <VibSampleGraphs type={type} row={row} lay={lay} />
+      <section className="card" style={{ minWidth: 0 }}>
+      <SampleHead row={row} />
+      {row.detailJson && (
+        <>
+          <h3 className="small">최근 자동 추론 축별 배율</h3>
+          <AxisRatioBars detail={row.detailJson} />
+          <div className="muted small">{RATIO_NOTE}</div>
+        </>
+      )}
       <h3 className="small" style={{ marginTop: 12 }}>
         이 표본의 추론 이력
       </h3>
@@ -483,7 +557,8 @@ function VibSampleDetail({ mac, type, row }: { mac: string; type: VibType; row: 
         </table>
         {!hist.loading && !hist.data?.rows.length && <Empty>추론 이력이 없습니다.</Empty>}
       </div>
-    </section>
+      </section>
+    </>
   );
 }
 
@@ -505,6 +580,7 @@ function VibInferTab({ mac, type, readyModels, initialModel }: { mac: string; ty
   );
   const unit = unitOf(type);
   const focus = s.focus;
+  const [lay, setLay] = useModelLayout();
   const info = focus ? runInfo[`${modelId}|${focus.sampleKey}`] : undefined;
 
   const runInfer = async (keys: string[]) => {
@@ -543,7 +619,7 @@ function VibInferTab({ mac, type, readyModels, initialModel }: { mac: string; ty
   };
 
   return (
-    <div className="model-two-col">
+    <div className={`model-two-col${lay.narrow ? " narrow" : ""}`}>
       <section className="card">
         <div className="row" style={{ marginBottom: 8 }}>
           <label className="field grow">
@@ -604,12 +680,14 @@ function VibInferTab({ mac, type, readyModels, initialModel }: { mac: string; ty
         />
       </section>
       <div className="page" style={{ minWidth: 0 }}>
+        <LayoutBar lay={lay} setLay={setLay} charts={VIB_CHARTS} />
+        {focus && <VibSampleGraphs type={type} row={focus} lay={lay} />}
         <section className="card">
           {!focus ? (
-            <Empty>표본을 누르면 고른 모델의 테스트 결과를 축별로 보여 줍니다.</Empty>
+            <Empty>표본을 누르면 RAW·FFT 그래프와 고른 모델의 축별 테스트 결과를 보여 줍니다.</Empty>
           ) : (
             <>
-              <SampleHead type={type} row={focus} />
+              <SampleHead row={focus} />
               {focus.tAt ? (
                 <>
                   <p style={{ margin: "0 0 8px" }}>
@@ -820,7 +898,7 @@ function VibModelsTable({
                 <td>{STATUS_LABEL[m.status] || m.status}</td>
                 <td className="num">{m.sampleCount || "-"}</td>
                 <td className="small muted">{m.preprocess?.summary || "-"}</td>
-                <td className="num">{num(m.threshold, 2)}</td>
+                <td className="num"><ThresholdText model={m} /></td>
                 <td>{fmtTime(m.trainedAt)}</td>
                 <td>{m.id === activeId ? <span className="chip on">적용 중</span> : ""}</td>
                 <td onClick={(e) => e.stopPropagation()}>

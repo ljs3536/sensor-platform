@@ -128,7 +128,7 @@
 | --- | :---: | --- |
 | `GET /api/analysis/defaults` | 전체 | 분석 기본값(필터·Window·Welch·MEMS 보정/스케일·dB 보정·`stat_profile` 기본값) — **Java 단일 출처** |
 | `GET /api/analysis/sets` | 전체 | `?mac&sensorType&start&end&source&limit&hideExcluded` — 진동/초음파 수신 세트·패킷 목록 조회 (통계 제외 여부 플래그 `excluded` 포함) |
-| `POST /api/analysis/vibration` | 전체 | `{packetIds?, groups?, index?, mode?, options}` — MAC 권한 검증 후 **Java DSP 엔진**으로 RAW·필터·FFT·FFT 평균·다중 패킷 Welch PSD·`gN`·SRSS/한계선·IFFT 계산 |
+| `POST /api/analysis/vibration` | 전체 | `{packetIds?, groups?, index?, mode?, options}` — MAC 권한 검증 후 **Java DSP 엔진**으로 RAW·필터·FFT·FFT 평균·다중 패킷 Welch PSD·`gN`·SRSS/한계선·IFFT 계산. 페이지 권한은 `analysis` 외에 `models.data`·`models.infer`도 허용(진동 AI 표본 그래프) |
 | `POST /api/analysis/vibration/history` | 전체 | `{groups[][], options}` — 세트(MEMS)/패킷(PIEZO)별 Welch PSD 속도 RMS 시간 이력 계산 (최대 500세트, Java DSP) |
 | `POST /api/analysis/vibration/export` | 전체 | `{groups[][], options}` — CSV 4종 + 설정 JSON ZIP(`contentBase64`) 생성 + `audit_log`(`ANALYSIS_EXPORT`) |
 | `POST /api/analysis/ultrasonic` | 전체 | `{packetIds[]}` — MAC 권한 검증 후 **Java DSP 엔진**으로 M·추정 dB SPL 계산 |

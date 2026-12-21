@@ -124,7 +124,9 @@ public class AutoInferJob {
             }
             String mac = String.valueOf(row.getOrDefault("mac", "")).trim().toUpperCase(Locale.ROOT);
             AutoInferStore.DeviceTarget dev = store.findDevice(mac);
-            if (dev == null || dev.displayName() == null || dev.displayName().isBlank() || !dev.autoInferEnabled()) {
+            // 이름 없는(미등록) 장치는 공용 기본 모델로 추론하지 않는다. 모델을 직접 적용한 장치는 이름이 없어도 추론한다.
+            boolean named = dev != null && dev.displayName() != null && !dev.displayName().isBlank();
+            if (dev == null || (!named && dev.activeModelId() == null) || !dev.autoInferEnabled()) {
                 lastId = pid;
                 skipped++;
                 continue;

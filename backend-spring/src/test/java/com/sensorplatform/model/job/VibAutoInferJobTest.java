@@ -107,7 +107,7 @@ class VibAutoInferJobTest {
     }
 
     static VibAutoInferStore.Target target(String mac, String type, String cfg) {
-        return new VibAutoInferStore.Target(mac, type, true, true, 5L, "vib", "m_vib", 1.0, "ready", cfg);
+        return new VibAutoInferStore.Target(mac, type, true, 5L, "vib", "m_vib", 1.0, "ready", cfg);
     }
 
     private VibAutoInferJob job(Mem store, VibAutoInferJob.InferClient client) {

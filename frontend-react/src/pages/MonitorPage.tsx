@@ -5,16 +5,17 @@
  *   2) 수신 MAC 칩 그리드: WebSocket(끊기면 1.5초 폴링) 기반 수신 건수·시각·retain 수집 대기 상태 표시, 클릭=그래프 대상, 체크=명령 대상
  *   3) 센서 명령 패널(`CommandPanel`): 초음파·MEMS·PIEZO 프로토콜 명령 생성, JSON 미리보기/직접 수정/전송, 현재 retain 조회
  *   4) 그래프 장치 선택(최근 수신 / 데이터가 들어온 MAC)과 최신 실시간 그래프(`LatestGraphs`, `VibrationGraphs`, `MonitorViewPanel`): 초음파 M/dB 또는 진동 RAW/FFT/PSD + IFFT 검증
- *   5) 구조화 수신 로그: MAC 필터, 화면 멈춤(화면 갱신 일시 정지), 로그 비우기(ADMIN)
+ *   5) 구조화 수신 로그(떠 있는 창 `FloatingWindow`: 이동·크기 조절·접기): MAC 필터, 화면 멈춤(화면 갱신 일시 정지), 로그 비우기(ADMIN)
  * - 주요 연동 API: `GET /api/monitor/state`, `POST /api/monitor/connect`, `POST /api/monitor/disconnect`,
  *   `POST /api/monitor/command`, `POST /api/monitor/command/preview`, `GET/POST /api/monitor/view`,
  *   `POST /api/monitor/fft-check`, `POST /api/monitor/logs/clear`, `PATCH/DELETE /api/devices/{mac}`.
  * - 주요 하위 컴포넌트: `CommandPanel`, `LatestGraphs`, `VibrationGraphs`, `MonitorViewPanel`, `FftCheck`, `ClearLogsButton`.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, errorText } from "../api/client";
 import type { CommandResult, MonitorState, UltraView, VibrationResult } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
+import { FloatingWindow } from "../components/FloatingWindow";
 import { AxisBar, GraphCard } from "../components/Graph";
 import { ErrorBox, Modal, useAction, useLoad, usePolling, useToast } from "../components/ui";
 import {
@@ -115,6 +116,7 @@ export default function MonitorPage() {
   const graphMacs = useMemo(() => [...(state?.graph_devices || [])].sort(), [state]);
   const activeTarget = device || state?.target || "";
   const logs = (state?.logs || []).filter((l) => !logMac || !l.mac || l.mac === logMac);
+  const lastLog = logs[logs.length - 1];
   const connLocked = !isAdmin || !!(state?.connected || state?.active);
   const linkClass = state?.connected ? "on" : state?.active ? "wait" : "off";
   const linkText = state?.connected ? "CONNECTED" : state?.active ? "CONNECTING" : "DISCONNECTED";
@@ -206,7 +208,7 @@ export default function MonitorPage() {
 
       {/* 2. 수신 MAC 칩 그리드 + 센서 명령 (기존 mon-grid 2열) */}
       <div className="mon-top-grid">
-        <section className="card">
+        <section className="card mon-mac-card">
           <div className="mon-title">
             <h2>
               수신 MAC <small>dvicMacAddr</small>
@@ -327,14 +329,18 @@ export default function MonitorPage() {
         <LatestGraphs state={state} />
       )}
 
-      {/* 4. 수신 로그 */}
-      <section className="card">
-        <div className="mon-title" style={{ marginBottom: 8 }}>
-          <h2>
-            수신 로그 <small>{logs.length}줄</small>
-          </h2>
-          <div className="mon-title-tools">
-            <select value={logMac} onChange={(e) => setLogMac(e.target.value)} style={{ height: 28 }}>
+      {/* 4. 수신 로그: 스크롤 위치와 상관없이 보는 떠 있는 창 */}
+      <FloatingWindow
+        storageKey="monitor-log-window"
+        title={
+          <>
+            수신 로그 <small className="muted">{logs.length}줄</small>
+          </>
+        }
+        summary={lastLog ? `${lastLog.at} ${lastLog.text}` : ""}
+        expandedTools={
+          <>
+            <select value={logMac} aria-label="로그 MAC" onChange={(e) => setLogMac(e.target.value)}>
               <option value="">전체 MAC</option>
               {macs.map((m) => (
                 <option key={m} value={m}>
@@ -342,29 +348,66 @@ export default function MonitorPage() {
                 </option>
               ))}
             </select>
-            <label className="check">
-              <input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} />
-              <span>화면 멈춤</span>
-            </label>
             {isAdmin && <ClearLogsButton onDone={() => void load()} />}
-          </div>
+          </>
+        }
+        tools={
+          <label className="check">
+            <input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} />
+            <span>화면 멈춤</span>
+          </label>
+        }
+      >
+        <LogBox key={logMac} logs={logs} />
+      </FloatingWindow>
+    </div>
+  );
+}
+
+/**
+ * 수신 로그 본문. 오래된 것부터 아래로 쌓고, 맨 아래를 보고 있으면 새 로그를 따라 내려간다.
+ * 위로 올려 지난 로그를 보는 동안에는 스크롤을 움직이지 않는다(맨 아래로 내리면 다시 따라간다).
+ */
+function LogBox({ logs }: { logs: MonitorState["logs"] }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [logs]);
+  // 창 크기를 바꿔도 맨 아래를 유지한다.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const ob = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+    });
+    ob.observe(el);
+    return () => ob.disconnect();
+  }, []);
+  return (
+    <div
+      ref={ref}
+      className="log-box"
+      style={{ background: "#12202e", color: "#d7e4f0" }}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+      }}
+    >
+      {logs.map((l, i) => (
+        <div key={i} className={`log-line ${l.level}`}>
+          <span className="at" style={{ color: "#7f9bb8" }}>
+            {l.at}
+          </span>
+          {l.mac && (
+            <span className="mac" style={{ color: "#7cc4fa" }}>
+              [{l.mac}]
+            </span>
+          )}
+          {l.text}
         </div>
-        <div className="log-box" style={{ background: "#12202e", color: "#d7e4f0", height: 200 }}>
-          {[...logs].reverse().map((l, i) => (
-            <div key={i} className={`log-line ${l.level}`}>
-              <span className="at" style={{ color: "#7f9bb8" }}>
-                {l.at}
-              </span>
-              {l.mac && (
-                <span className="mac" style={{ color: "#7cc4fa" }}>
-                  [{l.mac}]
-                </span>
-              )}
-              {l.text}
-            </div>
-          ))}
-        </div>
-      </section>
+      ))}
     </div>
   );
 }

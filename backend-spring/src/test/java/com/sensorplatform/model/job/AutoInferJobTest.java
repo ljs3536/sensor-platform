@@ -89,4 +89,30 @@ class AutoInferJobTest {
         assertEquals(1, store.inferred.size());
         assertEquals(Boolean.TRUE, store.inferred.get(0).get("anomaly"));
     }
+
+    /** 이름 없는 장치: 공용 기본 모델로는 추론하지 않고, 모델을 직접 적용했으면 그 모델로 추론한다. */
+    @Test
+    void unnamedDeviceInfersOnlyWithAssignedModel() {
+        MemStore store = new MemStore();
+        store.models.put(7L, new AutoInferStore.ModelRef(7L, "전용", "m_own", 0.5, "ready"));
+        store.devices.put("NONAME", new AutoInferStore.DeviceTarget("NONAME", "", true, null));
+        store.devices.put("ASSIGNED", new AutoInferStore.DeviceTarget("ASSIGNED", "", true, 7L));
+        store.packets.add(Map.of("id", 1L, "mac", "NONAME", "sensor_type", "ULTRASONIC", "sensor_data_hex", makeUltraHex(0.2f)));
+        store.packets.add(Map.of("id", 2L, "mac", "ASSIGNED", "sensor_type", "ULTRASONIC", "sensor_data_hex", makeUltraHex(0.2f)));
+        WorkerHeartbeat hb = new WorkerHeartbeat((n, i, st, d, h) -> {}, new ObjectMapper(), "auto_infer", 2, 0, () -> 0L);
+        JobLock lock = new JobLock() {
+            @Override
+            public <T> Optional<T> run(String name, java.util.function.Supplier<T> work) {
+                return Optional.ofNullable(work.get());
+            }
+        };
+        AutoInferJob job = new AutoInferJob(store, (fk, feats) -> {
+            assertEquals("m_own", fk);
+            return 0.1;
+        }, hb, lock, 3, 20, 100.0, () -> false, ms -> {});
+        Map<String, Object> res = job.runOnce();
+        assertEquals(1, res.get("inferred"));
+        assertEquals(1, res.get("skipped"));
+        assertEquals("ASSIGNED", store.inferred.get(0).get("mac"));
+    }
 }

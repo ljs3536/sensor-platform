@@ -85,14 +85,14 @@ public class JdbcVibAutoInferStore implements VibAutoInferStore {
     @Override
     public Target findTarget(String mac, String sensorType) {
         List<Target> rows = db.jdbc().query(
-            "SELECT dam.mac, dam.sensor_type, TRIM(COALESCE(d.display_name, '')) <> '' AS named, dam.auto_infer_enabled, "
+            "SELECT dam.mac, dam.sensor_type, dam.auto_infer_enabled, "
                 + "m.id, m.name, m.file_key, m.threshold, m.status, m.preprocess_config "
                 + "FROM device_active_model dam JOIN ai_model m ON m.id = dam.model_id "
-                + "JOIN device d ON d.mac = dam.mac WHERE dam.mac = :mac AND dam.sensor_type = :t",
+                + "WHERE dam.mac = :mac AND dam.sensor_type = :t",
             Map.of("mac", mac, "t", sensorType),
             (rs, i) -> {
                 Object th = rs.getObject("threshold");
-                return new Target(rs.getString("mac"), rs.getString("sensor_type"), rs.getBoolean("named"),
+                return new Target(rs.getString("mac"), rs.getString("sensor_type"),
                     rs.getBoolean("auto_infer_enabled"), rs.getLong("id"), rs.getString("name"), rs.getString("file_key"),
                     th == null ? null : ((Number) th).doubleValue(), rs.getString("status"), rs.getString("preprocess_config"));
             });

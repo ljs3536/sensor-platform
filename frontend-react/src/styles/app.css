@@ -215,7 +215,7 @@ button.link:hover:not(:disabled) { background: none; text-decoration: underline;
   border-bottom: 1px solid color-mix(in srgb, var(--card-border) 60%, transparent);
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: 30; /* 본문의 떠 있는 요소(분석 서랍 등)보다 위 */
 }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; color: var(--brand); white-space: nowrap; }
 .brand-mark {

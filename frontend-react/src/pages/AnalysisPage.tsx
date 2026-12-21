@@ -30,7 +30,7 @@ import {
   type AnalysisDefaults,
   type VibOpts,
 } from "../components/VibOptions";
-import { deviceLabel, fmtTime } from "../lib/format";
+import { deviceLabel, fmtTime, today } from "../lib/format";
 import { isUltra, sensorKind, useDevices } from "../lib/devices";
 import { SERIES_COLORS, toPoints, xText, yText, type GraphChart, type SeriesSpec } from "../lib/graph";
 
@@ -150,6 +150,8 @@ interface Query {
   start: string;
   end: string;
 }
+/** 한 번에 여는 최대 개수(서버 상한과 같음). 기간 조회는 개수를 묻지 않고 이 값까지 연다. */
+const MAX_OPEN = 500;
 
 type Item = { key: string; ids: number[]; at: string; text: string; sub: string; partial?: boolean; setKey?: string };
 
@@ -169,7 +171,7 @@ export default function AnalysisPage() {
   const [kind, setKind] = useState<Kind>(
     urlKind === "ULTRASONIC" || params.get("tab") === "ultrasonic" ? "ULTRASONIC" : urlKind === "ADXL" ? "ADXL" : "PIEZO",
   );
-  const [query, setQuery] = useState<Query>({ mac: "", mode: "recent", limit: "50", start: "", end: "" });
+  const [query, setQuery] = useState<Query>({ mac: "", mode: "recent", limit: "50", start: `${today(-7)}T00:00`, end: `${today()}T23:59` });
   const [tick, setTick] = useState(0);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("settings");
   const [index, setIndex] = useState(0);
@@ -218,16 +220,19 @@ export default function AnalysisPage() {
   const sets = useLoad(
     (signal) =>
       query.mac
-        ? api.get<SetsResponse>(
-            `/api/analysis/sets${qs({
-              mac: query.mac,
-              sensorType: kind,
-              start: query.mode === "range" ? query.start : undefined,
-              end: query.mode === "range" ? query.end : undefined,
-              limit: Math.max(1, Math.min(500, Number(query.limit) || 50)),
-            })}`,
-            { signal },
-          )
+        ? api
+            .get<SetsResponse>(
+              `/api/analysis/sets${qs({
+                mac: query.mac,
+                sensorType: kind,
+                start: query.mode === "range" ? query.start : undefined,
+                end: query.mode === "range" ? query.end : undefined,
+                limit: query.mode === "range" ? MAX_OPEN : Math.max(1, Math.min(MAX_OPEN, Number(query.limit) || 50)),
+              })}`,
+              { signal },
+            )
+            // 조회 칸을 바꿔도 상태 문구는 지금 열려 있는 목록의 조건을 보여 준다.
+            .then((res) => ({ ...res, asked: query }))
         : Promise.resolve(null),
     [query.mac, kind, tick],
   );
@@ -397,13 +402,22 @@ export default function AnalysisPage() {
   const magSeries: SeriesSpec[] = ultra.map((it, i) => ({ label: ultraLabel(it), points: toPoints(it.freqKhz, it.magnitude), color: SERIES_COLORS[i % SERIES_COLORS.length] }));
   const dbSeries: SeriesSpec[] = ultra.map((it, i) => ({ label: ultraLabel(it), points: toPoints(it.freqKhz, it.dbSpl), color: SERIES_COLORS[i % SERIES_COLORS.length] }));
 
+  const unit = kind === "ADXL" ? "세트" : "개";
+  const rangeText = (q: Query) => `${q.start.replace("T", " ")} ~ ${q.end.replace("T", " ")}`;
+  const asked = sets.data?.asked;
+  // 기간 조회는 시작·끝이 모두 있고 순서가 맞아야 한다.
+  const rangeError = query.mode !== "range" ? "" : !query.start || !query.end ? "기간의 시작과 끝을 입력하세요." : query.start > query.end ? "시작이 끝보다 늦습니다." : "";
   const statusText = !query.mac
     ? "MAC을 고르고 조회하세요."
-    : sets.loading
-      ? "불러오는 중…"
-      : sets.data
-        ? `${items.length}${kind === "ADXL" ? "세트" : "개"} 열림 · ${query.mode === "recent" ? `최근 ${query.limit}${kind === "ADXL" ? "세트" : "개"}까지` : "기간 조회"} · 1번이 최신`
-        : `${query.mode === "recent" ? `최근 ${query.limit}${kind === "ADXL" ? "세트" : "개"}까지` : "기간 안의 것"}를 엽니다.`;
+    : rangeError
+      ? rangeError
+      : sets.loading
+        ? "불러오는 중…"
+        : asked
+          ? `${items.length}${unit} 열림 · ${asked.mode === "recent" ? `최근 ${asked.limit}${unit}까지` : rangeText(asked)}${
+              asked.mode === "range" && items.length >= MAX_OPEN ? ` (최신 ${MAX_OPEN}${unit}까지만 열립니다. 기간을 좁혀 주세요)` : ""
+            } · 1번이 최신`
+          : "";
 
   const stageClass = drawer.mode === "pin" ? `studio pinned${drawer.collapsed ? " collapsed" : ""}` : "studio";
 
@@ -518,11 +532,12 @@ export default function AnalysisPage() {
               <option value="range">기간</option>
             </select>
           </label>
-          <label className="field">
-            <span>개수</span>
-            <input className="w-num" value={query.limit} inputMode="numeric" onChange={(e) => setQuery({ ...query, limit: e.target.value })} />
-          </label>
-          {query.mode === "range" && (
+          {query.mode === "recent" ? (
+            <label className="field">
+              <span>개수</span>
+              <input className="w-num" value={query.limit} inputMode="numeric" onChange={(e) => setQuery({ ...query, limit: e.target.value })} />
+            </label>
+          ) : (
             <>
               <label className="field">
                 <span>시작</span>
@@ -534,7 +549,7 @@ export default function AnalysisPage() {
               </label>
             </>
           )}
-          <button type="button" disabled={!query.mac} onClick={() => setTick((t) => t + 1)}>
+          <button type="button" disabled={!query.mac || !!rangeError} onClick={() => setTick((t) => t + 1)}>
             조회
           </button>
           <span className="muted small">{statusText}</span>

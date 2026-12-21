@@ -189,6 +189,20 @@ class TestGroupingAndDedup(unittest.TestCase):
         )
         self.assertEqual(hour_key, "AA586F312070|PIEZO|PIEZO|2026121418|100|01")
 
+    def test_dedup_key_seq_only_does_not_drop_wrapped_seq(self) -> None:
+        def key(at: str, data: str, seq: str = "10") -> str:
+            return build_dedup_key(
+                mac="165874312270", sensor_type="ADXL", axis="X", received_at=at, tick="", seq=seq, sensor_data_hex=data
+            )
+
+        first = key("2026-12-21 14:35:53.763", "0A0B")
+        # 같은 내용이 같은 분 안에 다시 오면(QoS1 재전송) 중복
+        self.assertEqual(first, key("2026-12-21 14:35:59.001", "0a0b"))
+        # 4비트 seq가 한 바퀴 돌아 같은 값이 된 다른 측정은 중복이 아니다(같은 분이어도)
+        self.assertNotEqual(first, key("2026-12-21 14:35:55.000", "0A0C"))
+        # 같은 데이터를 나중에 다시 보내도 새 수신으로 저장한다
+        self.assertNotEqual(first, key("2026-12-21 15:28:35.326", "0A0B"))
+
 
 class TestSpoolStore(unittest.TestCase):
     def test_spool_store_crash_safe(self) -> None:

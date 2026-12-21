@@ -373,8 +373,14 @@ html[data-theme="dark"] .list-state.state-c-idle { color: #e5e7eb; }
 html[data-theme="dark"] .pill.on { background: #163322; color: #4ade80; border-color: #2f7d32; }
 @keyframes link-pulse { 50% { opacity: 0.25; } }
 
-.mon-top-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(380px, 1fr); gap: 10px; align-items: start; }
-@media (max-width: 1180px) { .mon-top-grid { grid-template-columns: 1fr; } }
+.mon-top-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(380px, 1fr); gap: 10px; align-items: stretch; }
+/* 수신 MAC 카드는 옆의 센서 명령 카드 높이에 맞추고, 칩 목록이 남는 높이를 채운 채 안에서 스크롤한다. */
+.mon-top-grid > .mon-mac-card { display: flex; flex-direction: column; }
+.mon-mac-card .mac-chips-grid { flex: 1 1 0; min-height: 310px; max-height: none; }
+@media (max-width: 1180px) {
+  .mon-top-grid { grid-template-columns: 1fr; }
+  .mon-mac-card .mac-chips-grid { flex: none; min-height: 0; max-height: 310px; }
+}
 
 .mon-title {
   display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
@@ -442,6 +448,28 @@ html[data-theme="dark"] .pill.on { background: #163322; color: #4ade80; border-c
 .model-two-col.narrow { grid-template-columns: minmax(330px, 26fr) minmax(0, 74fr); }
 @media (max-width: 1120px) { .model-two-col, .model-two-col.narrow { grid-template-columns: 1fr; } }
 .layout-bar { gap: 12px; padding: 2px 2px 0; }
+
+/* 떠 있는 창(web_ultrasonic 시스템 로그 창) */
+.float-win {
+  position: fixed; right: 16px; bottom: 16px; z-index: 40; display: flex; flex-direction: column; gap: 0;
+  width: 620px; height: 300px; min-width: 460px; min-height: 140px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px);
+  margin: 0; padding: 0; overflow: hidden; resize: both; box-shadow: 0 8px 28px rgba(15, 35, 55, 0.28);
+}
+.float-win-head {
+  display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px 4px 12px;
+  border-bottom: 1px solid var(--card-border); cursor: move; user-select: none; touch-action: none;
+}
+.float-win-head strong { font-size: 13px; white-space: nowrap; color: var(--title); }
+.float-win-last { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: Consolas, "Malgun Gothic", monospace; font-size: 11px; color: var(--muted); }
+.float-win-tools { display: flex; align-items: center; gap: 8px; flex: none; }
+.float-win-tools select { height: 28px; max-width: 170px; }
+.float-win .log-box { flex: 1; height: auto; min-height: 0; border: 0; border-radius: 0; }
+.float-win.collapsed { height: auto !important; min-height: 0; resize: none; }
+.float-win.collapsed .float-win-head { border-bottom: 0; }
+.float-win.dragging { opacity: 0.92; }
+/* 창이 페이지 맨 아래 내용을 가리지 않도록 아래 여백을 둔다. */
+.main:has(.float-win) { padding-bottom: 80px; }
+@media (max-width: 560px) { .float-win { min-width: 0; right: 8px; width: calc(100vw - 16px); } }
 
 /* ============================================================================
  * 4. 통계 대시보드 (dashboard2.html · dashboard.html)
@@ -582,10 +610,11 @@ html[data-theme="dark"] .pill.on { background: #163322; color: #4ade80; border-c
   background: var(--card); border: 1px solid var(--card-border); border-radius: 8px;
   padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto;
   position: absolute; z-index: 20; top: 50px; left: 8px; width: min(320px, 86vw);
-  max-height: calc(100% - 58px); box-shadow: 0 12px 28px rgba(20, 40, 60, 0.22);
+  max-height: min(calc(100% - 58px), calc(100vh - 122px)); box-shadow: 0 12px 28px rgba(20, 40, 60, 0.22);
 }
 .studio.pinned .studio-settings {
-  position: sticky; top: 8px; left: auto; width: auto; max-height: calc(100vh - 110px);
+  /* 상단 메뉴(52px) 아래에 붙는다. top이 이보다 작으면 스크롤할 때 메뉴를 덮는다. */
+  position: sticky; z-index: 10; top: 60px; left: auto; width: auto; max-height: calc(100vh - 92px);
   box-shadow: none; align-self: start;
 }
 .studio-settings.hidden-drawer { display: none; }

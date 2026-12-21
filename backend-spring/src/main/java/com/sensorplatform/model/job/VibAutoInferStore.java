@@ -9,7 +9,7 @@ import java.util.Map;
 public interface VibAutoInferStore {
 
     /** 장치·센서 종류에 지정된 진동 모델(device_active_model + ai_model + device). */
-    record Target(String mac, String sensorType, boolean deviceNamed, boolean autoInferEnabled,
+    record Target(String mac, String sensorType, boolean autoInferEnabled,
                   long modelId, String modelName, String fileKey, Double threshold, String status, String preprocessConfig) {}
 
     /** {@code app_setting.auto_infer_vib} 원본(없으면 빈 맵). */
