@@ -3,14 +3,18 @@
  * - 표본 단위: PIEZO는 패킷 1건, ADXL은 X·Y·Z가 모두 모인 세트 1개.
  * - 특징은 서버(Spring)가 g 환산 Welch PSD(log10)로 만들고, 학습 시점 전처리 설정을 모델에 고정한다.
  * - 점수는 축(채널)별 `거리 / 축 임계치`의 최댓값(배율)이다. 1.0 이상이면 어느 한 축이 정상 범위를 벗어났다는 뜻.
- * - 담당 기능: 표본 목록(최신 자동 추론·축별 배율), 선택 표본으로 모델 학습, 선택 표본 수동 추론,
- *   모델 목록·적용(장치·센서 종류별)·상세(전처리 요약·축 임계치·학습 점수)·임계치·삭제.
+ * - 초음파와 같은 3개 탭:
+ *   1) 데이터 확인(`VibDataTab`): 표본 목록(최신 자동 추론·축별 배율), 표본별 추론 이력, 선택 표본으로 모델 학습
+ *   2) 추론 테스트(`VibInferTab`): 준비된 모델로 1건 또는 최대 50건 수동 추론, 수동 테스트 이력 조회·삭제
+ *   3) 모델 관리(`VibModelsTable`): 모델 목록·적용(장치·센서 종류별)·상세(전처리 요약·축 임계치·학습 점수)·임계치·삭제
+ * - 탭·센서·종류는 URL(`tab`, `mac`, `type`, `trainOf`, `model`)에 둔다.
  * - 주요 API: `/api/models/vib-samples`, `/api/models/vib-samples/history`, `/api/models?domain=vibration`,
- *   `/api/models/train`, `/api/models/infer`, `/api/devices/{mac}/vib-model`.
+ *   `/api/models/train`, `/api/models/infer`, `/api/models/history`, `/api/devices/{mac}/vib-model`.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, qs } from "../api/client";
-import type { AiModel, AiModelDetail, ModelStatus, Paged, VibInferDetail, VibSampleRow } from "../api/types";
+import type { AiModel, AiModelDetail, InferHistoryRow, ModelStatus, Paged, VibInferDetail, VibSampleRow } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { GraphCard } from "../components/Graph";
 import { ALGORITHM_LABEL, TrainAlgorithmFields, useTrainAlgorithm } from "../components/TrainAlgorithm";
@@ -19,8 +23,10 @@ import { deviceLabel, fmtTime, num, today } from "../lib/format";
 import { isUltra, sensorKind, useDevices } from "../lib/devices";
 
 type VibType = "PIEZO" | "ADXL";
+type VibTab = "data" | "infer" | "models";
 const STATUS_LABEL: Record<string, string> = { training: "학습 중", ready: "사용 가능", failed: "실패", canceled: "취소됨" };
 const MAX_BATCH_INFER = 50;
+const RATIO_NOTE = "배율 = 거리 ÷ 그 축의 임계치(세로선 = 1.0). 가장 큰 축의 배율이 이 표본의 점수입니다.";
 
 function verdict(anomaly: boolean | null | undefined) {
   if (anomaly === null || anomaly === undefined) return <span className="muted">-</span>;
@@ -53,26 +59,45 @@ export function AxisRatioBars({ detail, compact }: { detail: VibInferDetail | nu
   );
 }
 
-/** 진동 AI 패널 최상위. 상위 페이지가 AI 상태·학습 배너를 함께 보여 준다. */
-export default function VibModelsPanel({ status, onStatusChanged }: { status: ModelStatus | null; onStatusChanged: () => void }) {
-  const { devices } = useDevices();
+/** 진동 AI 화면 이동에 쓰는 URL(탭·센서·종류를 모두 URL에 둔다). */
+const vibUrl = (q: { mac: string; type?: string | null; tab: VibTab; trainOf?: number; model?: number }) => `/models${qs({ domain: "vib", ...q })}`;
+
+/**
+ * 진동 AI 화면 최상위. 초음파와 같은 3개 탭(데이터 확인 / 추론 테스트 / 모델 관리)으로 나눈다.
+ * 탭 목록·권한 가드·AI 상태·학습 배너는 상위 `ModelsPage`가 만들어 넘기고, 여기서는 센서·종류 선택과 탭 내용을 맡는다.
+ */
+export default function VibModelsPanel({
+  tab,
+  lead,
+  trail,
+  banner,
+  status,
+  onStatusChanged,
+}: {
+  tab: VibTab;
+  /** 탭 줄 왼쪽(도메인 전환 + 탭 버튼) */
+  lead: ReactNode;
+  /** 탭 줄 오른쪽(AI 서버 상태) */
+  trail: ReactNode;
+  /** 탭 줄 아래(오류 · 학습 진행 배너) */
+  banner: ReactNode;
+  status: ModelStatus | null;
+  onStatusChanged: () => void;
+}) {
+  const { devices, loading } = useDevices();
+  const [params, setParams] = useSearchParams();
   const vibDevices = devices.filter((d) => !isUltra(sensorKind(d)) && sensorKind(d));
-  const [mac, setMac] = useState("");
-  const dev = vibDevices.find((d) => d.mac === mac);
+  const dev = vibDevices.find((d) => d.mac === params.get("mac")) || vibDevices[0];
+  const mac = dev?.mac || "";
   const typeOptions = useMemo<VibType[]>(() => {
     if (!dev) return ["ADXL", "PIEZO"];
     const kinds = new Set<string>([sensorKind(dev), ...Object.keys(dev.kindView || {}).map((k) => k.toUpperCase())]);
     const out = (["ADXL", "PIEZO"] as VibType[]).filter((k) => kinds.has(k));
     return out.length ? out : ["ADXL", "PIEZO"];
   }, [dev]);
-  const [type, setType] = useState<VibType>("ADXL");
-
-  useEffect(() => {
-    if (!mac && vibDevices.length) setMac(vibDevices[0].mac);
-  }, [vibDevices, mac]);
-  useEffect(() => {
-    if (!typeOptions.includes(type)) setType(typeOptions[0]);
-  }, [typeOptions, type]);
+  const type = typeOptions.find((t) => t === params.get("type")) || typeOptions[0];
+  const trainOf = Number(params.get("trainOf") || 0);
+  const goModel = Number(params.get("model") || 0);
 
   const models = useLoad(
     (signal) =>
@@ -81,270 +106,318 @@ export default function VibModelsPanel({ status, onStatusChanged }: { status: Mo
         : Promise.resolve(null),
     [mac, status?.job?.id ?? 0],
   );
-  const typeModels = (models.data?.items || []).filter((m) => m.sensorType === type);
+  const typeModels = (models.data?.items || []).filter((m) => m.mac === mac && m.sensorType === type);
   const activeId = models.data?.vibActive?.[type] ?? null;
   const reloadAll = () => (models.reload(), onStatusChanged());
 
   return (
     <div className="page">
-      <section className="card">
-        <div className="row center">
-          <label className="field">
-            <span>진동 센서</span>
-            <select value={mac} style={{ minWidth: 220 }} onChange={(e) => setMac(e.target.value)}>
-              {!vibDevices.length && <option value="">볼 수 있는 진동 센서가 없습니다</option>}
-              {vibDevices.map((d) => (
-                <option key={d.mac} value={d.mac}>
-                  {deviceLabel(d.displayName, d.mac)} · {sensorKind(d)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>센서 종류</span>
-            <select value={type} onChange={(e) => setType(e.target.value as VibType)}>
-              {typeOptions.map((t) => (
-                <option key={t} value={t}>
-                  {t === "ADXL" ? "ADXL 3축 (X·Y·Z 세트)" : "PIEZO 1축 (패킷)"}
-                </option>
-              ))}
-            </select>
-          </label>
-          <span className="grow" />
-          {status?.vibAutoInfer && (
-            <span className="chip" title="설비 정지 판정·미완성 세트 대기·이중 알람 연속 횟수는 설정 › 진단모델에서 바꿉니다.">
-              진동 자동 추론 {status.vibAutoInfer.enabled ? "켜짐" : "꺼짐"} · 정지 기준 SRSS &lt; {status.vibAutoInfer.minSrssMmS} mm/s
-            </span>
-          )}
-        </div>
-        <div className="note small">
-          점수는 축별 <b>배율</b>(거리 ÷ 그 축의 임계치) 중 가장 큰 값입니다. 1.0 이상이면 이상입니다. 특징은 학습 때의 필터·창·g 환산 설정으로
-          고정되어, 통계 설정을 바꿔도 이 모델의 판정 기준은 바뀌지 않습니다. 알고리즘은 ProtoNet(g 환산 PSD)과 HOKO(g 환산 파형) 중 고릅니다.
-        </div>
-      </section>
+      <div className="underline-tabbar">
+        {lead}
+        <select value={mac} aria-label="진동 센서" style={{ marginBottom: 5, minWidth: 200 }} onChange={(e) => setParams({ domain: "vib", mac: e.target.value, tab })}>
+          {!vibDevices.length && <option value="">{loading ? "불러오는 중…" : "볼 수 있는 진동 센서가 없습니다"}</option>}
+          {vibDevices.map((d) => (
+            <option key={d.mac} value={d.mac}>
+              {deviceLabel(d.displayName, d.mac)} · {sensorKind(d)}
+            </option>
+          ))}
+        </select>
+        <select value={type} aria-label="센서 종류" style={{ marginBottom: 5 }} onChange={(e) => setParams({ domain: "vib", mac, type: e.target.value, tab })}>
+          {typeOptions.map((t) => (
+            <option key={t} value={t}>
+              {t === "ADXL" ? "ADXL 3축 (X·Y·Z 세트)" : "PIEZO 1축 (패킷)"}
+            </option>
+          ))}
+        </select>
+        <span className="grow" />
+        {trail}
+        {status?.vibAutoInfer && (
+          <span
+            className="chip"
+            style={{ marginBottom: 7 }}
+            title={`설비 정지 기준 SRSS < ${status.vibAutoInfer.minSrssMmS} mm/s. 정지 판정·미완성 세트 대기·이중 알람 연속 횟수는 설정 › 진단모델에서 바꿉니다.`}
+          >
+            자동 추론 {status.vibAutoInfer.enabled ? "켜짐" : "꺼짐"}
+          </span>
+        )}
+      </div>
+      {banner}
+      <ErrorBox error={models.error} onRetry={models.reload} />
       {!mac ? (
         <section className="card">
-          <Empty>진동 센서를 고르세요.</Empty>
+          <Empty>{loading ? "불러오는 중…" : "진동 센서를 고르세요."}</Empty>
         </section>
+      ) : tab === "data" ? (
+        <VibDataTab
+          key={`${mac}|${type}|${trainOf}`}
+          mac={mac}
+          type={type}
+          limits={status?.limits}
+          trainOf={trainOf ? { id: trainOf, name: typeModels.find((m) => m.id === trainOf)?.name || `#${trainOf}` } : null}
+          onClearTrainOf={() => setParams({ domain: "vib", mac, type, tab: "data" })}
+          onTrained={reloadAll}
+        />
+      ) : tab === "infer" ? (
+        <VibInferTab key={`${mac}|${type}|${goModel}`} mac={mac} type={type} readyModels={typeModels.filter((m) => m.status === "ready")} initialModel={goModel} />
       ) : (
-        <>
-          <VibModelsTable mac={mac} type={type} models={typeModels} activeId={activeId} error={models.error} onChanged={reloadAll} />
-          <VibSamples
-            key={`${mac}|${type}`}
-            mac={mac}
-            type={type}
-            readyModels={typeModels.filter((m) => m.status === "ready")}
-            limits={status?.limits}
-            onTrained={reloadAll}
-          />
-        </>
+        <VibModelsTable key={`${mac}|${type}`} mac={mac} type={type} models={typeModels} activeId={activeId} onChanged={reloadAll} />
       )}
     </div>
   );
 }
 
-// ---------------------------------------------------------------- 표본 목록 · 학습 · 수동 추론
-function VibSamples({
-  mac,
-  type,
-  readyModels,
-  limits,
-  onTrained,
-}: {
-  mac: string;
-  type: VibType;
-  readyModels: AiModel[];
-  limits?: { minTrainPackets: number; maxTrainPackets: number };
-  onTrained: () => void;
-}) {
-  const { canOperate } = useAuth();
+// ---------------------------------------------------------------- 표본 목록 공통(데이터 확인 · 추론 테스트)
+interface SampleFilter {
+  start: string;
+  end: string;
+  analyzed: string;
+  anomaly: string;
+  /** Phase F: 통계 제외 규칙에 걸린 표본 숨기기(기본 켬). */
+  hideExcluded: boolean;
+  page: number;
+  size: number;
+}
+
+const initialFilter = (): SampleFilter => ({ start: `${today(-7)}T00:00`, end: `${today()}T23:59`, analyzed: "", anomaly: "", hideExcluded: true, page: 1, size: 20 });
+
+const unitOf = (type: VibType) => (type === "ADXL" ? "세트" : "건");
+
+/** 표본 목록 조회 + 체크 선택 상태. `extra`는 탭별 추가 조회 조건, `maxPick`은 '조건 전체 선택' 상한. */
+function useVibSamples(mac: string, type: VibType, initial: SampleFilter, extra: { trainOf?: number; manualModel?: number }, maxPick?: number) {
   const toast = useToast();
-  const [f, setF] = useState({ start: `${today(-7)}T00:00`, end: `${today()}T23:59`, analyzed: "", anomaly: "", hideExcluded: true, page: 1, size: 20 });
-  const q = { mac, sensorType: type, ...f, hideExcluded: f.hideExcluded ? 1 : 0 };
-  const list = useLoad((signal) => api.get<Paged<VibSampleRow>>(`/api/models/vib-samples${qs(q)}`, { signal }), [JSON.stringify(q)]);
+  const [f, setF] = useState<SampleFilter>(initial);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focus, setFocus] = useState<VibSampleRow | null>(null);
-  const [training, setTraining] = useState(false);
-  const [modelId, setModelId] = useState(0);
-  const [results, setResults] = useState<Record<string, { score: number; anomaly: boolean; detail: VibInferDetail | null; srssMms: number; idle: boolean }>>({});
-  const { busy, run } = useAction();
+  const q = { mac, sensorType: type, ...f, hideExcluded: f.hideExcluded ? 1 : 0, ...extra };
+  const list = useLoad((signal) => api.get<Paged<VibSampleRow>>(`/api/models/vib-samples${qs(q)}`, { signal }), [JSON.stringify(q)]);
   const rows = list.data?.rows || [];
-  const min = limits?.minTrainPackets ?? 5;
-  const max = limits?.maxTrainPackets ?? 500;
-  const unit = type === "ADXL" ? "세트" : "건";
 
-  useEffect(() => {
-    if (!readyModels.find((m) => m.id === modelId)) setModelId(readyModels[0]?.id ?? 0);
-  }, [readyModels, modelId]);
-
+  const toggle = (keys: string[], on: boolean) => {
+    const next = new Set(selected);
+    keys.forEach((k) => (on ? next.add(k) : next.delete(k)));
+    setSelected(next);
+  };
   const selectAll = async () => {
     try {
       const res = await api.get<{ total: number; limit: number; ids: [string, string][] }>(`/api/models/vib-samples${qs({ ...q, ids: 1 })}`);
-      setSelected(new Set(res.ids.map((r) => r[0])));
-      if (res.total > res.limit) toast.info(`조건에 맞는 ${res.total}${unit} 중 최근 ${res.limit}${unit}만 골랐습니다.`);
+      const picked = res.ids.slice(0, maxPick ?? res.ids.length).map((r) => r[0]);
+      setSelected(new Set(picked));
+      if (res.total > picked.length) toast.info(`조건에 맞는 ${res.total}${unitOf(type)} 중 최근 ${picked.length}${unitOf(type)}만 골랐습니다.`);
     } catch (err) {
       toast.error(err);
     }
   };
-
-  const inferSelected = async () => {
-    const keys = [...selected].slice(0, MAX_BATCH_INFER);
-    const next = { ...results };
-    let fail = 0;
-    await run(async () => {
-      for (const k of keys) {
-        try {
-          const body = type === "ADXL" ? { modelId, mac, setKey: k } : { modelId, packetId: Number(k) };
-          const r = await api.post<{ score: number; anomaly: boolean; detail: VibInferDetail | null; srssMms: number; idle: boolean }>("/api/models/infer", body);
-          next[k] = r;
-        } catch {
-          fail++;
-        }
-      }
-      setResults({ ...next });
-      return true;
-    }, `${keys.length - fail}${unit} 추론했습니다${fail ? ` (실패 ${fail})` : ""}.`);
+  return {
+    f,
+    setF,
+    list,
+    rows,
+    selected,
+    toggle,
+    clear: () => setSelected(new Set()),
+    selectAll,
+    // 목록을 다시 읽으면 고른 표본도 새 값(테스트 점수 등)으로 보인다.
+    focus: focus && (rows.find((r) => r.sampleKey === focus.sampleKey) || focus),
+    setFocus,
   };
+}
+type VibSampleList = ReturnType<typeof useVibSamples>;
+
+/** 표본 목록 조회용 필터 바(기간, 자동 추론 여부, 판정, 통계 제외 숨기기, 쪽 크기). */
+function VibFilterBar({ f, onChange }: { f: SampleFilter; onChange: (f: SampleFilter) => void }) {
+  const set = (part: Partial<SampleFilter>) => onChange({ ...f, ...part, page: 1 });
+  return (
+    <div className="row">
+      <label className="field">
+        <span>시작</span>
+        <input type="datetime-local" step={1} value={f.start} onChange={(e) => set({ start: e.target.value })} />
+      </label>
+      <label className="field">
+        <span>끝</span>
+        <input type="datetime-local" step={1} value={f.end} onChange={(e) => set({ end: e.target.value })} />
+      </label>
+      <label className="field">
+        <span>자동 추론</span>
+        <select value={f.analyzed} onChange={(e) => set({ analyzed: e.target.value })}>
+          <option value="">전체</option>
+          <option value="Y">추론됨</option>
+          <option value="N">미추론</option>
+        </select>
+      </label>
+      <label className="field">
+        <span>판정</span>
+        <select value={f.anomaly} onChange={(e) => set({ anomaly: e.target.value })}>
+          <option value="">전체</option>
+          <option value="Y">이상</option>
+          <option value="N">정상</option>
+        </select>
+      </label>
+      <label className="check" title="데이터 분석·통계 화면에서 통계 제외로 표시한 표본(이상·정비·이동 전 데이터)을 목록에서 뺍니다.">
+        <input type="checkbox" checked={f.hideExcluded} onChange={(e) => set({ hideExcluded: e.target.checked })} />
+        통계 제외 데이터 숨기기
+      </label>
+      <label className="field">
+        <span>쪽 크기</span>
+        <select value={f.size} onChange={(e) => set({ size: Number(e.target.value) })}>
+          {[10, 20, 50, 100].map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
+}
+
+/** 표본 표(체크·수신 시각·표본 번호는 공통, 나머지 열은 탭이 `columns`로 정한다) + 페이지 이동. */
+function VibSampleTable({ type, s, columns }: { type: VibType; s: VibSampleList; columns: { head: string; num?: boolean; cell: (r: VibSampleRow) => ReactNode }[] }) {
+  return (
+    <>
+      <ErrorBox error={s.list.error} onRetry={s.list.reload} />
+      <div className="table-wrap" style={{ maxHeight: 560, marginTop: 8 }}>
+        <table className="data">
+          <thead>
+            <tr>
+              <th>
+                <input
+                  type="checkbox"
+                  title="이 쪽 전체"
+                  checked={!!s.rows.length && s.rows.every((r) => s.selected.has(r.sampleKey))}
+                  onChange={(e) => s.toggle(s.rows.map((r) => r.sampleKey), e.target.checked)}
+                />
+              </th>
+              <th>수신 시각</th>
+              <th>{type === "ADXL" ? "세트" : "패킷"}</th>
+              {columns.map((c) => (
+                <th key={c.head} className={c.num ? "num" : undefined}>
+                  {c.head}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {s.rows.map((r) => (
+              <tr key={r.sampleKey} className={`click${s.focus?.sampleKey === r.sampleKey ? " sel" : ""}`} onClick={() => s.setFocus(r)}>
+                <td onClick={(e) => e.stopPropagation()}>
+                  <input type="checkbox" checked={s.selected.has(r.sampleKey)} onChange={(e) => s.toggle([r.sampleKey], e.target.checked)} />
+                </td>
+                <td>
+                  {fmtTime(r.receivedAt)}
+                  {!!r.excluded && (
+                    <span className="chip off small" style={{ marginLeft: 6 }} title="통계 제외 규칙에 걸린 표본">
+                      통계 제외
+                    </span>
+                  )}
+                </td>
+                <td className="mono small">{type === "ADXL" ? `${r.xId}/${r.yId}/${r.zId}` : r.packetId}</td>
+                {columns.map((c) => (
+                  <td key={c.head} className={c.num ? "num" : undefined}>
+                    {c.cell(r)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!s.rows.length && <Empty>{s.list.loading ? "불러오는 중…" : `조건에 맞는 ${type === "ADXL" ? "ADXL 세트(X·Y·Z 모두 수신)가" : "PIEZO 패킷이"} 없습니다.`}</Empty>}
+      </div>
+      <Pager page={s.list.data?.page || 1} pages={s.list.data?.pages || 1} onPage={(p) => s.setF({ ...s.f, page: p })} />
+    </>
+  );
+}
+
+function SampleHead({ type, row }: { type: VibType; row: VibSampleRow }) {
+  return (
+    <header className="card-head">
+      <h2>{fmtTime(row.receivedAt)}</h2>
+      <span className="muted small">
+        {type === "ADXL" ? `세트 ${row.setKey}` : `패킷 ${row.packetId}`} · {row.sampleRate ?? "-"} · {row.sampleCount ?? "-"}샘플
+      </span>
+    </header>
+  );
+}
+
+// ---------------------------------------------------------------- 데이터 확인
+/** '데이터 확인' 탭: 표본 목록과 자동 추론 결과를 보고, 정상 표본을 골라 모델을 만든다. */
+function VibDataTab({
+  mac,
+  type,
+  limits,
+  trainOf,
+  onClearTrainOf,
+  onTrained,
+}: {
+  mac: string;
+  type: VibType;
+  limits?: { minTrainPackets: number; maxTrainPackets: number };
+  trainOf: { id: number; name: string } | null;
+  onClearTrainOf: () => void;
+  onTrained: () => void;
+}) {
+  const { canOperate } = useAuth();
+  const [training, setTraining] = useState(false);
+  // 학습 데이터 보기: 기간 조건 없이 그 모델 학습 표본만
+  const [initial] = useState(() => (trainOf ? { ...initialFilter(), start: "", end: "" } : initialFilter()));
+  const s = useVibSamples(mac, type, initial, { trainOf: trainOf?.id });
+  const min = limits?.minTrainPackets ?? 5;
+  const max = limits?.maxTrainPackets ?? 500;
+  const unit = unitOf(type);
 
   return (
     <div className="model-two-col">
       <section className="card">
-        <header className="card-head">
-          <h2>{type === "ADXL" ? "ADXL 세트" : "PIEZO 패킷"}</h2>
-          <span className="muted small">정상 운전 데이터로 학습합니다. 설비 정지(유휴) 표본은 학습·자동 추론에서 자동으로 빠집니다.</span>
-        </header>
-        <div className="row">
-          <label className="field">
-            <span>시작</span>
-            <input type="datetime-local" step={1} value={f.start} onChange={(e) => setF({ ...f, start: e.target.value, page: 1 })} />
-          </label>
-          <label className="field">
-            <span>끝</span>
-            <input type="datetime-local" step={1} value={f.end} onChange={(e) => setF({ ...f, end: e.target.value, page: 1 })} />
-          </label>
-          <label className="field">
-            <span>자동 추론</span>
-            <select value={f.analyzed} onChange={(e) => setF({ ...f, analyzed: e.target.value, page: 1 })}>
-              <option value="">전체</option>
-              <option value="Y">추론됨</option>
-              <option value="N">미추론</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>판정</span>
-            <select value={f.anomaly} onChange={(e) => setF({ ...f, anomaly: e.target.value, page: 1 })}>
-              <option value="">전체</option>
-              <option value="Y">이상</option>
-              <option value="N">정상</option>
-            </select>
-          </label>
-          <label className="check" title="데이터 분석·통계 화면에서 통계 제외로 표시한 표본(이상·정비·이동 전 데이터)을 목록에서 뺍니다.">
-            <input type="checkbox" checked={f.hideExcluded} onChange={(e) => setF({ ...f, hideExcluded: e.target.checked, page: 1 })} />
-            통계 제외 데이터 숨기기
-          </label>
-        </div>
-        <ErrorBox error={list.error} onRetry={list.reload} />
-        <div className="row center" style={{ margin: "8px 0" }}>
+        {trainOf && (
+          <div className="note row center">
+            <b>모델 '{trainOf.name}' 학습에 쓰인 표본만 보는 중</b>
+            <span className="grow" />
+            <button type="button" className="ghost small" onClick={onClearTrainOf}>
+              전체 표본 보기
+            </button>
+          </div>
+        )}
+        <VibFilterBar f={s.f} onChange={s.setF} />
+        <div className="row center" style={{ margin: "8px 0 0" }}>
           <span className="muted small">
-            전체 {list.data?.total ?? 0}
-            {unit} · 선택 {selected.size}
+            전체 {s.list.data?.total ?? 0}
+            {unit} · 선택 {s.selected.size}
             {unit}
           </span>
           <span className="grow" />
-          <button type="button" className="small ghost" onClick={() => void selectAll()}>
+          <button type="button" className="small ghost" onClick={() => void s.selectAll()}>
             조건 전체 선택
           </button>
-          <button type="button" className="small ghost" disabled={!selected.size} onClick={() => setSelected(new Set())}>
+          <button type="button" className="small ghost" disabled={!s.selected.size} onClick={s.clear}>
             선택 해제
           </button>
           {canOperate && (
-            <>
-              <button type="button" className="small" disabled={selected.size < min || selected.size > max} title={`학습은 ${min}~${max}${unit}`} onClick={() => setTraining(true)}>
-                선택으로 모델 만들기
-              </button>
-              <select value={modelId} disabled={!readyModels.length} onChange={(e) => setModelId(Number(e.target.value))}>
-                {!readyModels.length && <option value={0}>사용 가능한 {type} 모델 없음</option>}
-                {readyModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
-              <button type="button" className="small ghost" disabled={busy || !modelId || !selected.size} title={`한 번에 최대 ${MAX_BATCH_INFER}${unit}`} onClick={() => void inferSelected()}>
-                선택 추론
-              </button>
-            </>
+            <button
+              type="button"
+              className="small"
+              disabled={s.selected.size < min || s.selected.size > max}
+              title={`학습은 ${min}~${max}${unit}. 정상 운전 데이터로 고르세요. 설비 정지 표본은 학습에서 자동으로 빠집니다.`}
+              onClick={() => setTraining(true)}
+            >
+              선택으로 모델 만들기
+            </button>
           )}
         </div>
-        <div className="table-wrap" style={{ maxHeight: 560 }}>
-          <table className="data">
-            <thead>
-              <tr>
-                <th />
-                <th>수신 시각</th>
-                <th>{type === "ADXL" ? "세트" : "패킷"}</th>
-                <th className="num">배율</th>
-                <th>판정</th>
-                <th>축별 배율</th>
-                <th>테스트</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => {
-                const t = results[r.sampleKey];
-                return (
-                  <tr key={r.sampleKey} className={`click${focus?.sampleKey === r.sampleKey ? " sel" : ""}`} onClick={() => setFocus(r)}>
-                    <td onClick={(e) => e.stopPropagation()}>
-                      <input
-                        type="checkbox"
-                        checked={selected.has(r.sampleKey)}
-                        onChange={(e) => {
-                          const next = new Set(selected);
-                          if (e.target.checked) next.add(r.sampleKey);
-                          else next.delete(r.sampleKey);
-                          setSelected(next);
-                        }}
-                      />
-                    </td>
-                    <td>
-                      {fmtTime(r.receivedAt)}
-                      {!!r.excluded && (
-                        <span className="chip off small" style={{ marginLeft: 6 }} title="통계 제외 규칙에 걸린 표본">
-                          통계 제외
-                        </span>
-                      )}
-                    </td>
-                    <td className="mono small">{type === "ADXL" ? `${r.xId}/${r.yId}/${r.zId}` : r.packetId}</td>
-                    <td className="num">{num(r.score, 2)}</td>
-                    <td>{verdict(r.anomaly)}</td>
-                    <td>
-                      <AxisRatioBars detail={r.detailJson} compact />
-                    </td>
-                    <td>
-                      {t ? (
-                        <span title={`SRSS ${num(t.srssMms, 2)} mm/s${t.idle ? " (설비 정지로 판단됨)" : ""}`}>
-                          {verdict(t.anomaly)} {num(t.score, 2)}
-                          {t.idle && <span className="muted small"> 정지</span>}
-                        </span>
-                      ) : (
-                        <span className="muted">-</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          {!rows.length && <Empty>{list.loading ? "불러오는 중…" : `조건에 맞는 ${type} ${unit === "세트" ? "세트(X·Y·Z 모두 수신)" : "패킷"}가 없습니다.`}</Empty>}
-        </div>
-        <Pager page={list.data?.page || 1} pages={list.data?.pages || 1} onPage={(p) => setF({ ...f, page: p })} />
+        <VibSampleTable
+          type={type}
+          s={s}
+          columns={[
+            { head: "배율", num: true, cell: (r) => num(r.score, 2) },
+            { head: "판정", cell: (r) => verdict(r.anomaly) },
+            { head: "모델", cell: (r) => <span className="muted">{r.modelName || "-"}</span> },
+          ]}
+        />
       </section>
-      <VibSampleDetail mac={mac} type={type} row={focus} test={focus ? results[focus.sampleKey] : undefined} />
+      <VibSampleDetail mac={mac} type={type} row={s.focus} />
       {training && (
         <VibTrainModal
           mac={mac}
           type={type}
-          keys={[...selected]}
+          keys={[...s.selected]}
           onClose={() => setTraining(false)}
           onStarted={() => {
             setTraining(false);
@@ -356,21 +429,12 @@ function VibSamples({
   );
 }
 
-function VibSampleDetail({
-  mac,
-  type,
-  row,
-  test,
-}: {
-  mac: string;
-  type: VibType;
-  row: VibSampleRow | null;
-  test?: { score: number; anomaly: boolean; detail: VibInferDetail | null; srssMms: number; idle: boolean };
-}) {
+/** 고른 표본의 최근 자동 추론 축별 배율과 추론 이력(자동·수동). */
+function VibSampleDetail({ mac, type, row }: { mac: string; type: VibType; row: VibSampleRow | null }) {
   const hist = useLoad(
     (signal) =>
       row
-        ? api.get<{ rows: { id: number; source: string; score: number; threshold: number; anomaly: boolean; detailJson: VibInferDetail | null; createdAt: string; modelName: string }[] }>(
+        ? api.get<{ rows: { id: number; source: string; score: number; threshold: number; anomaly: boolean; createdAt: string; modelName: string }[] }>(
             `/api/models/vib-samples/history${qs(type === "ADXL" ? { mac, setKey: row.setKey } : { packetId: row.packetId })}`,
             { signal },
           )
@@ -380,30 +444,18 @@ function VibSampleDetail({
   if (!row) {
     return (
       <section className="card">
-        <Empty>표본을 고르면 축별 이상 기여도와 추론 이력을 보여 줍니다.</Empty>
+        <Empty>표본을 누르면 축별 이상 기여도와 추론 이력을 보여 줍니다.</Empty>
       </section>
     );
   }
   return (
     <section className="card" style={{ minWidth: 0 }}>
-      <header className="card-head">
-        <h2>{fmtTime(row.receivedAt)}</h2>
-        <span className="muted small">
-          {type === "ADXL" ? `세트 ${row.setKey}` : `패킷 ${row.packetId}`} · {row.sampleRate ?? "-"} · {row.sampleCount ?? "-"}샘플
-        </span>
-      </header>
-      {test && (
-        <div className="note">
-          <b>방금 테스트</b>: {verdict(test.anomaly)} 배율 {num(test.score, 2)} · SRSS {num(test.srssMms, 2)} mm/s{test.idle ? " (설비 정지로 판단되는 표본)" : ""}
-          <div style={{ marginTop: 6 }}>
-            <AxisRatioBars detail={test.detail} />
-          </div>
-        </div>
-      )}
-      <h3 className="small">최근 자동 추론 축별 배율 (1.0 = 축 임계치)</h3>
+      <SampleHead type={type} row={row} />
+      <h3 className="small">최근 자동 추론 축별 배율</h3>
       <AxisRatioBars detail={row.detailJson} />
+      <div className="muted small">{RATIO_NOTE}</div>
       <h3 className="small" style={{ marginTop: 12 }}>
-        추론 이력
+        이 표본의 추론 이력
       </h3>
       <ErrorBox error={hist.error} onRetry={hist.reload} />
       <div className="table-wrap">
@@ -432,6 +484,210 @@ function VibSampleDetail({
         {!hist.loading && !hist.data?.rows.length && <Empty>추론 이력이 없습니다.</Empty>}
       </div>
     </section>
+  );
+}
+
+// ---------------------------------------------------------------- 추론 테스트
+/** '추론 테스트' 탭: 준비된 모델로 1건 또는 체크한 표본(최대 50)을 수동 추론하고, 수동 테스트 이력을 조회·삭제한다. */
+function VibInferTab({ mac, type, readyModels, initialModel }: { mac: string; type: VibType; readyModels: AiModel[]; initialModel: number }) {
+  const { canOperate } = useAuth();
+  const toast = useToast();
+  const [picked, setPicked] = useState(initialModel);
+  const modelId = (readyModels.find((m) => m.id === picked) || readyModels[0])?.id ?? 0;
+  const [initial] = useState(initialFilter);
+  const s = useVibSamples(mac, type, initial, { manualModel: modelId || undefined }, MAX_BATCH_INFER);
+  // SRSS·설비 정지 여부는 추론 응답에만 있어, 이 화면에서 방금 돌린 결과만 기억한다.
+  const [runInfo, setRunInfo] = useState<Record<string, { srssMms: number; idle: boolean }>>({});
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const history = useLoad(
+    (signal) => api.get<Paged<InferHistoryRow>>(`/api/models/history${qs({ mac, domain: "vibration", source: "manual", size: 50 })}`, { signal }),
+    [mac],
+  );
+  const unit = unitOf(type);
+  const focus = s.focus;
+  const info = focus ? runInfo[`${modelId}|${focus.sampleKey}`] : undefined;
+
+  const runInfer = async (keys: string[]) => {
+    if (!modelId || !keys.length || keys.length > MAX_BATCH_INFER) return;
+    setProgress({ done: 0, total: keys.length });
+    const next: typeof runInfo = {};
+    let failed = 0;
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      try {
+        next[`${modelId}|${k}`] = await api.post<{ srssMms: number; idle: boolean }>("/api/models/infer", type === "ADXL" ? { modelId, mac, setKey: k } : { modelId, packetId: Number(k) });
+      } catch (err) {
+        failed += 1;
+        if (failed === 1) toast.error(err);
+      }
+      setProgress({ done: i + 1, total: keys.length });
+    }
+    setProgress(null);
+    setRunInfo((cur) => ({ ...cur, ...next }));
+    s.list.reload();
+    history.reload();
+    if (!failed) toast.ok(`${keys.length}${unit} 추론을 마쳤습니다.`);
+    else if (failed < keys.length) toast.info(`${keys.length - failed}${unit} 추론, ${failed}${unit} 실패했습니다.`);
+  };
+
+  const removeHistory = async (id?: number) => {
+    if (!window.confirm(id ? "이 테스트 이력을 삭제할까요?" : "이 센서의 진동 수동 테스트 이력을 모두 삭제할까요? (ADXL·PIEZO 모두)")) return;
+    try {
+      const res = await api.post<{ deleted: number }>("/api/models/history/delete", id ? { ids: [id] } : { mac, domain: "vibration", all: true });
+      toast.ok(`${res.deleted}건을 삭제했습니다.`);
+      s.list.reload();
+      history.reload();
+    } catch (err) {
+      toast.error(err);
+    }
+  };
+
+  return (
+    <div className="model-two-col">
+      <section className="card">
+        <div className="row" style={{ marginBottom: 8 }}>
+          <label className="field grow">
+            <span>테스트 모델</span>
+            <select value={modelId} onChange={(e) => setPicked(Number(e.target.value))}>
+              {!readyModels.length && <option value={0}>사용 가능한 {type} 모델이 없습니다</option>}
+              {readyModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} · {ALGORITHM_LABEL[m.modelArch || ""] || m.modelArch} · 임계 배율 {num(m.threshold, 2)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {canOperate && (
+            <>
+              <button type="button" className="ghost" disabled={!!progress || !modelId || !focus} onClick={() => focus && void runInfer([focus.sampleKey])} title="목록에서 누른 표본 1개">
+                고른 데이터 1{unit} 추론
+              </button>
+              <button
+                type="button"
+                disabled={!!progress || !modelId || !s.selected.size || s.selected.size > MAX_BATCH_INFER}
+                title={`한 번에 최대 ${MAX_BATCH_INFER}${unit}`}
+                onClick={() => void runInfer([...s.selected])}
+              >
+                {progress ? `추론 중 ${progress.done}/${progress.total}` : `체크한 ${s.selected.size}${unit} 일괄 추론`}
+              </button>
+            </>
+          )}
+        </div>
+        <VibFilterBar f={s.f} onChange={s.setF} />
+        <div className="row center" style={{ margin: "8px 0 0" }}>
+          <span className="muted small">
+            전체 {s.list.data?.total ?? 0}
+            {unit} · 체크 {s.selected.size}
+            {unit} (최대 {MAX_BATCH_INFER})
+          </span>
+          <span className="grow" />
+          <button type="button" className="small ghost" onClick={() => void s.selectAll()}>
+            조건 전체 선택
+          </button>
+          <button type="button" className="small ghost" disabled={!s.selected.size} onClick={s.clear}>
+            선택 해제
+          </button>
+        </div>
+        {progress && (
+          <div className="progress" style={{ marginTop: 8 }}>
+            <i style={{ width: `${(progress.done / progress.total) * 100}%` }} />
+          </div>
+        )}
+        <VibSampleTable
+          type={type}
+          s={s}
+          columns={[
+            { head: "테스트 배율", num: true, cell: (r) => num(r.tScore, 2) },
+            { head: "판정", cell: (r) => verdict(r.tAnomaly) },
+            { head: "테스트 시각", cell: (r) => <span className="muted">{fmtTime(r.tAt)}</span> },
+          ]}
+        />
+      </section>
+      <div className="page" style={{ minWidth: 0 }}>
+        <section className="card">
+          {!focus ? (
+            <Empty>표본을 누르면 고른 모델의 테스트 결과를 축별로 보여 줍니다.</Empty>
+          ) : (
+            <>
+              <SampleHead type={type} row={focus} />
+              {focus.tAt ? (
+                <>
+                  <p style={{ margin: "0 0 8px" }}>
+                    {verdict(focus.tAnomaly)} · 배율 <b>{num(focus.tScore, 2)}</b> (임계 {num(focus.tThreshold, 2)}) · {fmtTime(focus.tAt)}
+                    {info && (
+                      <span className="muted small">
+                        {" "}
+                        · SRSS {num(info.srssMms, 2)} mm/s{info.idle ? " (설비 정지로 판단되는 표본)" : ""}
+                      </span>
+                    )}
+                  </p>
+                  <AxisRatioBars detail={focus.tDetail} />
+                  <div className="muted small">{RATIO_NOTE}</div>
+                </>
+              ) : (
+                <Empty>이 모델로 테스트한 결과가 없습니다.</Empty>
+              )}
+            </>
+          )}
+        </section>
+        <section className="card">
+          <header className="card-head">
+            <h2>테스트 이력</h2>
+            <span className="muted small">{history.data?.total ?? 0}건</span>
+            {canOperate && (
+              <span className="card-actions">
+                <button type="button" className="small danger" disabled={!history.data?.total} onClick={() => void removeHistory()}>
+                  모두 삭제
+                </button>
+              </span>
+            )}
+          </header>
+          <ErrorBox error={history.error} onRetry={history.reload} />
+          <div className="table-wrap" style={{ maxHeight: 360 }}>
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>테스트 시각</th>
+                  <th>종류</th>
+                  <th>모델</th>
+                  <th className="num">배율</th>
+                  <th>판정</th>
+                  <th>축별 배율</th>
+                  <th>실행자</th>
+                  {canOperate && <th />}
+                </tr>
+              </thead>
+              <tbody>
+                {(history.data?.rows || []).map((h) => (
+                  <tr key={h.id}>
+                    <td>{fmtTime(h.createdAt)}</td>
+                    <td className="small">{h.setKey ? "ADXL" : "PIEZO"}</td>
+                    <td>
+                      {h.modelName}
+                      {h.modelDeleted ? <span className="muted small"> (삭제됨)</span> : null}
+                    </td>
+                    <td className="num">{num(h.score, 2)}</td>
+                    <td>{verdict(h.anomaly)}</td>
+                    <td>
+                      <AxisRatioBars detail={h.detailJson} compact />
+                    </td>
+                    <td className="muted">{h.createdByName || "-"}</td>
+                    {canOperate && (
+                      <td>
+                        <button type="button" className="small ghost" onClick={() => void removeHistory(h.id)}>
+                          삭제
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!history.loading && !history.data?.rows.length && <Empty>수동 테스트 이력이 없습니다.</Empty>}
+          </div>
+        </section>
+      </div>
+    </div>
   );
 }
 
@@ -509,14 +765,12 @@ function VibModelsTable({
   type,
   models,
   activeId,
-  error,
   onChanged,
 }: {
   mac: string;
   type: VibType;
   models: AiModel[];
   activeId: number | null;
-  error: unknown;
   onChanged: () => void;
 }) {
   const { canOperate } = useAuth();
@@ -540,7 +794,6 @@ function VibModelsTable({
           </button>
         )}
       </header>
-      <ErrorBox error={error} />
       <div className="table-wrap">
         <table className="data">
           <thead>
@@ -581,7 +834,7 @@ function VibModelsTable({
             ))}
           </tbody>
         </table>
-        {!models.length && <Empty>{type} 진동 모델이 없습니다. 아래 목록에서 정상 표본을 골라 만드세요.</Empty>}
+        {!models.length && <Empty>{type} 진동 모델이 없습니다. '데이터 확인' 탭에서 정상 표본을 골라 만드세요.</Empty>}
       </div>
       {detailId && <VibModelDetail id={detailId} onClose={() => setDetailId(null)} onChanged={onChanged} />}
     </section>
@@ -589,11 +842,12 @@ function VibModelsTable({
 }
 
 function VibModelDetail({ id, onClose, onChanged }: { id: number; onClose: () => void; onChanged: () => void }) {
-  const { canOperate } = useAuth();
+  const { canOperate, hasPage } = useAuth();
   const detail = useLoad((signal) => api.get<AiModelDetail>(`/api/models/${id}`, { signal }), [id]);
   const [name, setName] = useState("");
   const [threshold, setThreshold] = useState("");
   const { busy, run } = useAction();
+  const navigate = useNavigate();
   const m = detail.data;
   useEffect(() => {
     if (m) {
@@ -688,6 +942,19 @@ function VibModelDetail({ id, onClose, onChanged }: { id: number; onClose: () =>
             <dd>{m.appliedDevices.length ? m.appliedDevices.map((d) => d.displayName || d.mac).join(", ") : "없음"}</dd>
           </dl>
           {scores.length > 0 && <GraphCard title="검증 정상 표본 배율" series={scores} xLabel="표본" yLabel="배율" height={220} />}
+          <div className="muted small">특징은 학습 때의 필터·창·g 환산 설정으로 고정되어, 통계 설정을 바꿔도 이 모델의 판정 기준은 바뀌지 않습니다.</div>
+          <div className="row">
+            {hasPage("models.data") && (
+              <button type="button" className="ghost small" onClick={() => (onClose(), navigate(vibUrl({ mac: m.mac, type: m.sensorType, tab: "data", trainOf: m.id })))}>
+                학습 데이터 보기
+              </button>
+            )}
+            {m.status === "ready" && hasPage("models.infer") && (
+              <button type="button" className="ghost small" onClick={() => (onClose(), navigate(vibUrl({ mac: m.mac, type: m.sensorType, tab: "infer", model: m.id })))}>
+                추론 테스트로 이동
+              </button>
+            )}
+          </div>
           {canOperate && (
             <div className="row">
               <label className="field grow">

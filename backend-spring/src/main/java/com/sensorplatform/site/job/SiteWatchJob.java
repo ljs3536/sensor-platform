@@ -85,6 +85,15 @@ public class SiteWatchJob {
         return new CycleResult(status, detail);
     }
 
+    /** 통지 대상: 위험·AI 이상·미수신. 사용자가 정지했거나 수신 이력이 없는 센서의 미수신은 통지하지 않는다. */
+    private static boolean needsNotice(SiteEvent ev) {
+        return switch (ev.state()) {
+            case "alarm", "ai_warn" -> true;
+            case "lost" -> "lost".equals(ev.link());
+            default -> false;
+        };
+    }
+
     /** 수신기 연결 상태에서 센서 전체를 1회 점검하고 전이 이벤트를 돌려준다. */
     List<SiteEvent> checkOnce() {
         LocalDateTime now = LocalDateTime.now(clock);
@@ -94,7 +103,7 @@ public class SiteWatchJob {
         }
         List<SiteEvent> events = store.recordSiteStates(evaluated, now, historyKeepDays);
         for (SiteEvent ev : events) {
-            if (!ev.state().equals("alarm") && !ev.state().equals("lost") && !ev.state().equals("ai_warn")) continue;
+            if (!needsNotice(ev)) continue;
             for (AlertNotifier n : notifiers) {
                 try {
                     n.notify(ev);

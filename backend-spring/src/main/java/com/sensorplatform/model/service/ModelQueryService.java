@@ -64,7 +64,7 @@ public interface ModelQueryService {
     PageResponse<InferHistoryVO> listInferHistory(InferHistorySearchVO search, int page, int size);
 
     /** 수동 추론 이력 삭제(자동 이력은 보호). 삭제 건수를 돌려준다. */
-    int deleteManualHistory(Collection<Long> ids, String mac, Long modelId, boolean isAdmin, Collection<String> allowedMacs);
+    int deleteManualHistory(Collection<Long> ids, String mac, Long modelId, String domain, boolean isAdmin, Collection<String> allowedMacs);
 
     /** 진동 표본(PIEZO 패킷 / ADXL 세트) 페이지 */
     PageResponse<VibSampleVO> listVibSamples(SampleSearchVO search, int page, int size);

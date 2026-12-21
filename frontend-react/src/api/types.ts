@@ -48,8 +48,8 @@ export interface Me {
 
 // ---------------------------------------------------------------- 센서 현황 · 평면도 · 알림 이벤트
 
-/** 센서 현황 판정 상태 코드(심각도 순: alarm > lost > warn > late > caution > good > ok > idle). */
-export type SiteStateName = "alarm" | "lost" | "warn" | "ai_warn" | "late" | "caution" | "good" | "ok" | "idle";
+/** 센서 현황 판정 상태 코드(심각도 순: alarm > lost > warn > ai_warn > caution > good > ok). */
+export type SiteStateName = "alarm" | "lost" | "warn" | "ai_warn" | "caution" | "good" | "ok";
 
 /** 센서 현황 대시보드용 단일 센서 상태 요약 DTO(`GET /api/site/status`). */
 export interface SiteSensor {
@@ -304,6 +304,12 @@ export interface VibSampleRow {
   inferAt: string | null;
   detailJson: VibInferDetail | null;
   modelName: string | null;
+  /** 추론 테스트 탭: `manualModel`로 지정한 모델의 최신 수동 추론 결과(없으면 null). */
+  tScore?: number | null;
+  tThreshold?: number | null;
+  tAnomaly?: boolean | null;
+  tAt?: string | null;
+  tDetail?: VibInferDetail | null;
 }
 
 export interface VibAutoInferSettings {

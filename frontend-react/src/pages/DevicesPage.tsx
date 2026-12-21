@@ -562,7 +562,7 @@ function VibModelCard({ device, onSaved }: { device: Device; onSaved: () => void
     <section className="card">
       <header className="card-head">
         <h2>진동 AI 자동 추론</h2>
-        <Link className="small" to="/models?domain=vib">
+        <Link className="small" to={`/models?domain=vib&mac=${encodeURIComponent(device.mac)}`}>
           진동 진단모델 →
         </Link>
       </header>

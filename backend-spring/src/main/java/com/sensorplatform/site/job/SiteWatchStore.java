@@ -39,9 +39,23 @@ public interface SiteWatchStore {
         /** 상태 전이: since 갱신 + 이력 기록 + 이벤트. */
         CHANGED;
 
-        /** @param prevState 이전 상태({@code null}이면 처음 본 센서) */
-        public static Transition of(String prevState, String state) {
+        /**
+         * @param prevState 이전 상태({@code null}이면 처음 본 센서)
+         * @param prevLink  이전 연결 상태
+         */
+        public static Transition of(String prevState, String prevLink, String state, String link) {
             if (prevState == null) return NEW;
+            // 없어진 상태(확인 불가·지연)로 저장돼 있던 행: 이름만 바뀐 경우는 알림 없이 새 상태로 옮긴다
+            if (prevState.equals("idle") && (state.equals("ok") || state.equals("good")
+                    || (state.equals("lost") && !"lost".equals(link)))) {
+                return SILENT;
+            }
+            if (prevState.equals("late")) prevState = "ok";
+            // 정지 중(또는 수신 이력 없음)이던 센서가 켜진 뒤 수신이 끊긴 경우: 둘 다 미수신이지만 새로 알려야 한다
+            if (prevState.equals("lost") && state.equals("lost") && "lost".equals(link)
+                    && ("stopped".equals(prevLink) || "none".equals(prevLink))) {
+                return CHANGED;
+            }
             if (!prevState.equals(state)
                     && (prevState.equals("ok") || prevState.equals("good"))
                     && (state.equals("ok") || state.equals("good"))) {

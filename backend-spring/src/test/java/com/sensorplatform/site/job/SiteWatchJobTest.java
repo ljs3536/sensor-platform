@@ -46,6 +46,7 @@ class SiteWatchJobTest {
     /** site_state를 메모리에 두는 저장소. 전이 규칙은 운영 구현과 같은 {@link SiteWatchStore.Transition}. */
     static final class MemStore implements SiteWatchStore {
         final Map<String, String> state = new HashMap<>();
+        final Map<String, String> link = new HashMap<>();
         final List<SiteEvent> history = new ArrayList<>();
         List<SiteRow> rows = new ArrayList<>();
         RuntimeException failFetch;
@@ -61,7 +62,7 @@ class SiteWatchJobTest {
             List<SiteEvent> events = new ArrayList<>();
             for (SensorState s : states) {
                 String prev = state.get(s.mac());
-                Transition t = Transition.of(prev, s.state());
+                Transition t = Transition.of(prev, link.put(s.mac(), s.link()), s.state(), s.link());
                 state.put(s.mac(), s.state());
                 if (t == Transition.CHANGED) {
                     SiteEvent e = new SiteEvent(history.size() + 1, s.mac(), s.name(), s.kind(), prev, s.state(),
@@ -133,6 +134,23 @@ class SiteWatchJobTest {
         assertEquals("lost", notified.get(1).state());
         assertEquals(List.of("ok", "ok", "ok"), beats.statuses);
         assertEquals("{\"events\":1}", beats.details.get(2));
+    }
+
+    /** 일부러 정지한 센서는 미수신으로 보이되 통지하지 않고, 다시 켰는데 수신이 없으면 통지한다. */
+    @Test
+    void stoppedSensorIsNotNotifiedUntilRestartedWithoutData() {
+        SiteWatchJob job = job();
+        store.rows = List.of(vib("V1", "2026-12-15 09:59:50", 1.0));
+        job.runCycle();
+        store.rows = List.of(new SiteRow("V1", "V1", NOW.minusMinutes(20), "PIEZO", Map.of("SENSING_PERIOD", "60", "MODE", "2"),
+                4.5, null, null, 1.0, null, null, List.of()));
+        job.runCycle();
+        assertEquals("lost", store.state.get("V1"));
+        assertEquals(List.of(), notified);
+        store.rows = List.of(vib("V1", "2026-12-15 09:40:00", 1.0));
+        job.runCycle();
+        job.runCycle();
+        assertEquals(1, notified.size(), "정지 해제 후 미수신은 한 번만 통지");
     }
 
     @Test

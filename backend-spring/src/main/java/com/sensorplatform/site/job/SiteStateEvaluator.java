@@ -17,18 +17,18 @@ import java.util.Map;
  * 그대로 옮긴 순수 함수다(DB·시계 접근 없음). 같은 입력에 같은 결과가 나오는지는
  * {@code SiteStateEvaluatorTest}의 Python 정답 파일 교차 테스트로 확인한다.
  * <ul>
- *   <li>link: {@code ok · late · lost · stopped · offline · none · unknown}</li>
- *   <li>진동 state 우선순위: {@code alarm > lost > warn > ai_warn > late > caution > good > ok > idle}</li>
+ *   <li>link: {@code ok · lost · stopped}(사용자가 정지) {@code · none}(수신 이력 없음) {@code · offline}(수신기 끊김)</li>
+ *   <li>state는 link가 {@code ok}가 아니면 모두 {@code lost}(미수신)이고, 이유는 link로 구분한다.</li>
+ *   <li>진동 state 우선순위: {@code alarm > lost > warn > ai_warn > caution > good > ok}</li>
  *   <li>진동 AI({@code ai}, Phase E 이중 알람): ISO SRSS 알람({@code alarm})과 별도 지표. 최근 진동 자동 추론이 연속
  *       {@code vibAiStreakLimit}회 이상이면 {@code over} → ISO가 위험·경고가 아니어도 state를 {@code ai_warn}으로 올린다.</li>
- *   <li>초음파 state 우선순위: {@code alarm > lost > late > good > ok > idle}</li>
+ *   <li>초음파 state 우선순위: {@code alarm > lost > good > ok}</li>
  * </ul>
  */
 public final class SiteStateEvaluator {
 
-    /** 연결 판정 배수: 기대 간격 × 1 + 30초 이내 ok, × 2 + 30초 이내 late, 초과 lost. */
-    static final double LINK_OK_FACTOR = 1.0;
-    static final double LINK_LATE_FACTOR = 2.0;
+    /** 연결 판정 배수: 기대 간격 × 2 + 30초 이내 ok, 초과 lost. */
+    static final double LINK_OK_FACTOR = 2.0;
     static final double LINK_GRACE_S = 30.0;
     /** 초음파: 이 시간(초) 안의 연속 수신은 같은 측정 1회. */
     static final double SAME_MEASURE_S = 2.0;
@@ -36,6 +36,8 @@ public final class SiteStateEvaluator {
     static final int MIN_MEASURES = 3;
     /** 기대 간격 최소값(초). */
     static final double MIN_INTERVAL_S = 60.0;
+    /** 설정 주기도 없고 수신 횟수도 적어 간격을 모를 때 쓰는 기본 간격(초). */
+    static final double DEFAULT_INTERVAL_S = 3600.0;
 
     private SiteStateEvaluator() {}
 
@@ -140,7 +142,8 @@ public final class SiteStateEvaluator {
         Map<String, Object> config = row.config() == null ? Map.of() : row.config();
         LocalDateTime last = row.lastAt();
         Double ageS = last == null ? null : Math.max(0.0, seconds(last, now));
-        Double interval = expectedInterval(row.recentTimes(), config);
+        Double known = expectedInterval(row.recentTimes(), config);
+        double interval = known == null ? DEFAULT_INTERVAL_S : known;
 
         // 1) 연결(link)
         String link;
@@ -150,12 +153,8 @@ public final class SiteStateEvaluator {
             link = "stopped";
         } else if (ageS == null) {
             link = "none";
-        } else if (interval == null) {
-            link = "unknown";
         } else if (ageS <= interval * LINK_OK_FACTOR + LINK_GRACE_S) {
             link = "ok";
-        } else if (ageS <= interval * LINK_LATE_FACTOR + LINK_GRACE_S) {
-            link = "late";
         } else {
             link = "lost";
         }
@@ -178,10 +177,8 @@ public final class SiteStateEvaluator {
             else alarm = Boolean.TRUE.equals(row.aiAnomaly()) ? "over" : "good";
 
             if (alarm.equals("over")) state = "alarm";
-            else if (link.equals("lost")) state = "lost";
-            else if (link.equals("late")) state = "late";
-            else if (link.equals("ok")) state = alarm.equals("good") ? "good" : "ok";
-            else state = "idle";
+            else if (!link.equals("ok")) state = "lost";
+            else state = alarm.equals("good") ? "good" : "ok";
             ai = "na";
         } else {
             Map<String, Object> zones = StatsService.zoneBounds(row.limitMmS(), row.goodMmS(), row.cautionMmS());
@@ -196,15 +193,12 @@ public final class SiteStateEvaluator {
             }
 
             if (alarm.equals("over")) state = "alarm";
-            else if (link.equals("lost")) state = "lost";
+            else if (!link.equals("ok")) state = "lost";
             else if (alarm.equals("warn")) state = "warn";
             else if (ai.equals("over")) state = "ai_warn";
-            else if (link.equals("late")) state = "late";
-            else if (link.equals("ok")) {
-                if (alarm.equals("caution")) state = "caution";
-                else if (alarm.equals("good")) state = "good";
-                else state = "ok";
-            } else state = "idle";
+            else if (alarm.equals("caution")) state = "caution";
+            else if (alarm.equals("good")) state = "good";
+            else state = "ok";
         }
 
         return new SensorState(

@@ -65,6 +65,25 @@ public class VibSampleVO {
     /** 모델 이름 */
     private String modelName;
 
+    /** 수동 테스트 점수(배율) */
+    private Double tScore;
+
+    /** 수동 테스트 임계값 */
+    private Double tThreshold;
+
+    /** 수동 테스트 이상 여부 */
+    private Boolean tAnomaly;
+
+    /** 수동 테스트 시각 */
+    private Date tAt;
+
+    /** 수동 테스트 채널별 설명 */
+    private Object tDetail;
+
+    /** 수동 테스트 채널별 설명 JSON 원문(DB) */
+    @JsonIgnore
+    private String tDetailRaw;
+
     @JsonProperty("xId")
     public Long getXId() {
         return xId;
@@ -93,5 +112,55 @@ public class VibSampleVO {
     @JsonProperty("zId")
     public void setZId(Long zId) {
         this.zId = zId;
+    }
+
+    @JsonProperty("tScore")
+    public Double getTScore() {
+        return tScore;
+    }
+
+    @JsonProperty("tScore")
+    public void setTScore(Double tScore) {
+        this.tScore = tScore;
+    }
+
+    @JsonProperty("tThreshold")
+    public Double getTThreshold() {
+        return tThreshold;
+    }
+
+    @JsonProperty("tThreshold")
+    public void setTThreshold(Double tThreshold) {
+        this.tThreshold = tThreshold;
+    }
+
+    @JsonProperty("tAnomaly")
+    public Boolean getTAnomaly() {
+        return tAnomaly;
+    }
+
+    @JsonProperty("tAnomaly")
+    public void setTAnomaly(Boolean tAnomaly) {
+        this.tAnomaly = tAnomaly;
+    }
+
+    @JsonProperty("tAt")
+    public Date getTAt() {
+        return tAt;
+    }
+
+    @JsonProperty("tAt")
+    public void setTAt(Date tAt) {
+        this.tAt = tAt;
+    }
+
+    @JsonProperty("tDetail")
+    public Object getTDetail() {
+        return tDetail;
+    }
+
+    @JsonProperty("tDetail")
+    public void setTDetail(Object tDetail) {
+        this.tDetail = tDetail;
     }
 }

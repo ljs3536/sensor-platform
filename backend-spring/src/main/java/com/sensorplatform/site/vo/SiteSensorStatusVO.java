@@ -81,10 +81,10 @@ public class SiteSensorStatusVO {
     /** 주의 상한 */
     private Double cautionMmS;
 
-    /** 종합 상태(없으면 idle) */
+    /** 종합 상태(판정 전이면 lost) */
     private String state;
 
-    /** 연결 상태 */
+    /** 연결 상태(ok/lost/stopped 정지됨/none 수신 이력 없음/pending 판정 전) */
     private String link;
 
     /** 경보 상태 */

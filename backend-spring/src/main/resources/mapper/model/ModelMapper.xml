@@ -456,6 +456,9 @@
         <if test="modelId != null">
             AND model_id = #{modelId}
         </if>
+        <if test="domain != null and domain != ''">
+            AND sensor_domain = #{domain}
+        </if>
         <if test="!isAdmin">
             AND mac IN
             <foreach collection="allowedMacs" item="am" open="(" separator="," close=")">
@@ -529,7 +532,17 @@
     </select>
 
     <select id="selectVibSamples" parameterType="com.sensorplatform.model.vo.SampleSearchVO" resultType="com.sensorplatform.model.vo.VibSampleVO">
-        SELECT t.* FROM (<include refid="vibSampleJoined"/>) t
+        SELECT t.*
+        <if test="manualModel != null and manualModel &gt; 0">
+            , tm.score AS tScore, tm.threshold AS tThreshold, tm.anomaly AS tAnomaly, tm.created_at AS tAt, tm.detail_json AS tDetailRaw
+        </if>
+        FROM (<include refid="vibSampleJoined"/>) t
+        <if test="manualModel != null and manualModel &gt; 0">
+            LEFT JOIN ai_infer tm ON tm.id = (
+                SELECT MAX(y.id) FROM ai_infer y
+                WHERE y.sensor_domain = 'vibration' AND y.source = 'manual' AND y.mac = #{mac} AND y.model_id = #{manualModel}
+                  AND <choose><when test="sensorType == 'ADXL'">y.set_key = t.setKey</when><otherwise>y.packet_id = t.packetId</otherwise></choose>)
+        </if>
         <include refid="vibSampleWhere"/>
         ORDER BY t.receivedAt DESC, t.packetId DESC
         LIMIT #{limit} OFFSET #{offset}

@@ -59,15 +59,23 @@ export const STATE_LABEL: Record<string, string> = {
   lost: "미수신",
   warn: "경고",
   ai_warn: "AI 이상",
-  late: "지연",
   caution: "주의",
   good: "양호",
   ok: "정상",
+  // 지금은 쓰지 않는 상태. 예전 알림 이력을 표시할 때만 필요하다.
+  late: "지연",
   idle: "확인 불가",
 };
 
+/** 미수신인 이유(`link`) 표시. 실제 수신 끊김(`lost`)은 상태 이름으로 충분해 넣지 않는다. */
+export const LINK_NOTE: Record<string, string> = {
+  stopped: "정지됨",
+  none: "수신 이력 없음",
+  pending: "판정 전",
+};
+
 /** 센서 상태의 심각도 우선순위 순서(DDL 2장 4번 기준). */
-export const STATE_ORDER = ["alarm", "lost", "warn", "ai_warn", "late", "caution", "good", "ok", "idle"];
+export const STATE_ORDER = ["alarm", "lost", "warn", "ai_warn", "caution", "good", "ok"];
 
 /** 기본 시스템 역할 코드 → 한글 표시명 폴백 매핑(동적 역할명이 없을 때 사용). */
 export const ROLE_LABEL: Record<string, string> = {

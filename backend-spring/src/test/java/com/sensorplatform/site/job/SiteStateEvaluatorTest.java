@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
  * Python {@code site_watch_worker.evaluate_sensor_state} → Java {@link SiteStateEvaluator} 이전 검증.
  * <ul>
  *   <li>{@code test_phase2.test_site_watch_vibration_and_ultrasonic_states} 3개 시나리오 재현</li>
- *   <li>Python이 만든 정답 파일 600건(tests/make_site_watch_golden.py)과 kind·state·link·alarm 완전 일치</li>
+ *   <li>Python이 만든 정답 파일 600건(tests/make_site_watch_golden.py)과 kind·state·link·alarm 일치(없앤 상태인 지연·확인 불가는 새 규칙으로 바꿔 비교)</li>
  * </ul>
  */
 class SiteStateEvaluatorTest {
@@ -66,7 +66,32 @@ class SiteStateEvaluatorTest {
         SensorState s = SiteStateEvaluator.evaluate(
                 row("V1", "PIEZO", "2026-12-15 09:59:59.000", Map.of("SENSING_PERIOD", "60"), 4.5, 1.0, null, null), false, NOW);
         assertEquals("offline", s.link());
-        assertEquals("idle", s.state());
+        assertEquals("lost", s.state());
+    }
+
+    /** 지연 단계는 없다: 기대 간격 × 2 + 30초까지 정상, 넘으면 미수신. */
+    @Test
+    void withinTwiceIntervalIsStillReceiving() {
+        Map<String, Object> cfg = Map.of("SENSING_PERIOD", "60");
+        SensorState ok = SiteStateEvaluator.evaluate(row("V1", "ADXL", "2026-12-15 09:57:30.000", cfg, 4.5, 2.0, null, null), true, NOW);
+        assertEquals("ok", ok.link());
+        assertEquals("caution", ok.state(), "예전에는 '지연'에 가려지던 진동 구간이 보인다");
+        SensorState lost = SiteStateEvaluator.evaluate(row("V1", "ADXL", "2026-12-15 09:57:29.000", cfg, 4.5, 2.0, null, null), true, NOW);
+        assertEquals("lost", lost.state());
+    }
+
+    /** 확인 불가 상태는 없다: 정지·수신 이력 없음은 미수신(link로 구분), 주기를 모르면 1시간으로 본다. */
+    @Test
+    void formerlyUnknownCasesAreDecided() {
+        SensorState stopped = SiteStateEvaluator.evaluate(
+                row("S1", "PIEZO", "2026-12-15 09:59:50.000", Map.of("MODE", 2, "SENSING_PERIOD", "60"), 4.5, 1.0, null, null), true, NOW);
+        assertEquals("lost/stopped", stopped.state() + "/" + stopped.link());
+        SensorState none = SiteStateEvaluator.evaluate(row("S2", null, null, Map.of(), null, null, null, null), true, NOW);
+        assertEquals("lost/none", none.state() + "/" + none.link());
+        assertEquals("ok", SiteStateEvaluator.evaluate(
+                row("S3", "PIEZO", "2026-12-15 08:00:00.000", Map.of(), null, null, null, null), true, NOW).state());
+        assertEquals("lost", SiteStateEvaluator.evaluate(
+                row("S3", "PIEZO", "2026-12-15 07:59:00.000", Map.of(), null, null, null, null), true, NOW).state());
     }
 
     @Test
@@ -101,13 +126,25 @@ class SiteStateEvaluatorTest {
 
     @Test
     void transitionRulesMatchRecordSiteStates() {
-        assertEquals(Transition.NEW, Transition.of(null, "ok"));
-        assertEquals(Transition.SILENT, Transition.of("ok", "good"));
-        assertEquals(Transition.SILENT, Transition.of("good", "ok"));
-        assertEquals(Transition.SAME, Transition.of("ok", "ok"));
-        assertEquals(Transition.SAME, Transition.of("lost", "lost"));
-        assertEquals(Transition.CHANGED, Transition.of("good", "lost"));
-        assertEquals(Transition.CHANGED, Transition.of("late", "ok"));
+        assertEquals(Transition.NEW, Transition.of(null, null, "ok", "ok"));
+        assertEquals(Transition.SILENT, Transition.of("ok", "ok", "good", "ok"));
+        assertEquals(Transition.SILENT, Transition.of("good", "ok", "ok", "ok"));
+        assertEquals(Transition.SAME, Transition.of("ok", "ok", "ok", "ok"));
+        assertEquals(Transition.SAME, Transition.of("lost", "lost", "lost", "lost"));
+        assertEquals(Transition.CHANGED, Transition.of("good", "ok", "lost", "lost"));
+        // 미수신 센서를 정지시킨 것은 새 소식이 아니지만, 정지를 풀었는데 수신이 없으면 알려야 한다
+        assertEquals(Transition.SAME, Transition.of("lost", "lost", "lost", "stopped"));
+        assertEquals(Transition.CHANGED, Transition.of("lost", "stopped", "lost", "lost"));
+    }
+
+    @Test
+    void removedStatesMoveWithoutFalseEvents() {
+        assertEquals(Transition.SILENT, Transition.of("idle", "none", "lost", "none"));
+        assertEquals(Transition.SILENT, Transition.of("idle", "unknown", "ok", "ok"));
+        assertEquals(Transition.CHANGED, Transition.of("idle", "none", "alarm", "ok"));
+        assertEquals(Transition.CHANGED, Transition.of("idle", "stopped", "lost", "lost"));
+        assertEquals(Transition.SAME, Transition.of("late", "late", "ok", "ok"));
+        assertEquals(Transition.CHANGED, Transition.of("late", "late", "lost", "lost"));
     }
 
     // ---- Python 정답 파일 교차 검증 ----
@@ -127,11 +164,26 @@ class SiteStateEvaluatorTest {
             Map<String, Object> in = Values.asMap(c.get("input"));
             Map<String, Object> exp = Values.asMap(c.get("expected"));
             SensorState got = SiteStateEvaluator.evaluate(toRow(in), Boolean.TRUE.equals(c.get("receiverOn")), now);
-            String want = exp.get("kind") + "/" + exp.get("state") + "/" + exp.get("link") + "/" + exp.get("alarm") + "/" + exp.get("mac");
+            String[] want2 = currentRule(exp, Values.toLdt(in.get("last_at")), now);
+            String want = exp.get("kind") + "/" + want2[0] + "/" + want2[1] + "/" + exp.get("alarm") + "/" + exp.get("mac");
             String have = got.kind() + "/" + got.state() + "/" + got.link() + "/" + got.alarm() + "/" + got.mac();
             if (!want.equals(have)) mismatches.add(in.get("mac") + ": python=" + want + " java=" + have);
         }
         assertEquals(List.of(), mismatches);
+    }
+
+    /** Python 정답(지연·확인 불가가 있던 시절)의 state·link를 현재 규칙으로 옮긴다. */
+    private static String[] currentRule(Map<String, Object> exp, LocalDateTime lastAt, LocalDateTime now) {
+        String state = String.valueOf(exp.get("state"));
+        String link = String.valueOf(exp.get("link"));
+        String alarm = String.valueOf(exp.get("alarm"));
+        if (link.equals("late")) link = "ok";
+        if (link.equals("unknown")) link = lastAt.plusSeconds(2 * 3600 + 30).isBefore(now) ? "lost" : "ok";
+        if (!state.equals("alarm")) {
+            if (!link.equals("ok")) state = "lost";
+            else if (state.equals("late") || state.equals("idle")) state = alarm.equals("good") || alarm.equals("caution") ? alarm : "ok";
+        }
+        return new String[] {state, link};
     }
 
     @SuppressWarnings("unchecked")

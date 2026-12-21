@@ -87,7 +87,7 @@ public class SiteServiceImpl implements SiteService {
         }
 
         List<SiteSensorStatusVO> rows = siteMapper.selectSiteStatusSensors(user.isAdmin(), allowed);
-        // JSON 컬럼을 객체로 풀고 상태(idle/ok/warn/alarm 등)별 건수를 집계한다.
+        // JSON 컬럼을 객체로 풀고 상태(lost/ok/warn/alarm 등)별 건수를 집계한다.
         Map<String, Integer> byState = new LinkedHashMap<>();
         for (SiteSensorStatusVO r : rows) {
             r.setKindView(parseJson(r.getKindViewJson()));
@@ -95,7 +95,15 @@ public class SiteServiceImpl implements SiteService {
             r.setConfigPayload(parseJson(r.getConfigPayloadJson()));
             r.setVibAiDetail(parseJson(r.getVibAiDetailJson()));
             if (r.getAiState() == null) r.setAiState("na");
-            if (r.getState() == null) r.setState("idle");
+            if (r.getState() == null) {
+                // 등록 직후라 아직 감시 작업이 판정하지 않은 센서
+                r.setState("lost");
+                r.setLink("pending");
+            } else if ("idle".equals(r.getState())) {
+                r.setState("lost"); // 없어진 상태(확인 불가)로 저장된 행. 다음 감시 주기에 새 상태로 바뀐다
+            } else if ("late".equals(r.getState())) {
+                r.setState("ok");
+            }
             byState.merge(r.getState(), 1, Integer::sum);
         }
         SiteCounts counts = new SiteCounts();

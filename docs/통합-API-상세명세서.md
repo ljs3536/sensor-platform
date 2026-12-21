@@ -156,7 +156,7 @@
 | `DELETE /api/models/{id}` | `ADMIN`, `OPERATOR` | `status='training'`이면 `409 Conflict`. DB 삭제(`device_active_model` CASCADE로 기본 모델 복귀, `ai_infer.model_id` SET NULL 보존) → `sensor-ai` 모델 파일 삭제 위임 + `audit_log` |
 | `POST /api/models/infer` | `ADMIN`, `OPERATOR` | `{modelId, packetId?, setKey?}` — MAC 권한 검증 → Java DSP로 `preprocessConfig` 특징 배열 추출 → `sensor-ai` 추론 호출 → **Spring이 `ai_infer(source='manual', detail_json)` 직접 INSERT** |
 | `GET /api/models/history` | 전체 | 추론 이력 페이지 조회 (`?sensorDomain=&mac=&source=&page=&size=`, 축별/대역별 기여도 `detailJson` 포함) |
-| `POST /api/models/history/delete` | `ADMIN`, `OPERATOR` | 수동(`source='manual'`) 테스트 이력 삭제 (할당 MAC만) |
+| `POST /api/models/history/delete` | `ADMIN`, `OPERATOR` | 수동(`source='manual'`) 테스트 이력 삭제 (할당 MAC만). `{ids}` 또는 `{mac, modelId?, domain?, all:true}`, `domain`(`ultrasonic`/`vibration`)을 생략하면 구분 없이 삭제 |
 
 ### 1.8 통합 통계 · 통계 제외 관리 · CSV 가져오기 (`/api/stats`, `/api/import`)
 

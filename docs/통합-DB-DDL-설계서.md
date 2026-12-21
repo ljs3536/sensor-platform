@@ -32,8 +32,10 @@
    - 모든 MAC 컬럼(FK 참조 컬럼 포함)을 **`VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin`**으로 통일한다(대소문자 엄격 구분 + 인덱스 경량화). 모든 앱도 저장 전 `TRIM + UPPER` 정규화를 수행한다.
 3. **`updated_at` 자동 갱신:** MariaDB `DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)`를 사용한다.
 4. **센서 종류별 `site_state.state` 값:**
-   - **진동 (`PIEZO`, `ADXL`) 8종:** `alarm`(위험) > `lost`(미수신) > `warn`(경고) > `late`(지연) > `caution`(주의) > `good`(양호) > `ok`(정상) > `idle`(확인 불가)
-   - **초음파 (`ULTRASONIC`) 6종:** `alarm`(위험) > `lost`(미수신) > `late`(지연) > `good`(양호) > `ok`(정상) > `idle`(확인 불가)
+   - **진동 (`PIEZO`, `ADXL`) 7종:** `alarm`(위험) > `lost`(미수신) > `warn`(경고) > `ai_warn`(AI 이상) > `caution`(주의) > `good`(양호) > `ok`(정상)
+   - **초음파 (`ULTRASONIC`) 4종:** `alarm`(위험) > `lost`(미수신) > `good`(양호) > `ok`(정상)
+   - **미수신의 이유는 `site_state.link`로 구분한다:** `lost`(기대 간격 × 2 + 30초를 넘김) · `stopped`(사용자가 정지) · `none`(수신 이력 없음). 알림은 `lost`만 보낸다. 간격을 알 수 없는 센서는 1시간으로 본다.
+   - 예전 상태 `late`(지연)·`idle`(확인 불가)는 없앴다(2026-12-21). `site_state_history`의 과거 행에만 남아 있을 수 있다.
 5. **`measurement` 제외 컬럼:** 기존 `web_db`에 있던 `unit`, `notes` 컬럼은 실제 화면·집계에서 사용하지 않아 의도적으로 제외한다.
 6. **`ai_model.file_key` 단일 규칙:** 공용 기본 모델은 `'default'` 고정. 신규 학습 모델은 Spring이 `INSERT` 시 UUID 기반 **`m_<32자리 소문자 hex>`**를 즉시 생성해 넣는다(2단계 UPDATE 없음).
 7. **Spring Session 설정:** Flyway 스키마와 충돌하지 않도록 Spring 설정에 **`spring.session.jdbc.initialize-schema=never`**를 반드시 지정한다.

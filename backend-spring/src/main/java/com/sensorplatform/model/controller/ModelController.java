@@ -489,7 +489,7 @@ public class ModelController {
         return query.listInferHistory(search, page, Math.max(1, Math.min(200, size)));
     }
 
-    /** 수동(source='manual') 테스트 이력만 삭제. {ids[]} 또는 {mac, modelId?, all:true}. 비관리자는 할당 MAC 이력만. */
+    /** 수동(source='manual') 테스트 이력만 삭제. {ids[]} 또는 {mac, modelId?, domain?, all:true}. 비관리자는 할당 MAC 이력만. */
     @PostMapping("/history/delete")
     public OkResponse deleteHistory(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -510,17 +510,22 @@ public class ModelController {
             throw ApiException.badRequest("전체 삭제는 mac을 지정해야 합니다.");
         }
         Long modelId = Values.optLong(body.getModelId(), "modelId");
+        String domain = Values.str(body.getDomain()).trim();
+        if (!domain.isEmpty() && !"ultrasonic".equals(domain) && !"vibration".equals(domain)) {
+            throw ApiException.badRequest("domain은 ultrasonic 또는 vibration이어야 합니다.");
+        }
         Set<String> allowed = Set.of();
         if (!user.isAdmin()) {
             allowed = access.allowedMacs(user);
             if (allowed.isEmpty()) return OkResponse.success().with("deleted", 0);
         }
-        int deleted = query.deleteManualHistory(ids, mac, modelId, user.isAdmin(), allowed);
+        int deleted = query.deleteManualHistory(ids, mac, modelId, domain, user.isAdmin(), allowed);
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("deleted", deleted);
         detail.put("ids", ids.size() > 50 ? ids.subList(0, 50) : ids);
         detail.put("all", all);
         detail.put("modelId", modelId);
+        if (!domain.isEmpty()) detail.put("domain", domain);
         audit.record(user, "INFER_HISTORY_DELETE", mac, detail, req);
         return OkResponse.success().with("deleted", deleted);
     }
@@ -541,6 +546,7 @@ public class ModelController {
             @RequestParam(defaultValue = "") String anomaly,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "10") int size,
+            @RequestParam(defaultValue = "0") long manualModel,
             @RequestParam(defaultValue = "0") long trainOf,
             @RequestParam(defaultValue = "0") int ids,
             @RequestParam(defaultValue = "1") int hideExcluded) {
@@ -556,6 +562,7 @@ public class ModelController {
         SampleSearchVO search = sampleSearch(norm, start, end, analyzed, anomaly, trainFilter, hide);
         search.setSensorType(type);
         if (ids != 0) return query.listVibSampleIds(search);
+        search.setManualModel(manualModel);
         return query.listVibSamples(search, page, Math.max(1, Math.min(100, size)));
     }
 

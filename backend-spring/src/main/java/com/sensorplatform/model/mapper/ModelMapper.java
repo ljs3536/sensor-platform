@@ -142,6 +142,7 @@ public interface ModelMapper {
             @Param("ids") Collection<Long> ids,
             @Param("mac") String mac,
             @Param("modelId") Long modelId,
+            @Param("domain") String domain,
             @Param("isAdmin") boolean isAdmin,
             @Param("allowedMacs") Collection<String> allowedMacs);
 

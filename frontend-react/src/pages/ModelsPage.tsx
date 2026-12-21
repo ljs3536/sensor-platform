@@ -1,5 +1,7 @@
 /**
- * 초음파 AI 진단모델 페이지 (`/models`, 기존 `model.html` 2-탭 + 모델 관리 이식).
+ * AI 진단모델 페이지 (`/models`, 기존 `model.html` 2-탭 + 모델 관리 이식).
+ * - 상단에서 초음파 AI / 진동 AI(`VibModelsPanel`)를 전환하며, 두 도메인 모두 같은 3개 탭·권한을 쓴다. 아래는 초음파 화면이다.
+ * - 도메인·탭·센서는 URL(`domain`, `tab`, `mac`)이 기준이라 링크·뒤로 가기가 그대로 동작한다.
  * - 담당 기능: 권한별 하위 탭(`models.data`, `models.infer`, `models.manage`) 가드,
  *   1) 데이터 확인(`DataTab`): 패킷 기간·점수·판정 필터, 패킷별 M·dB 그래프 및 dB 보정 접이식 패널, 체크 패킷으로 학습 시작
  *   2) 추론 테스트(`InferTab`): 준비된 모델로 1건 또는 최대 200건 일괄 수동 추론, 수동 테스트 이력 조회·삭제
@@ -11,7 +13,7 @@
  * - 주요 하위 컴포넌트: `TrainingBanner`, `PacketFilterBar`, `LayoutBar`, `DataTab`, `PacketView`,
  *   `TrainModal`, `InferTab`, `ModelsTab`, `ModelDetailModal`, `UltraDbEditor`.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, qs } from "../api/client";
 import type {
@@ -46,16 +48,16 @@ export default function ModelsPage() {
   const [params, setParams] = useSearchParams();
   const { devices } = useDevices();
   const ultra = devices.filter((d) => isUltra(sensorKind(d)));
-  const [mac, setMac] = useState(params.get("mac") || "");
+  // 진단 도메인: 초음파 AI / 진동 AI(별도 패널). 도메인을 오가도 각자 보던 센서를 기억한다.
+  const domain = params.get("domain") === "vib" ? "vib" : "ultra";
+  const last = useRef<{ ultra: Record<string, string>; vib: Record<string, string> }>({ ultra: {}, vib: {} });
+  const mac = domain === "vib" ? "" : params.get("mac") || ultra[0]?.mac || "";
   const allowedTabs: { id: Tab; label: string }[] = [
     ...(hasPage("models.data") ? [{ id: "data" as Tab, label: "데이터 확인" }] : []),
     ...(hasPage("models.infer") ? [{ id: "infer" as Tab, label: "추론 테스트" }] : []),
     ...(hasPage("models.manage") ? [{ id: "models" as Tab, label: "모델 관리" }] : []),
   ];
-  const initialTab = allowedTabs.find((t) => t.id === params.get("tab"))?.id || allowedTabs[0]?.id || "data";
-  const [tab, setTab] = useState<Tab>(initialTab);
-  // 진단 도메인: 초음파 AI(기존 화면) / 진동 AI(Phase E, 별도 패널)
-  const [domain, setDomain] = useState<"ultra" | "vib">(params.get("domain") === "vib" ? "vib" : "ultra");
+  const tab: Tab = allowedTabs.find((t) => t.id === params.get("tab"))?.id || allowedTabs[0]?.id || "data";
   const status = useLoad((signal) => api.get<ModelStatus>("/api/models/status", { signal }), []);
   const models = useLoad(
     (signal) => (mac ? api.get<{ items: AiModel[]; activeModelId: number | null }>(`/api/models?mac=${encodeURIComponent(mac)}`, { signal }) : Promise.resolve(null)),
@@ -67,8 +69,13 @@ export default function ModelsPage() {
   const goModel = Number(params.get("model") || 0);
 
   useEffect(() => {
-    if (!mac && ultra.length) setMac(ultra[0].mac);
-  }, [ultra, mac]);
+    const keep: Record<string, string> = {};
+    for (const k of ["mac", "type"]) {
+      const v = params.get(k);
+      if (v) keep[k] = v;
+    }
+    last.current[domain] = keep;
+  }, [params, domain]);
 
   usePolling(
     async () => {
@@ -80,13 +87,7 @@ export default function ModelsPage() {
     status.data?.job ? 2000 : 15000,
   );
 
-  const change = (next: { mac?: string; tab?: Tab }) => {
-    const m = next.mac ?? mac;
-    const t = next.tab ?? tab;
-    if (next.mac !== undefined) setMac(next.mac);
-    if (next.tab !== undefined) setTab(next.tab);
-    setParams({ mac: m, tab: t });
-  };
+  const change = (next: { mac?: string; tab?: Tab }) => setParams({ mac: next.mac ?? mac, tab: next.tab ?? tab });
 
   const ai = status.data?.aiServer;
   const job = status.data?.job;
@@ -102,10 +103,7 @@ export default function ModelsPage() {
           key={id}
           type="button"
           className={domain === id ? "active" : ""}
-          onClick={() => {
-            setDomain(id);
-            setParams(id === "vib" ? { domain: "vib" } : { mac, tab });
-          }}
+          onClick={() => id !== domain && setParams({ ...(id === "vib" ? { domain: "vib" } : {}), ...last.current[id], tab })}
         >
           {label}
         </button>
@@ -119,18 +117,36 @@ export default function ModelsPage() {
     </span>
   );
 
+  const tabButtons = (onTab: (t: Tab) => void) => (
+    <div className="underline-tabs">
+      {allowedTabs.map((t) => (
+        <button key={t.id} type="button" className={tab === t.id ? "active" : ""} onClick={() => onTab(t.id)}>
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+
   if (domain === "vib") {
     return (
-      <div className="page">
-        <div className="underline-tabbar">
-          {domainSwitch}
-          <span className="grow" />
-          {aiChip}
-        </div>
-        <ErrorBox error={status.error} />
-        {job && <TrainingBanner job={job} onCanceled={() => status.reload()} />}
-        <VibModelsPanel status={status.data} onStatusChanged={status.reload} />
-      </div>
+      <VibModelsPanel
+        tab={tab}
+        lead={
+          <>
+            {domainSwitch}
+            {tabButtons((t) => setParams({ domain: "vib", ...last.current.vib, tab: t }))}
+          </>
+        }
+        trail={aiChip}
+        banner={
+          <>
+            <ErrorBox error={status.error} />
+            {job && <TrainingBanner job={job} onCanceled={() => status.reload()} />}
+          </>
+        }
+        status={status.data}
+        onStatusChanged={status.reload}
+      />
     );
   }
 
@@ -138,13 +154,7 @@ export default function ModelsPage() {
     <div className="page">
       <div className="underline-tabbar">
         {domainSwitch}
-        <div className="underline-tabs">
-          {allowedTabs.map((t) => (
-            <button key={t.id} type="button" className={tab === t.id ? "active" : ""} onClick={() => change({ tab: t.id })}>
-              {t.label}
-            </button>
-          ))}
-        </div>
+        {tabButtons((t) => change({ tab: t }))}
         <select value={mac} style={{ marginBottom: 5, minWidth: 200 }} onChange={(e) => change({ mac: e.target.value })}>
           {!ultra.length && <option value="">볼 수 있는 초음파 센서가 없습니다</option>}
           {ultra.map((d) => (
@@ -713,7 +723,7 @@ function InferTab({
   );
   void limits;
   const history = useLoad(
-    (signal) => api.get<Paged<InferHistoryRow>>(`/api/models/history${qs({ mac, source: "manual", size: 50 })}`, { signal }),
+    (signal) => api.get<Paged<InferHistoryRow>>(`/api/models/history${qs({ mac, domain: "ultrasonic", source: "manual", size: 50 })}`, { signal }),
     [mac, tick],
   );
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -761,7 +771,7 @@ function InferTab({
   const removeHistory = async (all: boolean, ids?: number[]) => {
     if (!window.confirm(all ? "이 센서의 수동 테스트 이력을 모두 삭제할까요?" : `${ids?.length}건을 삭제할까요?`)) return;
     try {
-      const res = await api.post<{ deleted: number }>("/api/models/history/delete", all ? { mac, all: true } : { ids });
+      const res = await api.post<{ deleted: number }>("/api/models/history/delete", all ? { mac, domain: "ultrasonic", all: true } : { ids });
       toast.ok(`${res.deleted}건을 삭제했습니다.`);
       setTick((t) => t + 1);
     } catch (err) {

@@ -247,8 +247,8 @@ public class ModelQueryServiceImpl implements ModelQueryService {
     }
 
     @Override
-    public int deleteManualHistory(Collection<Long> ids, String mac, Long modelId, boolean isAdmin, Collection<String> allowedMacs) {
-        return modelMapper.deleteManualInferHistory(ids, mac, modelId, isAdmin, allowedMacs);
+    public int deleteManualHistory(Collection<Long> ids, String mac, Long modelId, String domain, boolean isAdmin, Collection<String> allowedMacs) {
+        return modelMapper.deleteManualInferHistory(ids, mac, modelId, domain, isAdmin, allowedMacs);
     }
 
     // ---------------- 진동 표본 ----------------
@@ -258,7 +258,10 @@ public class ModelQueryServiceImpl implements ModelQueryService {
         search.setLimit(size);
         search.setOffset(out.offset());
         List<VibSampleVO> rows = modelMapper.selectVibSamples(search);
-        for (VibSampleVO r : rows) r.setDetailJson(settings.parseJson(r.getDetailRaw()));
+        for (VibSampleVO r : rows) {
+            r.setDetailJson(settings.parseJson(r.getDetailRaw()));
+            r.setTDetail(settings.parseJson(r.getTDetailRaw()));
+        }
         out.setRows(rows);
         return out.with("sensorType", search.getSensorType());
     }

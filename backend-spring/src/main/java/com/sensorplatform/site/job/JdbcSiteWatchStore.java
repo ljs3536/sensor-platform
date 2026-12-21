@@ -127,14 +127,16 @@ public class JdbcSiteWatchStore implements SiteWatchStore {
         String cutoff = Values.fmt(now.minusDays(keepDays));
         return db.tx().execute(status -> {
             JdbcTemplate jdbc = db.jdbc().getJdbcTemplate();
-            Map<String, String> current = new HashMap<>();
-            jdbc.query("SELECT mac, state FROM site_state",
-                    rs -> { current.put(rs.getString("mac"), rs.getString("state")); });
+            Map<String, String[]> current = new HashMap<>();
+            jdbc.query("SELECT mac, state, link FROM site_state",
+                    rs -> { current.put(rs.getString("mac"), new String[] {rs.getString("state"), rs.getString("link")}); });
 
             List<SiteEvent> events = new ArrayList<>();
             for (SensorState s : states) {
-                String prev = current.get(s.mac());
-                switch (SiteWatchStore.Transition.of(prev, s.state())) {
+                String[] before = current.get(s.mac());
+                String prev = before == null ? null : before[0];
+                String prevLink = before == null ? null : before[1];
+                switch (SiteWatchStore.Transition.of(prev, prevLink, s.state(), s.link())) {
                     case NEW -> jdbc.update(
                             "INSERT INTO site_state (mac, state, link, alarm, ai, since, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                             s.mac(), s.state(), s.link(), s.alarm(), s.ai(), nowStr, nowStr);
