@@ -12,7 +12,6 @@
                r.is_system AS isSystem,
                r.is_admin AS isAdmin,
                r.can_operate AS canOperate,
-               r.allowed_pages AS allowedPagesJson,
                r.created_at AS createdAt,
                r.updated_at AS updatedAt,
                (SELECT COUNT(*) FROM app_user u WHERE u.role = r.code) AS userCount
@@ -27,11 +26,34 @@
                description,
                is_system AS isSystem,
                is_admin AS isAdmin,
-               can_operate AS canOperate,
-               allowed_pages AS allowedPagesJson
+               can_operate AS canOperate
         FROM app_role
         WHERE code = #{code}
     </select>
+
+    <!-- 전체 역할의 허용 페이지 행(app_role_page) 조회 -->
+    <select id="selectAllRolePages" resultType="com.sensorplatform.user.vo.RolePageVO">
+        SELECT role_code AS roleCode, page_key AS pageKey
+        FROM app_role_page
+    </select>
+
+    <!-- 역할 하나의 허용 페이지 키 조회 -->
+    <select id="selectPagesByRole" resultType="string">
+        SELECT page_key FROM app_role_page WHERE role_code = #{code}
+    </select>
+
+    <!-- 역할의 허용 페이지 전체 삭제(교체 전 단계) -->
+    <delete id="deleteRolePages">
+        DELETE FROM app_role_page WHERE role_code = #{code}
+    </delete>
+
+    <!-- 역할의 허용 페이지 일괄 등록 -->
+    <insert id="insertRolePages">
+        INSERT INTO app_role_page (role_code, page_key) VALUES
+        <foreach collection="pages" item="p" separator=",">
+            (#{code}, #{p})
+        </foreach>
+    </insert>
 
     <!-- 역할 코드 중복 확인 -->
     <select id="countRoleByCode" resultType="int">
@@ -45,21 +67,21 @@
 
     <!-- 사용자 정의 역할 신규 등록 (is_system=FALSE, is_admin=FALSE 고정) -->
     <insert id="insertRole" parameterType="com.sensorplatform.user.vo.RoleVO">
-        INSERT INTO app_role (code, name, description, is_system, is_admin, can_operate, allowed_pages)
-        VALUES (#{code}, #{name}, #{description}, FALSE, FALSE, #{canOperate}, #{allowedPagesJson})
+        INSERT INTO app_role (code, name, description, is_system, is_admin, can_operate)
+        VALUES (#{code}, #{name}, #{description}, FALSE, FALSE, #{canOperate})
     </insert>
 
-    <!-- 역할 이름·설명·조작 권한·허용 페이지 목록 갱신 -->
+    <!-- 역할 이름·설명·조작 권한 갱신(허용 페이지는 app_role_page에서 따로 교체, 수정 시각은 항상 갱신) -->
     <update id="updateRole" parameterType="com.sensorplatform.user.vo.RoleVO">
         UPDATE app_role
         SET name = #{name},
             description = #{description},
             can_operate = #{canOperate},
-            allowed_pages = #{allowedPagesJson}
+            updated_at = CURRENT_TIMESTAMP(3)
         WHERE code = #{code}
     </update>
 
-    <!-- 사용자 정의 역할 삭제 (is_system=FALSE 조건으로 기본 역할 삭제 차단) -->
+    <!-- 사용자 정의 역할 삭제 (is_system=FALSE 조건으로 기본 역할 삭제 차단, 허용 페이지는 FK CASCADE로 함께 삭제) -->
     <delete id="deleteRole">
         DELETE FROM app_role
         WHERE code = #{code}

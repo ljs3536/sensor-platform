@@ -26,12 +26,31 @@ export class ApiError extends Error {
 
 /** 401 응답 수신 시 실행할 전역 콜백(AuthProvider에서 등록). */
 let unauthorizedHandler: (() => void) | null = null;
+/** 403 FORBIDDEN_ROLE 응답·WS 4403 수신 시 권한 재조회 콜백(AuthProvider에서 등록). */
+let forbiddenRoleHandler: (() => void) | null = null;
 
 /**
  * 401 Unauthorized 응답 발생 시 호출될 전역 핸들러를 등록하거나 해제한다.
  */
 export function onUnauthorized(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
+}
+
+/**
+ * 403 FORBIDDEN_ROLE 또는 WebSocket 4403 감지 시 호출될 전역 핸들러를 등록하거나 해제한다.
+ */
+export function onForbiddenRole(handler: (() => void) | null): void {
+  forbiddenRoleHandler = handler;
+}
+
+/** WebSocket 등 HTTP 클라이언트 외부에서 401(세션 만료)을 알릴 때 호출한다. */
+export function notifyUnauthorized(): void {
+  if (unauthorizedHandler) unauthorizedHandler();
+}
+
+/** WebSocket 4403 등 HTTP 클라이언트 외부에서 역할 권한 변경을 알릴 때 호출한다. */
+export function notifyForbiddenRole(): void {
+  if (forbiddenRoleHandler) forbiddenRoleHandler();
 }
 
 /** 브라우저 쿠키 문자열(`document.cookie`)에서 지정한 이름의 쿠키 값을 디코딩해 읽는다. */
@@ -118,7 +137,13 @@ async function send<T>(method: string, path: string, body?: unknown, opts: Reque
   }
   // 세션 만료(401) 감지 시 quiet401이 아니면 전역 로그인 이동 핸들러 실행
   if (res.status === 401 && !opts.quiet401 && unauthorizedHandler) unauthorizedHandler();
-  if (!res.ok) throw await toError(res);
+  if (!res.ok) {
+    const err = await toError(res);
+    if (err.status === 403 && err.code === "FORBIDDEN_ROLE" && forbiddenRoleHandler) {
+      forbiddenRoleHandler();
+    }
+    throw err;
+  }
   // 204 No Content 또는 빈 본문은 undefined 반환
   if (res.status === 204) return undefined as T;
   const text = await res.text();

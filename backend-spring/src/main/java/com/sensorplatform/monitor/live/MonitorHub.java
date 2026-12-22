@@ -2,8 +2,13 @@ package com.sensorplatform.monitor.live;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sensorplatform.common.security.AppUserPrincipal;
+import com.sensorplatform.device.event.DeviceNameChangedEvent;
 import com.sensorplatform.monitor.service.MonitorService;
+import com.sensorplatform.site.event.SiteRecheckRequested;
+import com.sensorplatform.site.job.SiteWatchJob;
+import com.sensorplatform.user.event.AccessChangedEvent;
 import com.sensorplatform.user.service.AccessControlService;
+import com.sensorplatform.user.service.RoleService;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -18,8 +23,10 @@ import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.session.SessionRepository;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
@@ -92,8 +99,11 @@ public class MonitorHub implements DisposableBean {
 
     private final MonitorService monitor;
     private final AccessControlService access;
+    private final RoleService roleService;
     private final ObjectMapper mapper;
     private final SessionRepository<?> httpSessions;
+    private final Predicate<String> abnormalLinkCheck;
+    private final ApplicationEventPublisher eventPublisher;
     private final Map<String, LiveSession> sessions = new ConcurrentHashMap<>();
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "monitor-hub");
@@ -103,17 +113,30 @@ public class MonitorHub implements DisposableBean {
     private volatile long eventsReceived;
 
     @org.springframework.beans.factory.annotation.Autowired
-    public MonitorHub(MonitorService monitor, AccessControlService access, ObjectMapper mapper, SessionRepository<?> httpSessions) {
-        this(monitor, access, mapper, httpSessions, true);
+    public MonitorHub(MonitorService monitor, AccessControlService access, RoleService roleService,
+                      ObjectMapper mapper, SessionRepository<?> httpSessions,
+                      SiteWatchJob siteWatchJob, ApplicationEventPublisher eventPublisher) {
+        this(monitor, access, roleService, mapper, httpSessions,
+                siteWatchJob == null ? mac -> false : siteWatchJob::isLinkAbnormal, eventPublisher, true);
+    }
+
+    /** 단위 테스트 호환 생성자(권한·현장 이벤트 생략). */
+    MonitorHub(MonitorService monitor, AccessControlService access, ObjectMapper mapper, SessionRepository<?> httpSessions,
+               boolean startTimer) {
+        this(monitor, access, null, mapper, httpSessions, mac -> false, null, startTimer);
     }
 
     /** 단위 테스트는 {@code startTimer=false}로 만들고 {@link #flush(long)}를 직접 부른다. */
-    MonitorHub(MonitorService monitor, AccessControlService access, ObjectMapper mapper, SessionRepository<?> httpSessions,
-               boolean startTimer) {
+    MonitorHub(MonitorService monitor, AccessControlService access, RoleService roleService, ObjectMapper mapper,
+               SessionRepository<?> httpSessions, Predicate<String> abnormalLinkCheck,
+               ApplicationEventPublisher eventPublisher, boolean startTimer) {
         this.monitor = monitor;
         this.access = access;
+        this.roleService = roleService;
         this.mapper = mapper;
         this.httpSessions = httpSessions;
+        this.abnormalLinkCheck = abnormalLinkCheck == null ? mac -> false : abnormalLinkCheck;
+        this.eventPublisher = eventPublisher;
         if (startTimer) timer.scheduleWithFixedDelay(this::flushSafely, FLUSH_MS, FLUSH_MS, TimeUnit.MILLISECONDS);
     }
 
@@ -124,7 +147,8 @@ public class MonitorHub implements DisposableBean {
     }
 
     void open(WebSocketSession ws, AppUserPrincipal user, String httpSessionId, long now) {
-        Set<String> allowed = user.isAdmin() ? null : access.allowedMacs(user);
+        boolean admin = roleService != null ? roleService.isAdmin(user) : user.isAdmin();
+        Set<String> allowed = admin ? null : access.allowedMacs(user);
         sessions.put(ws.getId(), new LiveSession(ws, user, httpSessionId, allowed, now));
     }
 
@@ -158,6 +182,38 @@ public class MonitorHub implements DisposableBean {
         return null;
     }
 
+    /** 장치 이름이 바뀌면(커밋 뒤) 열린 모든 화면에 전체 스냅샷을 바로 다시 보낸다. */
+    @TransactionalEventListener(fallbackExecution = true)
+    public void onDeviceNameChanged(DeviceNameChangedEvent e) {
+        for (LiveSession s : sessions.values()) {
+            synchronized (s) {
+                s.stateDirty = true;
+                s.lastStateAt = 0;
+            }
+        }
+    }
+
+    /**
+     * 사용자·그룹·역할·세션 권한이 바뀌면(커밋 뒤) 대상 세션의 권한·세션 확인 시각을 초기화한다.
+     * 다음 전송 회차(250ms 이내)에 만료 세션(4401)·권한 회수(4403)·허용 MAC 축소를 즉시 반영한다.
+     */
+    @TransactionalEventListener(fallbackExecution = true)
+    public void onAccessChanged(AccessChangedEvent e) {
+        if (e == null) return;
+        for (LiveSession s : sessions.values()) {
+            if (!e.matches(s.user.getUsername())) continue;
+            synchronized (s) {
+                s.allowedAt = 0;
+                s.sessionCheckedAt = 0;
+                s.lastStateAt = 0;
+                s.stateDirty = true;
+                // 권한 축소 직전 250ms 이내 쌓여 있던 이전 범위 버퍼가 새어 나가지 않게 비운다.
+                s.chips.clear();
+                s.logs.clear();
+            }
+        }
+    }
+
     /** 클라이언트 요청에 대한 응답(pong·error). 허브 전송과 같은 직렬화 경로(decorator)를 쓴다. */
     void reply(WebSocketSession ws, Map<String, Object> msg) {
         LiveSession s = sessions.get(ws.getId());
@@ -180,9 +236,17 @@ public class MonitorHub implements DisposableBean {
     public void onEvents(List<Map<String, Object>> events) {
         if (events == null || events.isEmpty()) return;
         eventsReceived += events.size();
+        String recheckReason = null;
         for (Map<String, Object> ev : events) {
             String type = String.valueOf(ev.getOrDefault("type", ""));
             String mac = AccessControlService.normalizeMac(ev.get("mac") == null ? "" : String.valueOf(ev.get("mac")));
+            if (recheckReason == null) {
+                if ("packet".equals(type) && !mac.isEmpty() && abnormalLinkCheck.test(mac)) {
+                    recheckReason = "live.packet:" + mac;
+                } else if ("config".equals(type) || "broker".equals(type)) {
+                    recheckReason = "live." + type;
+                }
+            }
             for (LiveSession s : sessions.values()) {
                 switch (type) {
                     case "packet" -> {
@@ -218,6 +282,9 @@ public class MonitorHub implements DisposableBean {
                     }
                 }
             }
+        }
+        if (recheckReason != null && eventPublisher != null) {
+            eventPublisher.publishEvent(new SiteRecheckRequested(recheckReason, SiteRecheckRequested.LIVE_EVENT_DELAY_MS));
         }
     }
 
@@ -255,16 +322,27 @@ public class MonitorHub implements DisposableBean {
                 sessions.remove(s.id);
                 continue;
             }
-            if (now - s.sessionCheckedAt >= SESSION_CHECK_MS) {
-                s.sessionCheckedAt = now;
+            boolean needSessionCheck;
+            boolean needAllowedRefresh;
+            synchronized (s) {
+                needSessionCheck = now - s.sessionCheckedAt >= SESSION_CHECK_MS;
+                if (needSessionCheck) s.sessionCheckedAt = now;
+                needAllowedRefresh = s.allowed != null && now - s.allowedAt >= ALLOWED_REFRESH_MS;
+                if (needAllowedRefresh) s.allowedAt = now;
+            }
+            if (needSessionCheck) {
                 if (!httpSessionAlive(s)) {
                     closeQuietly(s, new CloseStatus(4401, "session expired"));
                     continue;
                 }
+                if (roleService != null && !roleService.hasAnyPage(s.user, "monitor")) {
+                    closeQuietly(s, new CloseStatus(4403, "monitor permission revoked"));
+                    continue;
+                }
             }
-            if (s.allowed != null && now - s.allowedAt >= ALLOWED_REFRESH_MS) {
-                s.allowed = access.allowedMacs(s.user);
-                s.allowedAt = now;
+            if (needAllowedRefresh) {
+                boolean admin = roleService != null ? roleService.isAdmin(s.user) : s.user.isAdmin();
+                s.allowed = admin ? null : access.allowedMacs(s.user);
                 synchronized (s) {
                     if (!s.device.isEmpty() && !s.allows(s.device)) s.device = "";
                     s.stateDirty = true;

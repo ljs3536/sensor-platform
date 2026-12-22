@@ -7,6 +7,7 @@ import com.sensorplatform.common.support.Values;
 import com.sensorplatform.system.service.AuditService;
 import com.sensorplatform.user.dto.UserCreateResponse;
 import com.sensorplatform.user.dto.UserSaveRequest;
+import com.sensorplatform.user.event.AccessChangedEvent;
 import com.sensorplatform.user.mapper.UserGroupMapper;
 import com.sensorplatform.user.service.RoleService;
 import com.sensorplatform.user.service.UserAdminService;
@@ -18,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,14 +33,17 @@ public class UserAdminServiceImpl implements UserAdminService {
     private final SessionService sessionService;
     private final RoleService roleService;
     private final AuditService auditService;
+    private final ApplicationEventPublisher events;
 
     public UserAdminServiceImpl(UserGroupMapper userGroupMapper, PasswordEncoder passwordEncoder,
-                                SessionService sessionService, RoleService roleService, AuditService auditService) {
+                                SessionService sessionService, RoleService roleService, AuditService auditService,
+                                ApplicationEventPublisher events) {
         this.userGroupMapper = userGroupMapper;
         this.passwordEncoder = passwordEncoder;
         this.sessionService = sessionService;
         this.roleService = roleService;
         this.auditService = auditService;
+        this.events = events;
     }
 
     @Override
@@ -149,6 +154,9 @@ public class UserAdminServiceImpl implements UserAdminService {
             sessionService.invalidateUser(targetUsername);
             sessionsInvalidated = true;
         }
+        if (sessionsInvalidated || req.has("groupIds")) {
+            events.publishEvent(AccessChangedEvent.ofUser(targetUsername));
+        }
         changes.put("sessionsInvalidated", sessionsInvalidated);
         auditService.record(admin.getId(), admin.getUsername(), "USER_UPDATE", "", changes, ip);
         return sessionsInvalidated;
@@ -162,7 +170,11 @@ public class UserAdminServiceImpl implements UserAdminService {
         if (updated == 0) {
             throw ApiException.notFound("사용자를 찾을 수 없습니다.");
         }
-        sessionService.invalidateUser(userGroupMapper.findUsernameById(id));
+        String username = userGroupMapper.findUsernameById(id);
+        sessionService.invalidateUser(username);
+        if (username != null && !username.isBlank()) {
+            events.publishEvent(AccessChangedEvent.ofUser(username));
+        }
     }
 
     /** 사용자의 그룹 배정을 지운 뒤 다시 넣는다. */

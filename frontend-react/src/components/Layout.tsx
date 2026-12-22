@@ -4,7 +4,7 @@
  *   White/Gray/Dark 테마 전환, 로그인 사용자 정보·로그아웃 버튼 제공.
  * - 주요 연동 모듈: `auth/AuthContext.tsx`(`useAuth`), `lib/theme.tsx`(`useTheme`, `THEMES`).
  */
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { ROLE_LABEL } from "../lib/format";
 import { THEMES, useTheme } from "../lib/theme";
@@ -33,11 +33,9 @@ export const NAV: NavItem[] = [
     label: "설정",
     pages: [
       "settings.devices",
-      "settings.plan",
       "settings.stat",
       "settings.ultradb",
       "settings.mems",
-      "settings.account",
     ],
   },
   { to: "/admin", label: "관리자", adminOnly: true },
@@ -86,7 +84,7 @@ export default function Layout() {
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark" aria-hidden="true" />
-          {current ? current.label : "통합 센서 플랫폼"}
+          {current ? current.label : location.pathname.startsWith("/account") ? "내 계정" : "통합 센서 플랫폼"}
         </div>
         <nav className="nav">
           {items.map((n) => (
@@ -100,7 +98,9 @@ export default function Layout() {
           {me && (
             <div className="user-chip" title={me.groups.map((g) => g.name).join(", ") || "소속 그룹 없음"}>
               <span className={`role role-${me.role}`}>{me.roleName || ROLE_LABEL[me.role] || me.role}</span>
-              <span>{me.displayName || me.username}</span>
+              <Link to="/account" className="user-name" title="내 계정 (비밀번호 변경)">
+                {me.displayName || me.username}
+              </Link>
               <button type="button" className="ghost small" onClick={() => void logout()}>
                 로그아웃
               </button>

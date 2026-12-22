@@ -115,4 +115,36 @@ class AutoInferJobTest {
         assertEquals(1, res.get("skipped"));
         assertEquals("ASSIGNED", store.inferred.get(0).get("mac"));
     }
+
+    /** 현장 상태 재판정은 센서의 이상 여부가 바뀔 때만 요청한다(정상 결과가 이어지면 요청하지 않음). */
+    @Test
+    void siteRecheckOnlyWhenAnomalyFlips() {
+        MemStore store = new MemStore();
+        store.devices.put("AA11", new AutoInferStore.DeviceTarget("AA11", "센서1", true, null));
+        WorkerHeartbeat hb = new WorkerHeartbeat((n, i, st, d, h) -> {}, new ObjectMapper(), "auto_infer", 2, 0, () -> 0L);
+        JobLock lock = new JobLock() {
+            @Override
+            public <T> Optional<T> run(String name, java.util.function.Supplier<T> work) {
+                return Optional.ofNullable(work.get());
+            }
+        };
+        double[] score = {0.001};
+        int[] rechecks = {0};
+        AutoInferJob job = new AutoInferJob(store, (fk, feats) -> score[0], hb, lock, 3, 20, 100.0, () -> false, ms -> {},
+                () -> rechecks[0]++);
+        long[] id = {0};
+        Runnable add = () -> store.packets.add(Map.of("id", ++id[0], "mac", "AA11", "sensor_type", "ULTRASONIC",
+                "sensor_data_hex", makeUltraHex(0.2f)));
+
+        add.run(); job.runOnce();
+        assertEquals(1, rechecks[0], "처음 본 센서는 한 번 요청");
+        add.run(); add.run(); job.runOnce();
+        assertEquals(1, rechecks[0], "정상이 이어지면 요청하지 않음");
+        score[0] = 0.5; add.run(); job.runOnce();
+        assertEquals(2, rechecks[0], "정상→이상 전환 시 요청");
+        add.run(); job.runOnce();
+        assertEquals(2, rechecks[0], "이상이 이어지면 요청하지 않음");
+        score[0] = 0.001; add.run(); job.runOnce();
+        assertEquals(3, rechecks[0], "이상→정상 전환 시 요청");
+    }
 }

@@ -33,7 +33,7 @@
 ### 0.2 HTTP 메서드 · 보안 · WebSocket 규약
 - **메서드 규칙:** 부분 수정 `PATCH`, 전체 교체 `PUT`, 생성/액션 `POST`, 삭제 `DELETE`.
 - **세션·CSRF:** `JSESSIONID` (`HttpOnly; SameSite=Lax`, HTTPS 시 `Secure`) + `XSRF-TOKEN` 쿠키 / `X-XSRF-TOKEN` 헤더.
-- **동적 역할·세부 탭 권한 강제:** `app_role.allowed_pages`(14개 메뉴·세부 탭 키)에 따라 React가 메뉴/탭을 필터링하고, 백엔드 `PagePermissionInterceptor`가 미허용 API 호출을 `403 FORBIDDEN_ROLE`로 차단한다.
+- **동적 역할·세부 탭 권한 강제:** `app_role_page`(역할별 허용 키, 12개 메뉴·세부 탭)에 따라 React가 메뉴/탭을 필터링하고, 백엔드 `PagePermissionInterceptor`가 미허용 API 호출을 `403 FORBIDDEN_ROLE`로 차단한다.
 - **실시간 WebSocket (`/ws/monitor`):** 핸드셰이크 시 `JSESSIONID` 세션, `monitor` 페이지 권한, `AccessControlService.allowedMacs`를 바인딩해 허용된 MAC의 이벤트만 전송한다.
 - **헬스체크 분리(K8s Probe 호환):** 모든 서비스는 `/health/live`(생존)와 `/health/ready`(준비)를 제공한다.
 
@@ -51,7 +51,7 @@
 | `POST /api/auth/login` | 공개 | `{username, password}` 로그인. 5회 연속 실패 시 15분 잠금 + `audit_log` |
 | `POST /api/auth/logout` | 로그인 | 세션 무효화 + `audit_log` |
 | `GET /api/auth/me` | 로그인 | `{id, username, displayName, role, roleName, isAdmin, canOperate, allowedPages[], groups[], allMacs}` |
-| `POST /api/auth/password` | 로그인 | `{currentPassword, newPassword}` 본인 비밀번호 변경(현재 세션 외 타 세션 즉시 만료) |
+| `POST /api/auth/password` | 로그인 | `{currentPassword, newPassword}` 본인 비밀번호 변경(현재 세션 외 타 세션 즉시 만료). 화면: 내 계정(`/account`, 로그인 사용자 누구나) |
 | `GET /api/settings/retention` | `ADMIN` | 원본 `packet` 보관 기간(`days`, 기본 180, 0=영구) 조회 |
 | `PUT /api/settings/retention` | `ADMIN` | `{days}` 보관 기간 저장 + `audit_log` |
 
@@ -69,7 +69,7 @@
 | `DELETE /api/admin/groups/{id}` | 그룹 삭제(장치·패킷은 유지, 매핑만 해제) |
 | `GET /api/admin/groups/{id}/devices` | `{assignedMacs[], unassignedMacs[]}` |
 | `PUT /api/admin/groups/{id}/devices` | 그룹 소속 MAC 일괄 교체 `{macs[]}` + `audit_log` |
-| `GET /api/admin/roles` | 동적 역할 목록(`items`) 및 14개 메뉴·세부 탭 권한 카탈로그(`catalog`) 조회 |
+| `GET /api/admin/roles` | 동적 역할 목록(`items`) 및 12개 메뉴·세부 탭 권한 카탈로그(`catalog`) 조회 |
 | `POST /api/admin/roles` | 커스텀 역할 생성 `{code, name, description, canOperate, allowedPages[]}` + `audit_log` |
 | `PATCH /api/admin/roles/{code}` | 역할 수정 + 캐시 즉시 무효화 + `audit_log` |
 | `DELETE /api/admin/roles/{code}` | 커스텀 역할 삭제 (시스템 역할·할당 사용자 보유 시 거절) + `audit_log` |
@@ -102,7 +102,7 @@
 | `PATCH /api/devices/{mac}/kind-view` | `ADMIN` | 진동/초음파 종류별 표시 설정(`kind_view`) 저장 |
 | `PUT /api/devices/{mac}/srss-limit` | `ADMIN` | MAC별 진동 평가 구간(양호·주의·위험 mm/s RMS) 저장 |
 | `PUT /api/devices/{mac}/active-model` | `ADMIN`, `OPERATOR`(할당 MAC) | `{sensorDomain?: "ultrasonic" \| "vibration", autoInferEnabled?, activeModelId}` — `device_active_model` 갱신 (`activeModelId=null` 시 해당 도메인 기본 모델 복귀) |
-| `POST /api/devices/{mac}/stats-reset` | `ADMIN`, `OPERATOR`(할당 MAC) | **센서 이동 초기화 (Phase F):** `{endAt?, memo?}` → `stat_exclusion(scope='range', start_at=NULL, end_at=기준시각, reason='relocated')` 등록 + 해당 MAC 영향 버킷 부분 재집계 + `audit_log` |
+| `POST /api/devices/{mac}/stats-reset` | `ADMIN`, `OPERATOR`(할당 MAC, `settings.devices` 권한) | **센서 이동 초기화 (Phase F):** `{endAt?, memo?}` → `stat_exclusion(scope='range', start_at=NULL, end_at=기준시각, reason='relocated')` 등록 + 해당 MAC 영향 버킷 부분 재집계 + `audit_log` |
 | `GET /api/devices/{mac}/photo` | 전체 | MAC 권한 검증 후 센서 사진 서빙 (미허용 시 `403`) |
 | `PUT /api/devices/{mac}/photo` | `ADMIN` | 센서 사진 업로드 (15MB 제한) |
 | `DELETE /api/devices/{mac}/photo` | `ADMIN` | 센서 사진 삭제 |
@@ -111,7 +111,7 @@
 
 | 메서드 · 경로 | 권한 | 설명 |
 | --- | :---: | --- |
-| `WS /ws/monitor` | `ADMIN`, `OPERATOR` | **실시간 모니터 WebSocket 허브 (Phase C).** 핸드셰이크 시 세션·`monitor` 페이지·허용 MAC 바인딩. 클라이언트→서버: `subscribe {mac, viewOptions}`, `ping`. 서버→클라이언트: `snapshot`, `chip`(전체 허용 MAC 경량 갱신), `graph`(구독 MAC 전용 Java DSP/dB 변환 결과), `log`, `broker`. 백프레셔 시 오래된 `graph` 드롭 |
+| `WS /ws/monitor` | `ADMIN`, `OPERATOR` | **실시간 모니터 WebSocket 허브 (Phase C).** 핸드셰이크 시 세션·`monitor` 페이지·허용 MAC 바인딩. 클라이언트→서버: `subscribe {mac, viewOptions}`, `ping`. 서버→클라이언트: `snapshot`, `chip`(전체 허용 MAC 경량 갱신), `graph`(구독 MAC 전용 Java DSP/dB 변환 결과), `log`, `broker`. 백프레셔 시 오래된 `graph` 드롭. 권한·세션 변경(`AccessChangedEvent`) 시 다음 250ms 회차에 즉시 반영하며 세션 만료는 `4401`, `monitor` 권한 회수는 `4403`으로 종료 |
 | `GET /api/monitor/state` | `ADMIN`, `OPERATOR` | WS 초기/폴백용 상태 스냅샷 조회 (허용 MAC 필터링 + 선택 MAC Java DSP/dB 그래프 포함) |
 | `GET /api/monitor/view` | `ADMIN`, `OPERATOR` | 사용자별 실시간 진동 그래프 변환 옵션 조회 (`app_setting` `monitor_view.{userId}`) |
 | `POST /api/monitor/view` | `ADMIN`, `OPERATOR` | `{options}` — 실시간 진동 그래프 단위·창·필터·보정·PSD·로그 축 옵션 저장 (Java 검증) |
@@ -162,7 +162,7 @@
 
 | 메서드 · 경로 | 권한 | 설명 |
 | --- | :---: | --- |
-| `GET /api/stats/status` | 전체 | 진동·초음파 통계 마지막 집계 시각, 재계산 진행 여부(DB 이름 잠금 `stats_rebuild` 기준) |
+| `GET /api/stats/status` | `stats.*`·`settings.stat`·`settings.mems`·`settings.ultradb` 권한 | 진동·초음파 통계 마지막 집계 시각, 재계산 진행 여부(DB 이름 잠금 `stats_rebuild` 기준) |
 | `GET /api/stats/vibration` | 전체 | 진동 SRSS(ISO 20816-3) 기간별 대시보드 (할당 MAC 필터, `stat_exclusion` 반영 결과) |
 | `GET /api/stats/ultrasonic` | 전체 | 초음파 피크/바닥/돌출/ΔdB 기간별 대시보드 (할당 MAC 필터, `stat_exclusion` 반영 결과) |
 | `GET /api/stats/ultrasonic/baseline` | 전체 | 초음파 ΔdB 기준 기간 설정 조회 |
@@ -172,8 +172,8 @@
 | `POST /api/stats/rebuild` | `ADMIN` | `{target: "vibration" \| "ultrasonic" \| "all"}` → Spring `StatsScheduler` 비동기 전체 재집계 트리거 (`202` / `409`) |
 | `GET /api/stats/exclusions` | 전체 | **통계 제외 규칙 목록 조회 (Phase F):** `?mac=` (할당 MAC 필터, 최신 500건) → `{items, pendingBuckets}` |
 | `GET /api/stats/exclusions/packet/{packetId}` | 전체 | **패킷 제외 상태 (Phase F):** 그 패킷을 통계에서 빼고 있는 규칙(기간·단건·세트) → `{packetId, excluded, items}` |
-| `POST /api/stats/exclusions` | `ADMIN`, `OPERATOR`(할당 MAC) | **통계 제외 규칙 등록 (Phase F):** `{mac, scope: "range"\|"packet"\|"set", startAt?, endAt?, packetId?, setKey?, reason, memo?}` (range는 [startAt, endAt), 하나 이상 필수 · packet은 MAC을 패킷에서 · 대상 없음 400 · 같은 단건/세트 중복 409) → `201 {id, rule, targetPackets, buckets}`, 저장 즉시 영향 `(mac, hour)` 버킷 부분 재계산 트리거 + `audit_log` |
-| `DELETE /api/stats/exclusions/{id}` | `ADMIN`, `OPERATOR`(할당 MAC) | **통계 제외 규칙 복원·삭제 (Phase F):** 규칙 삭제 후 영향 `(mac, hour)` 버킷 부분 재계산(원본 통계 즉시 복원) + `audit_log` |
+| `POST /api/stats/exclusions` | `ADMIN`, `OPERATOR`(할당 MAC, `stats.*`·`analysis`·`settings.devices` 중 하나) | **통계 제외 규칙 등록 (Phase F):** `{mac, scope: "range"\|"packet"\|"set", startAt?, endAt?, packetId?, setKey?, reason, memo?}` (range는 [startAt, endAt), 하나 이상 필수 · packet은 MAC을 패킷에서 · 대상 없음 400 · 같은 단건/세트 중복 409) → `201 {id, rule, targetPackets, buckets}`, 저장 즉시 영향 `(mac, hour)` 버킷 부분 재계산 트리거 + `audit_log` |
+| `DELETE /api/stats/exclusions/{id}` | `ADMIN`, `OPERATOR`(할당 MAC, `stats.*`·`analysis`·`settings.devices` 중 하나) | **통계 제외 규칙 복원·삭제 (Phase F):** 규칙 삭제 후 영향 `(mac, hour)` 버킷 부분 재계산(원본 통계 즉시 복원) + `audit_log` |
 | `GET /api/import/csv/status` | `ADMIN` | CSV 일괄 가져오기 진행 상태 |
 | `POST /api/import/csv` | `ADMIN` | 누적 CSV(`source='csv'`) DB 가져오기 시작 (`ingestor` 단일 쓰기 큐 경유) |
 

@@ -28,6 +28,7 @@ const ModelsPage = lazy(() => import("./pages/ModelsPage"));
 const StatsPage = lazy(() => import("./pages/StatsPage"));
 const AdminPage = lazy(() => import("./pages/AdminPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const AccountPage = lazy(() => import("./pages/AccountPage"));
 
 /**
  * 인증 및 페이지·역할 권한을 검사하는 라우트 가드 컴포넌트.
@@ -162,6 +163,8 @@ function App() {
           }
         />
         <Route path="/settings" element={<SettingsPage />} />
+        {/* 내 계정: 로그인한 사용자 누구나(별도 권한 키 없음) */}
+        <Route path="/account" element={<AccountPage />} />
         <Route path="*" element={<HomeRedirect />} />
       </Route>
     </Routes>

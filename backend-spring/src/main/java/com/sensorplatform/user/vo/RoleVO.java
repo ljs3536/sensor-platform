@@ -1,6 +1,5 @@
 package com.sensorplatform.user.vo;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.util.Date;
 import java.util.List;
 import lombok.Getter;
@@ -31,11 +30,7 @@ public class RoleVO {
     /** 조작 권한 여부 */
     private Boolean canOperate;
 
-    /** 허용 페이지 JSON 원문(DB) */
-    @JsonIgnore
-    private String allowedPagesJson;
-
-    /** 허용 페이지 키 목록 */
+    /** 허용 페이지 키 목록(app_role_page, 카탈로그 순서) */
     private List<String> allowedPages;
 
     /** 생성 시각 */

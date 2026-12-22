@@ -55,14 +55,23 @@ public class VibAutoInferJob {
     private final double rateLimitHz;
     private final BooleanSupplier stopping;
     private final AutoInferJob.Sleeper sleeper;
+    private final Runnable onInferred;
     private final AtomicLong totalInferred = new AtomicLong();
     private final AtomicLong totalSkipped = new AtomicLong();
     private final AtomicLong totalIdle = new AtomicLong();
+    /** 센서별 연속 이상 횟수(직전 결과 기준). 현장 AI 상태(good·watch·over)가 바뀔 수 있을 때만 재판정을 요청한다. */
+    private final Map<String, Integer> anomalyStreak = new java.util.concurrent.ConcurrentHashMap<>();
     private long lastInferMs = 0L;
 
     public VibAutoInferJob(VibAutoInferStore store, InferClient client, WorkerHeartbeat heartbeat, JobLock lock, ObjectMapper mapper,
                            int stableWindowS, int batchSize, double rateLimitHz, BooleanSupplier stopping,
                            AutoInferJob.Sleeper sleeper) {
+        this(store, client, heartbeat, lock, mapper, stableWindowS, batchSize, rateLimitHz, stopping, sleeper, () -> {});
+    }
+
+    public VibAutoInferJob(VibAutoInferStore store, InferClient client, WorkerHeartbeat heartbeat, JobLock lock, ObjectMapper mapper,
+                           int stableWindowS, int batchSize, double rateLimitHz, BooleanSupplier stopping,
+                           AutoInferJob.Sleeper sleeper, Runnable onInferred) {
         this.store = store;
         this.client = client;
         this.heartbeat = heartbeat;
@@ -73,6 +82,7 @@ public class VibAutoInferJob {
         this.rateLimitHz = Math.max(0.1, rateLimitHz);
         this.stopping = stopping;
         this.sleeper = sleeper;
+        this.onInferred = onInferred == null ? () -> {} : onInferred;
     }
 
     public void starting() {
@@ -117,6 +127,7 @@ public class VibAutoInferJob {
         Map<String, Optional<VibAutoInferStore.Target>> targets = new HashMap<>();
         Map<Long, Map<String, Object>> configs = new HashMap<>();
         int inferred = 0;
+        boolean siteChanged = false;
         int skipped = 0;
         int idle = 0;
         long lastId = cursorId;
@@ -205,6 +216,14 @@ public class VibAutoInferJob {
                 store.recordAutoInfer(sample.representativeId(), sample.setKey(), t, res.score(), anomaly,
                     res.detail() == null ? null : mapper.writeValueAsString(res.detail()));
                 inferred++;
+                int prevStreak = anomalyStreak.getOrDefault(mac, -1);
+                int nextStreak = anomaly ? Math.max(prevStreak, 0) + 1 : 0;
+                anomalyStreak.put(mac, nextStreak);
+                // 처음 본 센서, 정상↔이상 전환, 연속 횟수가 알람 기준에 닿기 전까지만 요청한다.
+                if (prevStreak < 0 || (prevStreak == 0) != (nextStreak == 0)
+                        || (anomaly && nextStreak <= settings.alarmStreak())) {
+                    siteChanged = true;
+                }
                 lastId = pid;
             } catch (ApiException ex) {
                 if (ex.getStatus() == HttpStatus.NOT_FOUND || ex.getStatus() == HttpStatus.BAD_REQUEST) {
@@ -227,6 +246,9 @@ public class VibAutoInferJob {
         totalInferred.addAndGet(inferred);
         totalSkipped.addAndGet(skipped);
         totalIdle.addAndGet(idle);
+        if (siteChanged) {
+            onInferred.run();
+        }
         out.put("fetched", rows.size());
         out.put("inferred", inferred);
         out.put("skipped", skipped);

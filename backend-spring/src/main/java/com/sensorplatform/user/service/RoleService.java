@@ -30,11 +30,9 @@ public interface RoleService {
         new PageDef("stats.vibration", "stats", "통계", "진동 SRSS (ISO 20816-3)", false),
         new PageDef("stats.ultrasonic", "stats", "통계", "초음파 dB · ΔdB", false),
         new PageDef("settings.devices", "settings", "설정", "장치 관리", false),
-        new PageDef("settings.plan", "settings", "설정", "평면도 배치 (관리자 전용)", true),
         new PageDef("settings.stat", "settings", "설정", "진동 통계 기준", false),
         new PageDef("settings.ultradb", "settings", "설정", "초음파 dB 보정", false),
-        new PageDef("settings.mems", "settings", "설정", "MEMS 보정", false),
-        new PageDef("settings.account", "settings", "설정", "내 계정 (비밀번호 변경)", false)
+        new PageDef("settings.mems", "settings", "설정", "MEMS 보정", false)
     );
 
     /** 카탈로그의 전체 권한 키(순서 유지). */

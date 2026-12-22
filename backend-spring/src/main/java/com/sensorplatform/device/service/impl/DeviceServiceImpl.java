@@ -5,6 +5,7 @@ import com.sensorplatform.common.error.ApiException;
 import com.sensorplatform.common.storage.FileStorage;
 import com.sensorplatform.common.support.Values;
 import com.sensorplatform.device.dto.DeviceUpdateRequest;
+import com.sensorplatform.device.event.DeviceNameChangedEvent;
 import com.sensorplatform.device.dto.ModelAssignRequest;
 import com.sensorplatform.device.dto.SrssLimitRequest;
 import com.sensorplatform.device.mapper.DeviceMapper;
@@ -14,12 +15,16 @@ import com.sensorplatform.device.vo.DeviceSearchVO;
 import com.sensorplatform.device.vo.DeviceVO;
 import com.sensorplatform.device.vo.VibActiveModelVO;
 import com.sensorplatform.model.vo.AiModelVO;
+import com.sensorplatform.site.event.SiteRecheckRequested;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 /** {@link DeviceService} 구현. */
 @Service("deviceService")
@@ -28,11 +33,38 @@ public class DeviceServiceImpl implements DeviceService {
     private final DeviceMapper deviceMapper;
     private final FileStorage storage;
     private final ObjectMapper mapper;
+    private final ApplicationEventPublisher events;
 
-    public DeviceServiceImpl(DeviceMapper deviceMapper, FileStorage storage, ObjectMapper mapper) {
+    /** 표시 이름 캐시 유지 시간. 이 서비스 밖(DB 직접 수정)에서 바꾼 이름도 이 시간 안에 반영된다. */
+    private static final long NAMES_TTL_MS = 10_000;
+    private volatile Map<String, String> namesCache;
+    private volatile long namesAt;
+
+    public DeviceServiceImpl(DeviceMapper deviceMapper, FileStorage storage, ObjectMapper mapper,
+                             ApplicationEventPublisher events) {
         this.deviceMapper = deviceMapper;
         this.storage = storage;
         this.mapper = mapper;
+        this.events = events;
+    }
+
+    @Override
+    public Map<String, String> displayNames() {
+        Map<String, String> cached = namesCache;
+        long now = System.currentTimeMillis();
+        if (cached != null && now - namesAt < NAMES_TTL_MS) return cached;
+        Map<String, String> names = new LinkedHashMap<>();
+        for (DeviceVO d : deviceMapper.selectDisplayNames()) names.put(d.getMac(), d.getDisplayName());
+        Map<String, String> fresh = Collections.unmodifiableMap(names);
+        namesCache = fresh;
+        namesAt = now;
+        return fresh;
+    }
+
+    /** 이름이 바뀌면(커밋 뒤) 캐시를 비운다. 트랜잭션 밖에서 발행해도 바로 실행된다. */
+    @TransactionalEventListener(fallbackExecution = true)
+    public void onDeviceNameChanged(DeviceNameChangedEvent e) {
+        namesCache = null;
     }
 
     @Override
@@ -85,6 +117,7 @@ public class DeviceServiceImpl implements DeviceService {
         deviceMapper.ensureDevice(mac);
         if (req.getDisplayName() != null) {
             deviceMapper.updateDisplayName(mac, req.getDisplayName().trim());
+            events.publishEvent(new DeviceNameChangedEvent(mac));
         }
         if (req.getLocation() != null) {
             deviceMapper.updateLocation(mac, req.getLocation().trim());
@@ -92,6 +125,7 @@ public class DeviceServiceImpl implements DeviceService {
         if (req.getMeta() != null) {
             deviceMapper.updateMeta(mac, toJson(req.getMeta()));
         }
+        events.publishEvent(new SiteRecheckRequested("device.patch:" + mac));
     }
 
     @Override
@@ -106,15 +140,20 @@ public class DeviceServiceImpl implements DeviceService {
             deviceMapper.deleteGroupDeviceByMac(mac);
             deviceMapper.deleteDevice(mac);
             storage.deleteSensorPhoto(photoFile);
+            events.publishEvent(new DeviceNameChangedEvent(mac));
+            events.publishEvent(new SiteRecheckRequested("device.delete:" + mac));
             return true;
         }
         deviceMapper.updateDisplayName(mac, "");
+        events.publishEvent(new DeviceNameChangedEvent(mac));
+        events.publishEvent(new SiteRecheckRequested("device.clearName:" + mac));
         return false;
     }
 
     @Override
     public void setVisible(String mac, boolean visible) {
         if (deviceMapper.updateVisible(mac, visible) == 0) throw ApiException.notFound("장치를 찾을 수 없습니다: " + mac);
+        events.publishEvent(new SiteRecheckRequested("device.visible:" + mac));
     }
 
     @Override
@@ -142,6 +181,7 @@ public class DeviceServiceImpl implements DeviceService {
             throw ApiException.badRequest("구간은 양호(goodMmS) < 주의(cautionMmS) < 위험(limitMmS) 순서여야 합니다.");
         }
         deviceMapper.upsertSrssLimit(mac, b.getLimitMmS(), b.getGoodMmS(), b.getCautionMmS());
+        events.publishEvent(new SiteRecheckRequested("device.srssLimit:" + mac));
     }
 
     @Override

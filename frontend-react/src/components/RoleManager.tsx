@@ -34,7 +34,7 @@ export default function RoleManager({
     name: "",
     description: "",
     canOperate: false,
-    allowedPages: new Set<string>(["site", "settings.account"]),
+    allowedPages: new Set<string>(["site"]),
   });
   const { busy, run } = useAction();
 
@@ -100,7 +100,7 @@ export default function RoleManager({
     });
   };
 
-  // 신규 사용자 정의 역할 생성 폼 초기화(최소 기본 페이지: 센서 현황 + 내 계정)
+  // 신규 사용자 정의 역할 생성 폼 초기화(최소 기본 페이지: 센서 현황)
   const startCreate = () => {
     setCreating(true);
     setForm({
@@ -108,7 +108,7 @@ export default function RoleManager({
       name: "",
       description: "",
       canOperate: false,
-      allowedPages: new Set(["site", "settings.account"]),
+      allowedPages: new Set(["site"]),
     });
   };
 
@@ -263,9 +263,9 @@ export default function RoleManager({
                     <button
                       type="button"
                       className="ghost small"
-                      onClick={() => setForm((f) => ({ ...f, allowedPages: new Set(["site", "settings.account"]) }))}
+                      onClick={() => setForm((f) => ({ ...f, allowedPages: new Set(["site"]) }))}
                     >
-                      최소(현황+내 계정)
+                      최소(현황만)
                     </button>
                   </div>
                 )}

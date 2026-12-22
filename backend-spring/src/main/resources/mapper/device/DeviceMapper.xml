@@ -66,6 +66,11 @@
     </select>
 
     <!-- 특정 MAC의 누적 패킷 수 조회 (0건일 때만 장치 완전 삭제 허용) -->
+    <!-- 표시 이름이 있는 장치의 MAC·이름 (수신 모니터 이름 표시용) -->
+    <select id="selectDisplayNames" resultType="com.sensorplatform.device.vo.DeviceVO">
+        SELECT mac, display_name AS displayName FROM device WHERE TRIM(display_name) &lt;&gt; ''
+    </select>
+
     <select id="countPacketsByMac" resultType="long">
         SELECT COUNT(*) FROM packet WHERE mac = #{mac}
     </select>

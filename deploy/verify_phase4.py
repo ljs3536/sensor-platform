@@ -183,14 +183,14 @@ def main() -> int:
     # 동적 역할(app_role) 및 세부 탭 권한 차단(PagePermissionInterceptor)
     expect(admin.call("POST", "/api/admin/roles", {
         "code": "P4_CUSTOM", "name": "P4 제한역할", "description": "현황과 내계정만",
-        "canOperate": False, "allowedPages": ["site", "settings.account"],
+        "canOperate": False, "allowedPages": ["site"],
     }), 200, what="커스텀 역할 생성")
     expect(admin.call("POST", "/api/admin/users", {
         "username": "p4_custom", "password": PW, "displayName": "P4 제한사용자", "role": "P4_CUSTOM", "groupIds": [],
     }), 200, what="커스텀 사용자 생성")
     custom = Client("custom")
     cme = expect(custom.login("p4_custom", PW), 200, what="커스텀 로그인")
-    assert set(cme.get("allowedPages") or []) == {"site", "settings.account"}, cme
+    assert set(cme.get("allowedPages") or []) == {"site"}, cme
     expect(custom.call("GET", "/api/site/status"), 200, what="커스텀 현황 허용")
     expect(custom.call("GET", "/api/analysis/defaults"), 403, "FORBIDDEN_ROLE", "커스텀 분석 차단")
     expect(custom.call("GET", "/api/stats/status"), 403, "FORBIDDEN_ROLE", "커스텀 통계 차단")

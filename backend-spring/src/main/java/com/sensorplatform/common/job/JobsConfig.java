@@ -9,6 +9,7 @@ import com.sensorplatform.model.job.JdbcVibAutoInferStore;
 import com.sensorplatform.model.job.VibAutoInferJob;
 import com.sensorplatform.model.service.ModelService;
 import com.sensorplatform.model.service.VibModelService;
+import com.sensorplatform.site.event.SiteRecheckRequested;
 import com.sensorplatform.site.job.AlertNotifier;
 import com.sensorplatform.site.job.JdbcSiteWatchStore;
 import com.sensorplatform.site.job.SiteWatchJob;
@@ -26,12 +27,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpMethod;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 /**
  * Phase B·D 백그라운드 작업 구성(통합-설계-보완사항 3.3 "작업별 전용 실행기").
@@ -48,6 +51,7 @@ public class JobsConfig {
 
     private final AtomicBoolean stopping = new AtomicBoolean(false);
     private volatile StatsJob statsJobRef;
+    private volatile SiteWatchJob siteWatchJobRef;
 
     private static ThreadPoolTaskScheduler singleThread(String prefix) {
         ThreadPoolTaskScheduler s = new ThreadPoolTaskScheduler();
@@ -105,8 +109,10 @@ public class JobsConfig {
         }
         WorkerHeartbeat hb = new WorkerHeartbeat(WorkerHeartbeat.jdbcSink(db), mapper, "site_watch",
                 props.getSiteWatchIntervalS(), 0, System::currentTimeMillis);
-        return new SiteWatchJob(store, () -> receiverConnected(internal), notifiers, hb, JobLock.mariadb(db),
+        SiteWatchJob job = new SiteWatchJob(store, () -> receiverConnected(internal), notifiers, hb, JobLock.mariadb(db),
                 jobClock, props.getSiteHistoryKeepDays());
+        this.siteWatchJobRef = job;
+        return job;
     }
 
     @Bean
@@ -120,19 +126,20 @@ public class JobsConfig {
 
     @Bean
     public StatsJob statsJob(JdbcStatsStore store, JobDatabase db, ObjectMapper mapper,
-                             JobProperties props, Clock jobClock) {
+                             JobProperties props, Clock jobClock, ApplicationEventPublisher events) {
         WorkerHeartbeat hb = new WorkerHeartbeat(WorkerHeartbeat.jdbcSink(db), mapper, "stats",
                 props.getStatsPollS(), 0, System::currentTimeMillis);
         WorkerHeartbeat rbhb = new WorkerHeartbeat(WorkerHeartbeat.jdbcSink(db), mapper, "stats_rebuild",
                 props.getStatsPollS(), 0, System::currentTimeMillis);
-        StatsJob job = new StatsJob(store, hb, rbhb, JobLock.mariadb(db), jobClock, props.getStableWindowS(), stopping::get);
+        StatsJob job = new StatsJob(store, hb, rbhb, JobLock.mariadb(db), jobClock, props.getStableWindowS(), stopping::get,
+                () -> events.publishEvent(new SiteRecheckRequested("stats.vibration")));
         this.statsJobRef = job;
         return job;
     }
 
     @Bean
     public AutoInferJob autoInferJob(JdbcAutoInferStore store, InternalApiClient internal, JobDatabase db,
-                                     ObjectMapper mapper, JobProperties props) {
+                                     ObjectMapper mapper, JobProperties props, ApplicationEventPublisher events) {
         WorkerHeartbeat hb = new WorkerHeartbeat(WorkerHeartbeat.jdbcSink(db), mapper, "auto_infer",
                 Math.max(5.0, props.getAutoInferPollS()), Duration.ofSeconds(15).toMillis(), System::currentTimeMillis);
         AutoInferJob.InferClient client = (fileKey, features) -> {
@@ -148,18 +155,20 @@ public class JobsConfig {
             return n.doubleValue();
         };
         return new AutoInferJob(store, client, hb, JobLock.mariadb(db), props.getStableWindowS(),
-                props.getAutoInferBatchSize(), props.getAutoInferRateLimitHz(), stopping::get, Thread::sleep);
+                props.getAutoInferBatchSize(), props.getAutoInferRateLimitHz(), stopping::get, Thread::sleep,
+                () -> events.publishEvent(new SiteRecheckRequested("ai.ultrasonic")));
     }
 
     /** Phase E 진동 자동 추론(PIEZO 패킷 · ADXL 세트). 초음파 자동 추론과 같은 스위치·주기·속도 제한을 쓴다. */
     @Bean
     public VibAutoInferJob vibAutoInferJob(JdbcVibAutoInferStore store, InternalApiClient internal, JobDatabase db,
-                                           ObjectMapper mapper, JobProperties props) {
+                                           ObjectMapper mapper, JobProperties props, ApplicationEventPublisher events) {
         WorkerHeartbeat hb = new WorkerHeartbeat(WorkerHeartbeat.jdbcSink(db), mapper, "auto_infer_vib",
                 Math.max(5.0, props.getAutoInferPollS()), Duration.ofSeconds(15).toMillis(), System::currentTimeMillis);
         VibAutoInferJob.InferClient client = (fileKey, features) -> VibModelService.callInfer(internal, fileKey, features);
         return new VibAutoInferJob(store, client, hb, JobLock.mariadb(db), mapper, props.getStableWindowS(),
-                props.getAutoInferBatchSize(), props.getAutoInferRateLimitHz(), stopping::get, Thread::sleep);
+                props.getAutoInferBatchSize(), props.getAutoInferRateLimitHz(), stopping::get, Thread::sleep,
+                () -> events.publishEvent(new SiteRecheckRequested("ai.vibration")));
     }
 
     static boolean receiverConnected(InternalApiClient internal) {
@@ -177,6 +186,10 @@ public class JobsConfig {
             SiteWatchJob job = ctx.getBean(SiteWatchJob.class);
             ThreadPoolTaskScheduler s = ctx.getBean("siteWatchTaskScheduler", ThreadPoolTaskScheduler.class);
             Duration interval = Duration.ofMillis(Math.round(props.getSiteWatchIntervalS() * 1000));
+            job.enableRecheck((task, delayMs) -> {
+                if (delayMs <= 0) s.execute(task);
+                else s.schedule(task, Instant.now().plusMillis(delayMs));
+            });
             s.execute(job::starting);
             s.scheduleWithFixedDelay(job::runCycle, Instant.now().plus(interval), interval);
             log.info("SiteWatchScheduler started (interval={}s)", props.getSiteWatchIntervalS());
@@ -230,9 +243,22 @@ public class JobsConfig {
         sync.scheduleWithFixedDelay(modelService::syncAllTrainingModels, Instant.now().plus(TRAIN_SYNC_TICK), TRAIN_SYNC_TICK);
     }
 
+    /** 현장 상태에 영향을 주는 변경(커밋 뒤)이 생기면 감시 작업 즉시 재판정을 요청한다. */
+    @TransactionalEventListener(fallbackExecution = true)
+    public void onSiteRecheckRequested(SiteRecheckRequested event) {
+        if (stopping.get()) return;
+        SiteWatchJob job = this.siteWatchJobRef;
+        if (job != null) {
+            job.requestRecheck(event.minDelayMs());
+        }
+    }
+
     @EventListener(ContextClosedEvent.class)
     public void onClose() {
         stopping.set(true);
+        if (siteWatchJobRef != null) {
+            siteWatchJobRef.disableRecheck();
+        }
         if (statsJobRef != null) {
             statsJobRef.shutdown();
         }

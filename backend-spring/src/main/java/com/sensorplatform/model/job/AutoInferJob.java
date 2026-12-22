@@ -50,13 +50,22 @@ public class AutoInferJob {
     private final double rateLimitHz;
     private final BooleanSupplier stopping;
     private final Sleeper sleeper;
+    private final Runnable onInferred;
     private final AtomicLong totalInferred = new AtomicLong();
     private final AtomicLong totalSkipped = new AtomicLong();
+    /** 센서별 직전 자동 추론 이상 여부. 바뀔 때만 현장 상태 재판정을 요청한다(매 추론마다 요청하지 않음). */
+    private final Map<String, Boolean> lastAnomaly = new java.util.concurrent.ConcurrentHashMap<>();
     private long lastInferMs = 0L;
 
     public AutoInferJob(AutoInferStore store, InferClient client, WorkerHeartbeat heartbeat, JobLock lock,
                         int stableWindowS, int batchSize, double rateLimitHz,
                         BooleanSupplier stopping, Sleeper sleeper) {
+        this(store, client, heartbeat, lock, stableWindowS, batchSize, rateLimitHz, stopping, sleeper, () -> {});
+    }
+
+    public AutoInferJob(AutoInferStore store, InferClient client, WorkerHeartbeat heartbeat, JobLock lock,
+                        int stableWindowS, int batchSize, double rateLimitHz,
+                        BooleanSupplier stopping, Sleeper sleeper, Runnable onInferred) {
         this.store = store;
         this.client = client;
         this.heartbeat = heartbeat;
@@ -66,6 +75,7 @@ public class AutoInferJob {
         this.rateLimitHz = Math.max(0.1, rateLimitHz);
         this.stopping = stopping;
         this.sleeper = sleeper;
+        this.onInferred = onInferred == null ? () -> {} : onInferred;
     }
 
     public void starting() {
@@ -109,6 +119,7 @@ public class AutoInferJob {
 
         boolean enabled = store.isGloballyEnabled();
         int inferred = 0;
+        boolean siteChanged = false;
         int skipped = 0;
         long lastId = cursorId;
         boolean halted = false;
@@ -158,6 +169,8 @@ public class AutoInferJob {
                 boolean anomaly = model.threshold() != null && score >= model.threshold();
                 store.recordAutoInfer(pid, model, mac, score, anomaly);
                 inferred++;
+                Boolean prevAnomaly = lastAnomaly.put(mac, anomaly);
+                if (prevAnomaly == null || prevAnomaly != anomaly) siteChanged = true;
                 lastId = pid;
             } catch (ApiException ex) {
                 if (ex.getStatus() == HttpStatus.NOT_FOUND || ex.getStatus() == HttpStatus.BAD_REQUEST) {
@@ -183,6 +196,9 @@ public class AutoInferJob {
         }
         totalInferred.addAndGet(inferred);
         totalSkipped.addAndGet(skipped);
+        if (siteChanged) {
+            onInferred.run();
+        }
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("fetched", rows.size());

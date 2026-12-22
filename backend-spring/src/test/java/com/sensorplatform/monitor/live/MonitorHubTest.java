@@ -14,7 +14,10 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sensorplatform.common.security.AppUserPrincipal;
 import com.sensorplatform.monitor.service.MonitorService;
+import com.sensorplatform.site.event.SiteRecheckRequested;
+import com.sensorplatform.user.event.AccessChangedEvent;
 import com.sensorplatform.user.service.AccessControlService;
+import com.sensorplatform.user.service.RoleService;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.session.MapSession;
 import org.springframework.session.SessionRepository;
 import org.springframework.web.socket.CloseStatus;
@@ -205,6 +209,83 @@ class MonitorHubTest {
         hub.onEvents(List.of(Map.of("type", "broker", "connected", false)));
         hub.flush(T + 1500);
         assertEquals(2, w.ofType("state").size());
+    }
+
+    @Test
+    void accessChangedEventImmediatelyRefreshesAllowedMacsAndClearsBuffer() throws Exception {
+        RoleService roles = mock(RoleService.class);
+        when(roles.isAdmin(opA)).thenReturn(false);
+        when(roles.hasAnyPage(opA, "monitor")).thenReturn(true);
+        MonitorHub fullHub = new MonitorHub(monitor, access, roles, MAPPER, httpSessions, m -> false, null, false);
+
+        FakeWs wa = new FakeWs("a");
+        fullHub.open(wa.ws, opA, "h1", T);
+        assertNull(fullHub.subscribe(wa.ws, A));
+        fullHub.flush(T + 0);
+        assertEquals(1, wa.ofType("state").size());
+
+        // 권한 축소 직전 버퍼에 A 패킷이 들어온 상태에서 그룹이 B로 바뀜
+        fullHub.onEvents(List.of(packet(A)));
+        when(access.allowedMacs(opA)).thenReturn(Set.of(B));
+        fullHub.onAccessChanged(AccessChangedEvent.ofUser("opa"));
+
+        // 30초를 기다리지 않고 다음 flush(250ms)에 즉시 반영
+        fullHub.flush(T + 250);
+        assertTrue(wa.ofType("events").isEmpty(), "권한 변경 직전 버퍼에 있던 A 이벤트는 비워져 새어 나가지 않는다");
+        assertEquals(2, wa.ofType("state").size(), "즉시 새 스냅샷을 전송한다");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> st = (Map<String, Object>) wa.ofType("state").get(1).get("data");
+        assertEquals(List.of(B), st.get("devices"), "허용 범위가 B로 즉시 변경된다");
+        assertEquals("", st.get("target"), "허용 범위 밖이 된 구독 대상(A)은 비워진다");
+    }
+
+    @Test
+    void accessChangedEventImmediatelyClosesExpiredOrRevokedMonitorSession() throws Exception {
+        RoleService roles = mock(RoleService.class);
+        when(roles.isAdmin(opA)).thenReturn(false);
+        when(roles.hasAnyPage(opA, "monitor")).thenReturn(true);
+        MonitorHub fullHub = new MonitorHub(monitor, access, roles, MAPPER, httpSessions, m -> false, null, false);
+
+        FakeWs w1 = new FakeWs("s1");
+        FakeWs w2 = new FakeWs("s2");
+        fullHub.open(w1.ws, opA, "gone", T);
+        fullHub.open(w2.ws, opA, "alive", T);
+        fullHub.flush(T + 0);
+
+        // 1) 세션 무효화 → 4401 즉시 종료
+        when(httpSessions.findById("gone")).thenReturn(null);
+        fullHub.onAccessChanged(AccessChangedEvent.ofUser("opa"));
+        fullHub.flush(T + 250);
+        assertTrue(!w1.open && w1.closed != null && w1.closed.getCode() == 4401);
+        assertTrue(w2.open);
+
+        // 2) 역할에서 monitor 권한 회수 → 4403 즉시 종료
+        when(roles.hasAnyPage(opA, "monitor")).thenReturn(false);
+        fullHub.onAccessChanged(AccessChangedEvent.all());
+        fullHub.flush(T + 500);
+        assertTrue(!w2.open && w2.closed != null && w2.closed.getCode() == 4403);
+        assertEquals(0, fullHub.sessionCount());
+    }
+
+    @Test
+    void onEventsPublishesSiteRecheckOnlyForAbnormalPacketOrConfigOrBroker() {
+        List<Object> published = new ArrayList<>();
+        ApplicationEventPublisher pub = published::add;
+        MonitorHub fullHub = new MonitorHub(monitor, access, null, MAPPER, httpSessions, B::equals, pub, false);
+
+        // 정상 센서(A) 패킷만 오면 재판정 이벤트를 발행하지 않는다
+        fullHub.onEvents(List.of(packet(A)));
+        assertTrue(published.isEmpty());
+
+        // 미수신(B) 센서 패킷이 오면 1회 발행
+        fullHub.onEvents(List.of(packet(A), packet(B), packet(B)));
+        assertEquals(1, published.size());
+        assertTrue(published.get(0) instanceof SiteRecheckRequested);
+
+        // config · broker 이벤트도 발행
+        fullHub.onEvents(List.of(Map.of("type", "config", "mac", A)));
+        fullHub.onEvents(List.of(Map.of("type", "broker", "connected", true)));
+        assertEquals(3, published.size());
     }
 
     @SuppressWarnings("unchecked")

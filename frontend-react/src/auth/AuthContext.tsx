@@ -4,10 +4,13 @@
  *   역할 기반 권한 판별(`isAdmin`, `canOperate`, `hasRole`, `hasPage`, `firstAllowedPath`).
  * - 주요 연동 API: `GET /api/auth/me`, `GET /api/auth/csrf`, `POST /api/auth/login`, `POST /api/auth/logout`.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { api, onUnauthorized } from "../api/client";
+import { api, onForbiddenRole, onUnauthorized } from "../api/client";
 import type { Me, Role } from "../api/types";
+
+const FOCUS_REFRESH_GAP_MS = 30_000;
+const FORBIDDEN_REFRESH_GAP_MS = 3_000;
 
 /** `AuthContext`가 하위 컴포넌트에 제공하는 인증 상태 및 권한 검사 인터페이스. */
 interface AuthValue {
@@ -41,23 +44,75 @@ const AuthContext = createContext<AuthValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
+  const meRef = useRef<Me | null>(null);
+  const inFlightRef = useRef<Promise<void> | null>(null);
+  const lastRefreshAtRef = useRef<number>(0);
+  const lastForbiddenAtRef = useRef<number>(0);
   const navigate = useNavigate();
   const location = useLocation();
+  meRef.current = me;
 
   // 세션 확인 요청: 미로그인(401)이 정상 시나리오이므로 quiet401로 리다이렉트를 막고 me=null 처리한다.
-  const refresh = useCallback(async () => {
-    try {
-      setMe(await api.get<Me>("/api/auth/me", { quiet401: true }));
-    } catch {
-      setMe(null);
-    } finally {
-      setLoading(false);
-    }
+  // 동시에 여러 번 불리면 진행 중인 1건의 요청을 공유해 중복 호출을 막는다.
+  const refresh = useCallback(() => {
+    if (inFlightRef.current) return inFlightRef.current;
+    const req = (async () => {
+      try {
+        const next = await api.get<Me>("/api/auth/me", { quiet401: true });
+        lastRefreshAtRef.current = Date.now();
+        setMe(next);
+      } catch (err) {
+        // 세션이 끝났을 때(401)나 처음 확인할 때만 로그아웃 상태로 둔다. 탭 복귀·403 때의 일시적인
+        // 네트워크 오류·서버 재시작으로 로그인 화면에 튕기지 않도록 기존 정보는 유지한다.
+        if (!meRef.current || (err as { status?: number })?.status === 401) setMe(null);
+      } finally {
+        setLoading(false);
+        inFlightRef.current = null;
+      }
+    })();
+    inFlightRef.current = req;
+    return req;
   }, []);
+
+  /** 마지막 확인 뒤 minGapMs 이상 지났을 때만 로그인 사용자 정보를 다시 읽는다. */
+  const refreshIfStale = useCallback(
+    (minGapMs: number) => {
+      if (!meRef.current) return;
+      if (Date.now() - lastRefreshAtRef.current < minGapMs) return;
+      void refresh();
+    },
+    [refresh],
+  );
 
   // 앱 최초 마운트 시 현재 세션 유효성을 확인한다.
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  // 탭으로 돌아오거나 창이 포커스될 때(30초 쿨다운) 변경된 역할·메뉴 권한을 자동으로 다시 읽는다.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshIfStale(FOCUS_REFRESH_GAP_MS);
+    };
+    const onFocus = () => refreshIfStale(FOCUS_REFRESH_GAP_MS);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [refreshIfStale]);
+
+  // 403 FORBIDDEN_ROLE 또는 WS 4403 수신 시(직전 403 재조회 후 3초 쿨다운) 메뉴·화면 권한을 즉시 갱신한다.
+  useEffect(() => {
+    onForbiddenRole(() => {
+      if (!meRef.current) return;
+      const now = Date.now();
+      if (now - lastForbiddenAtRef.current < FORBIDDEN_REFRESH_GAP_MS) return;
+      lastForbiddenAtRef.current = now;
+      void refresh();
+    });
+    return () => onForbiddenRole(null);
   }, [refresh]);
 
   // API 호출 중 401 응답이 발생하면 즉시 상태를 비우고 현재 경로를 next 파라미터로 넘겨 로그인 화면으로 보낸다.
@@ -76,6 +131,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await api.get("/api/auth/csrf", { quiet401: true });
     const user = await api.post<Me>("/api/auth/login", { username, password }, { quiet401: true });
     await api.get("/api/auth/csrf", { quiet401: true });
+    lastRefreshAtRef.current = Date.now();
     setMe(user);
     return user;
   }, []);
@@ -110,7 +166,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (hasPage("analysis")) return "/analysis";
       if (hasPage("models.data", "models.infer", "models.manage")) return "/models";
       if (hasPage("stats.vibration", "stats.ultrasonic")) return "/stats";
-      return "/settings";
+      if (hasPage("settings.devices", "settings.stat", "settings.ultradb", "settings.mems")) return "/settings";
+      return "/account"; // 허용 화면이 없어도 내 계정은 항상 들어갈 수 있다
     };
     return {
       me,

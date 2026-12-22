@@ -61,7 +61,7 @@ const PERIOD_TEXT: Record<Period, string> = {
  */
 export default function StatsPage() {
   const [params, setParams] = useSearchParams();
-  const { isAdmin, hasPage } = useAuth();
+  const { isAdmin, canOperate, hasPage } = useAuth();
   const canVib = hasPage("stats.vibration");
   const canUltra = hasPage("stats.ultrasonic");
   const reqTab = params.get("tab");
@@ -146,15 +146,17 @@ export default function StatsPage() {
             {!st.computeAvailable && " · 통계 집계 불가"}
           </span>
         )}
-        <button
-          type="button"
-          className="ghost small"
-          style={{ marginBottom: 6 }}
-          onClick={() => setExclOpen(true)}
-          title="원본은 두고 통계 계산에서만 빼는 규칙"
-        >
-          통계 제외 관리
-        </button>
+        {canOperate && (
+          <button
+            type="button"
+            className="ghost small"
+            style={{ marginBottom: 6 }}
+            onClick={() => setExclOpen(true)}
+            title="원본은 두고 통계 계산에서만 빼는 규칙"
+          >
+            통계 제외 관리
+          </button>
+        )}
         {isAdmin && (
           <button
             type="button"
@@ -192,7 +194,7 @@ export default function StatsPage() {
           onFocus={(mac) => set({ mac })}
         />
       )}
-      {exclOpen && (
+      {exclOpen && canOperate && (
         <ExclusionManageModal
           defaultMac={focus}
           onClose={() => {
@@ -1110,6 +1112,7 @@ function UltrasonicStats({
     [period],
   );
   const [barMetric, setBarMetric] = useState<UltraBarMetric>("delta_peak_db");
+  const { canOperate } = useAuth();
   const [baselineOpen, setBaselineOpen] = useState(false);
   const { flash, go } = useCardFocus();
   const d = data.data;
@@ -1206,15 +1209,18 @@ function UltrasonicStats({
         >
           <div className="k-label">ΔdB 기준 기간</div>
           <div className="k-val">{d?.baseline_days ?? 7}일</div>
-          <div className="k-sub">
-            <button
-              type="button"
-              className="link"
-              onClick={() => setBaselineOpen(true)}
-            >
-              기준 기간 설정 / 센서별 초기화 →
-            </button>
-          </div>
+          {canOperate && (
+            <div className="k-sub">
+              <button
+                type="button"
+                className="ghost small"
+                onClick={() => setBaselineOpen(true)}
+                title="기준 기간 일수, 센서별 기준 다시 잡기"
+              >
+                기준 기간 설정
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1272,10 +1278,9 @@ function UltrasonicStats({
           base={sel}
           initialPeriod={period}
           onClose={() => onFocus("")}
-          onChanged={data.reload}
         />
       )}
-      {baselineOpen && (
+      {baselineOpen && canOperate && (
         <BaselineModal
           sensors={sensors}
           onClose={() => setBaselineOpen(false)}
@@ -1510,18 +1515,16 @@ type UltraView = "level" | "delta" | "freq" | "bands";
 
 /**
  * 단일 초음파 센서의 4종 뷰(피크·바닥 dB / 기준 대비 ΔdB / 피크 주파수 / 합산·대역) 인터랙티브 차트,
- * 기준 기간 재설정(reset/auto), 시간·일별 상세 통계 표를 제공하는 모달.
+ * 시간·일별 상세 통계 표를 제공하는 모달. 기준 기간 변경은 상단 'ΔdB 기준 기간'(BaselineModal) 한 곳에서 한다.
  */
 function UltraDetail({
   base,
   initialPeriod,
   onClose,
-  onChanged,
 }: {
   base: UltraSensorStats;
   initialPeriod: Period;
   onClose: () => void;
-  onChanged: () => void;
 }) {
   const { canOperate } = useAuth();
   const [view, setView] = useState<UltraView>("level");
@@ -1537,7 +1540,6 @@ function UltraDetail({
       ),
     [base.mac, period, bucket],
   );
-  const { busy, run } = useAction();
   const sensor = data.data?.sensors[0] || null;
   const series = useMemo(() => sensor?.series || [], [sensor]);
   const sum = sensor?.summary;
@@ -1691,20 +1693,6 @@ function UltraDetail({
     ];
   }, [series, view, sensor, bucket]);
 
-  const saveBase = (action: "reset" | "auto") =>
-    run(
-      () =>
-        api.put("/api/stats/ultrasonic/baseline", { mac: base.mac, action }),
-      action === "reset"
-        ? "지금부터 기준을 다시 잡습니다."
-        : "자동 기준(첫 집계 시각부터)으로 되돌렸습니다.",
-    ).then((r) => {
-      if (r !== undefined) {
-        data.reload();
-        onChanged();
-      }
-    });
-
   return (
     <Modal
       title={`${base.name || base.mac} (${base.mac}) · 초음파 상세 통계`}
@@ -1753,25 +1741,7 @@ function UltraDetail({
         >
           <span>{baselineText(sensor)}</span>
           {canOperate && (
-            <span className="row center">
-              <button
-                type="button"
-                className="ghost small"
-                disabled={busy}
-                onClick={() => void saveBase("reset")}
-                title="설비 수리·센서 이동 뒤처럼 지금 상태를 새 정상으로 볼 때"
-              >
-                기준 다시 잡기 (지금부터)
-              </button>
-              <button
-                type="button"
-                className="ghost small"
-                disabled={busy || !sensor.baseline?.manual}
-                onClick={() => void saveBase("auto")}
-              >
-                자동 기준으로
-              </button>
-            </span>
+            <span className="muted">기준 기간은 상단 'ΔdB 기준 기간'에서 바꿉니다.</span>
           )}
         </div>
       )}

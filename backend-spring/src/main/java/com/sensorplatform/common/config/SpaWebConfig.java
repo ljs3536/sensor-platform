@@ -87,6 +87,7 @@ public class SpaWebConfig implements WebMvcConfigurer {
             "/devices", "/devices/**",
             "/admin", "/admin/**",
             "/settings", "/settings/**",
+            "/account",
         })
         public ResponseEntity<String> index() throws IOException {
             // 빌드된 SPA 정적 리소스가 없으면 안내 메시지와 함께 404 반환

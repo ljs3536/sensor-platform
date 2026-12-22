@@ -456,3 +456,5 @@ pre.payload { margin: 0; padding: 6px 8px; background: var(--input-bg); border: 
 .progress { height: 10px; background: var(--chip); border-radius: 5px; overflow: hidden; border: 1px solid var(--card-border); }
 .progress > i { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }
 details > summary { cursor: pointer; font-weight: 600; color: var(--title); }
+.user-chip .user-name { color: inherit; text-decoration: none; }
+.user-chip .user-name:hover { text-decoration: underline; }

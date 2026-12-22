@@ -5,12 +5,14 @@ import com.sensorplatform.common.support.Values;
 import com.sensorplatform.device.mapper.DeviceMapper;
 import com.sensorplatform.user.dto.GroupDevicesResponse;
 import com.sensorplatform.user.dto.GroupSaveRequest;
+import com.sensorplatform.user.event.AccessChangedEvent;
 import com.sensorplatform.user.mapper.UserGroupMapper;
 import com.sensorplatform.user.service.GroupAdminService;
 import com.sensorplatform.user.vo.SensorGroupVO;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,10 +22,13 @@ public class GroupAdminServiceImpl implements GroupAdminService {
 
     private final UserGroupMapper userGroupMapper;
     private final DeviceMapper deviceMapper;
+    private final ApplicationEventPublisher events;
 
-    public GroupAdminServiceImpl(UserGroupMapper userGroupMapper, DeviceMapper deviceMapper) {
+    public GroupAdminServiceImpl(UserGroupMapper userGroupMapper, DeviceMapper deviceMapper,
+                                 ApplicationEventPublisher events) {
         this.userGroupMapper = userGroupMapper;
         this.deviceMapper = deviceMapper;
+        this.events = events;
     }
 
     @Override
@@ -75,6 +80,7 @@ public class GroupAdminServiceImpl implements GroupAdminService {
                 throw ApiException.badRequest("순환 계층 구조는 허용되지 않습니다.");
             }
             userGroupMapper.updateGroupParent(id, parentId);
+            events.publishEvent(AccessChangedEvent.all());
         }
     }
 
@@ -83,6 +89,7 @@ public class GroupAdminServiceImpl implements GroupAdminService {
         if (userGroupMapper.deleteGroup(id) == 0) {
             throw ApiException.notFound("그룹을 찾을 수 없습니다.");
         }
+        events.publishEvent(AccessChangedEvent.all());
     }
 
     @Override
@@ -105,6 +112,7 @@ public class GroupAdminServiceImpl implements GroupAdminService {
             deviceMapper.ensureDevice(mac);
             userGroupMapper.insertGroupDevice(id, mac);
         }
+        events.publishEvent(AccessChangedEvent.all());
         return new ArrayList<>(clean);
     }
 

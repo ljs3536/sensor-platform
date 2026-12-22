@@ -1,43 +1,39 @@
 /**
  * 통합 설정 페이지 (`/settings`). 여기서 저장하는 값은 모든 센서에 쓰는 공식 기준이다(데이터 분석 서랍은 화면에만 임시 적용).
- * - 담당 기능: 동적 역할 권한(`settings.*`)에 따른 6개 설정 탭 필터링 및 URL 쿼리(`?tab=`) 동기화.
- *   1) 장치 관리(`DevicesPage`), 2) 평면도 배치(`PlanEditor`, ADMIN), 3) 진동 통계 기준(`StatProfileTab`),
- *   4) 초음파 dB 보정(`UltraDbEditor`), 5) MEMS 보정(`MemsTab`), 6) 내 계정(`AccountTab`).
- * - 옮겨 간 탭: 진단모델 → 진단모델 › 모델 관리, 수집·보관과 CSV 가져오기 → 관리자 › 데이터 관리(예전 주소는 자동 이동).
- * - 주요 연동 API: `/api/auth/password`, `/api/analysis/mems-correction`, `/api/stats/vibration/profiles`, `/api/stats/status`.
+ * - 담당 기능: 동적 역할 권한(`settings.*`)에 따른 4개 설정 탭 필터링 및 URL 쿼리(`?tab=`) 동기화.
+ *   1) 장치 관리(`DevicesPage`), 2) 진동 통계 기준(`StatProfileTab`), 3) 초음파 dB 보정(`UltraDbEditor`), 4) MEMS 보정(`MemsTab`).
+ * - 옮겨 간 탭: 진단모델 → 진단모델 › 모델 관리, 수집·보관과 CSV 가져오기 → 관리자 › 데이터 관리, 평면도 배치 → 관리자 › 평면도 배치, 내 계정 → `/account`(예전 주소는 자동 이동).
+ * - 주요 연동 API: `/api/analysis/mems-correction`, `/api/stats/vibration/profiles`, `/api/stats/status`.
  */
 import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { StatProfile, StatsStatus } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
-import PlanEditor from "../components/PlanEditor";
 import UltraDbEditor from "../components/UltraDbEditor";
 import { Empty, ErrorBox, useAction, useLoad, usePolling, useToast } from "../components/ui";
 import { fmtTime } from "../lib/format";
 import DevicesPage from "./DevicesPage";
 
-type Tab = "devices" | "plan" | "stat" | "ultradb" | "mems" | "account";
+type Tab = "devices" | "stat" | "ultradb" | "mems";
 
 /** 다른 메뉴로 옮긴 탭의 예전 주소(`/settings?tab=…`) → 새 위치. */
-const MOVED_TABS: Record<string, string> = { models: "/models?tab=models", system: "/admin?tab=data", csv: "/admin?tab=data" };
+const MOVED_TABS: Record<string, string> = { models: "/models?tab=models", system: "/admin?tab=data", csv: "/admin?tab=data", account: "/account", plan: "/admin?tab=plan" };
 
 /**
  * 접근 허용된 설정 탭만 필터링해 상단 밑줄 탭 바와 해당 탭 콘텐츠를 렌더링하는 최상위 설정 페이지 컴포넌트.
  */
 export default function SettingsPage() {
-  const { isAdmin, hasPage } = useAuth();
+  const { hasPage } = useAuth();
   const [params, setParams] = useSearchParams();
-  // 각 설정 탭의 권한 키(`perm`) 및 ADMIN 전용 여부 정의
-  const tabs: { id: Tab; label: string; perm: string; adminOnly?: boolean }[] = [
+  // 각 설정 탭의 권한 키(`perm`) 정의
+  const tabs: { id: Tab; label: string; perm: string }[] = [
     { id: "devices", label: "장치 관리", perm: "settings.devices" },
-    { id: "plan", label: "평면도 배치", perm: "settings.plan", adminOnly: true },
     { id: "stat", label: "진동 통계 기준", perm: "settings.stat" },
     { id: "ultradb", label: "초음파 dB 보정", perm: "settings.ultradb" },
     { id: "mems", label: "MEMS 보정", perm: "settings.mems" },
-    { id: "account", label: "내 계정", perm: "settings.account" },
   ];
-  const visibleTabs = tabs.filter((t) => (!t.adminOnly || isAdmin) && hasPage(t.perm));
+  const visibleTabs = tabs.filter((t) => hasPage(t.perm));
   const reqTab = params.get("tab") as Tab | null;
   const activeTab: Tab | null =
     visibleTabs.find((t) => t.id === reqTab)?.id ?? (visibleTabs.length ? visibleTabs[0].id : null);
@@ -65,11 +61,9 @@ export default function SettingsPage() {
         </div>
       </div>
       {activeTab === "devices" && <DevicesPage />}
-      {activeTab === "plan" && isAdmin && <PlanEditor />}
       {activeTab === "stat" && <StatProfileTab />}
       {activeTab === "ultradb" && <UltraDbTab />}
       {activeTab === "mems" && <MemsTab />}
-      {activeTab === "account" && <AccountTab />}
     </div>
   );
 }
@@ -79,57 +73,6 @@ function useStatsStatus() {
   const status = useLoad((signal) => api.get<StatsStatus>("/api/stats/status", { signal }), []);
   usePolling(async () => status.setData(await api.get<StatsStatus>("/api/stats/status")), 4000, !!status.data?.rebuilding);
   return status;
-}
-
-// ---------------------------------------------------------------- 내 계정
-/** 로그인한 사용자의 계정 정보 조회 및 본인 비밀번호 변경 탭(`POST /api/auth/password`, 타 세션 즉시 만료). */
-function AccountTab() {
-  const { me } = useAuth();
-  const [form, setForm] = useState({ currentPassword: "", newPassword: "", confirm: "" });
-  const { busy, run } = useAction();
-  const mismatch = !!form.confirm && form.confirm !== form.newPassword;
-  return (
-    <section className="card" style={{ maxWidth: 520 }}>
-      <header className="card-head">
-        <h2>비밀번호 변경</h2>
-      </header>
-      <dl className="kv" style={{ marginBottom: 10 }}>
-        <dt>아이디</dt>
-        <dd>{me?.username}</dd>
-        <dt>소속 그룹</dt>
-        <dd>{me?.role === "ADMIN" ? "전체(관리자)" : me?.groups.map((g) => g.name).join(", ") || "없음"}</dd>
-      </dl>
-      <div className="page">
-        <label className="field">
-          <span>현재 비밀번호</span>
-          <input type="password" autoComplete="current-password" value={form.currentPassword} onChange={(e) => setForm({ ...form, currentPassword: e.target.value })} />
-        </label>
-        <label className="field">
-          <span>새 비밀번호 (8자 이상)</span>
-          <input type="password" autoComplete="new-password" value={form.newPassword} onChange={(e) => setForm({ ...form, newPassword: e.target.value })} />
-        </label>
-        <label className="field">
-          <span>새 비밀번호 확인</span>
-          <input type="password" autoComplete="new-password" value={form.confirm} onChange={(e) => setForm({ ...form, confirm: e.target.value })} />
-        </label>
-        {mismatch && <span className="error-text">새 비밀번호가 서로 다릅니다.</span>}
-        <div className="row">
-          <button
-            type="button"
-            disabled={busy || !form.currentPassword || form.newPassword.length < 8 || form.newPassword !== form.confirm}
-            onClick={() =>
-              void run(
-                () => api.post("/api/auth/password", { currentPassword: form.currentPassword, newPassword: form.newPassword }),
-                "비밀번호를 바꿨습니다. 다른 곳의 로그인은 종료됩니다.",
-              ).then((r) => r !== undefined && setForm({ currentPassword: "", newPassword: "", confirm: "" }))
-            }
-          >
-            변경
-          </button>
-        </div>
-      </div>
-    </section>
-  );
 }
 
 // ---------------------------------------------------------------- 초음파 dB

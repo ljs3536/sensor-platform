@@ -26,6 +26,12 @@ public interface DeviceService {
     /** 표시 이름·설치 위치·메타 수정(없는 MAC이면 장치를 만든다). */
     void patchDevice(String mac, DeviceUpdateRequest req);
 
+    /**
+     * MAC → 표시 이름(이름이 있는 장치만). 짧게 캐시하고, 이 서비스로 이름을 바꾸면 바로 비운다.
+     * 수신 모니터는 ingestor 대신 이 값을 써서 저장한 이름을 바로 보여 준다.
+     */
+    Map<String, String> displayNames();
+
     /** 이름 삭제: 패킷이 없으면 장치와 배치·상태·구간·그룹·사진까지 지우고 {@code true}, 있으면 이름만 비우고 {@code false}. */
     boolean deleteDeviceName(String mac);
 

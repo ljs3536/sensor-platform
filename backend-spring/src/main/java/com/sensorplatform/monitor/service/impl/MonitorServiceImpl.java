@@ -5,6 +5,7 @@ import com.sensorplatform.common.client.InternalApiClient;
 import com.sensorplatform.common.error.ApiException;
 import com.sensorplatform.common.security.AppUserPrincipal;
 import com.sensorplatform.common.support.Values;
+import com.sensorplatform.device.service.DeviceService;
 import com.sensorplatform.dsp.Decode;
 import com.sensorplatform.dsp.Py;
 import com.sensorplatform.dsp.UltrasonicDb;
@@ -21,6 +22,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Service;
 
@@ -28,17 +31,34 @@ import org.springframework.stereotype.Service;
 @Service("monitorService")
 public class MonitorServiceImpl implements MonitorService {
 
+    private static final Logger log = LoggerFactory.getLogger(MonitorServiceImpl.class);
     private static final int MAX_FRAME_CACHE = 128;
 
     private final InternalApiClient internal;
     private final SettingStore settings;
     private final VibrationFrameGraph vibrationGraph;
+    private final DeviceService devices;
     private final Map<String, Map<String, Object>> vibeFrameCache = new ConcurrentHashMap<>();
 
-    public MonitorServiceImpl(InternalApiClient internal, SettingStore settings, VibrationFrameGraph vibrationGraph) {
+    public MonitorServiceImpl(InternalApiClient internal, SettingStore settings, VibrationFrameGraph vibrationGraph,
+                              DeviceService devices) {
         this.internal = internal;
         this.settings = settings;
         this.vibrationGraph = vibrationGraph;
+        this.devices = devices;
+    }
+
+    /**
+     * 표시 이름은 Spring이 DB에서 읽은 값으로 덮어쓴다. ingestor는 이름을 10초 캐시하므로,
+     * 그대로 쓰면 방금 저장한 이름이 늦게 보인다. DB를 못 읽으면 ingestor 값을 그대로 둔다.
+     */
+    private Map<String, Object> withNames(Map<String, Object> state) {
+        try {
+            state.put("names", new LinkedHashMap<>(devices.displayNames()));
+        } catch (RuntimeException e) {
+            log.debug("display names unavailable, using ingestor names: {}", e.toString());
+        }
+        return state;
     }
 
     /** 사용자별 진동 그래프 보기 옵션({@code app_setting.monitor_view.<userId>}). */
@@ -76,7 +96,7 @@ public class MonitorServiceImpl implements MonitorService {
      */
     @Override
     public Map<String, Object> stateFrom(AppUserPrincipal user, String reqMac, Set<String> allowed, Map<String, Object> raw) {
-        Map<String, Object> state = raw;
+        Map<String, Object> state = withNames(raw);
         if (allowed != null) {
             state = filterStateForUser(state, allowed, reqMac);
         }
@@ -101,7 +121,7 @@ public class MonitorServiceImpl implements MonitorService {
         String currentTarget = AccessControlService.normalizeMac(String.valueOf(state.getOrDefault("target", "")));
         if (!currentTarget.isEmpty() && !allowed.contains(currentTarget)) {
             if (!filteredGraph.isEmpty() && reqMac.isEmpty()) {
-                state = fetchIngestorState(filteredGraph.get(0));
+                state = withNames(fetchIngestorState(filteredGraph.get(0)));
             } else {
                 state.put("target", "");
                 state.put("latest", null);

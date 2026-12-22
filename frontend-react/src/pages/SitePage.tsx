@@ -356,8 +356,8 @@ export default function SitePage() {
           {isAdmin && (
             <Link
               className="icon-btn"
-              to="/settings?tab=plan"
-              title="평면도·센서 배치 편집(설정)"
+              to="/admin?tab=plan"
+              title="평면도·센서 배치 편집(관리자)"
               aria-label="배치 편집"
             >
               ⚙
@@ -472,7 +472,7 @@ export default function SitePage() {
               <p className="hint">
                 {isAdmin ? (
                   <>
-                    <Link to="/settings?tab=plan">설정 → 평면도 배치</Link>에서
+                    <Link to="/admin?tab=plan">관리자 → 평면도 배치</Link>에서
                     평면도를 올리고 센서를 배치하면 여기에 표시됩니다.
                   </>
                 ) : (

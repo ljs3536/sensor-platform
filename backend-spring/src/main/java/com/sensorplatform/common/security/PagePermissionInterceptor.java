@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 /**
- * 역할의 허용 페이지/탭({@code app_role.allowed_pages})을 백엔드 {@code /api/**} 경로에 강제하는 MVC 인터셉터.
+ * 역할의 허용 페이지/탭({@code app_role_page})을 백엔드 {@code /api/**} 경로에 강제하는 MVC 인터셉터.
  * <p>
  * 프론트엔드 메뉴를 숨기는 것만으로 끝내지 않고, URL·API 직접 호출로 권한 없는 기능에 접근하려는 우회를
  * 컨트롤러 실행 전에 403({@code FORBIDDEN_ROLE})으로 차단한다.
@@ -70,9 +70,20 @@ public class PagePermissionInterceptor implements HandlerInterceptor {
         } else if (uri.startsWith("/api/models")) {
             requireAny(user, "models.data", "models.infer", "models.manage");
         } else if (uri.startsWith("/api/stats/exclusions")) {
-            // 통계 제외 규칙: 통계·분석(단건 제외)·장치 관리(센서 이동 초기화)·진단모델(제외 숨기기) 화면에서 쓴다.
-            requireAny(user, "stats.vibration", "stats.ultrasonic", "settings.stat", "analysis", "settings.devices",
-                "models.data", "models.infer");
+            if ("GET".equalsIgnoreCase(req.getMethod())) {
+                // 조회: 통계·분석(제외 배지)·장치 관리·진단모델(제외 숨기기) 화면에서 쓴다.
+                requireAny(user, "stats.vibration", "stats.ultrasonic", "settings.stat", "analysis", "settings.devices",
+                    "models.data", "models.infer");
+            } else {
+                // 등록·해제: 통계·분석·장치 관리 화면에서만 한다(조작 권한은 서비스에서 따로 검사).
+                requireAny(user, "stats.vibration", "stats.ultrasonic", "analysis", "settings.devices");
+            }
+        } else if (uri.startsWith("/api/devices/") && uri.endsWith("/stats-reset")) {
+            // 센서 이동 초기화는 설정 › 장치 관리 화면의 기능이다.
+            requireAny(user, "settings.devices");
+        } else if (uri.equals("/api/stats/status")) {
+            // 재집계 상태: 통계 화면과, 재집계 중 저장을 막는 설정의 보정 탭들이 읽는다.
+            requireAny(user, "stats.vibration", "stats.ultrasonic", "settings.stat", "settings.mems", "settings.ultradb");
         } else if (uri.startsWith("/api/stats/vibration/profiles")) {
             requireAny(user, "stats.vibration", "settings.stat");
         } else if (uri.startsWith("/api/stats/vibration")) {
@@ -82,7 +93,8 @@ public class PagePermissionInterceptor implements HandlerInterceptor {
         } else if (uri.startsWith("/api/stats")) {
             requireAny(user, "stats.vibration", "stats.ultrasonic", "settings.stat");
         } else if (uri.startsWith("/api/site")) {
-            requireAny(user, "site", "settings.plan");
+            // 평면도·배치 변경 API는 SiteController에서 ADMIN만 허용한다.
+            requireAny(user, "site");
         }
         return true;
     }

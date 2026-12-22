@@ -29,6 +29,9 @@ public interface DeviceMapper {
     /** {@code device} 테이블에 해당 MAC 행이 없으면 기본 행을 생성한다(INSERT IGNORE). */
     int ensureDevice(@Param("mac") String mac);
 
+    /** 표시 이름이 있는 장치의 MAC·이름 목록. */
+    List<DeviceVO> selectDisplayNames();
+
     /** 장치 표시 이름({@code display_name})을 갱신한다. */
     int updateDisplayName(@Param("mac") String mac, @Param("displayName") String displayName);
 

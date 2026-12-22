@@ -1,13 +1,14 @@
 /**
- * 관리자 페이지 (`/admin`, ADMIN 전용): 사용자·센서 그룹·동적 역할·감사 로그·데이터 관리. 탭은 URL(`?tab=`)에 둔다.
+ * 관리자 페이지 (`/admin`, ADMIN 전용): 사용자·센서 그룹·동적 역할·감사 로그·데이터 관리·평면도 배치. 탭은 URL(`?tab=`)에 둔다.
  * - 담당 기능:
  *   1) 사용자 탭: 계정 생성, 이름·역할·활성·소속 그룹 수정, 잠금 해제, 비밀번호 초기화(권한 변경 시 기존 세션 즉시 무효화)
  *   2) 센서 그룹 탭: 계층형 트리 그룹 생성·수정·삭제 및 소속 센서 MAC 일괄 배정(미배정 신규 MAC 포함)
  *   3) 역할·페이지 권한 탭: `RoleManager`를 통한 동적 역할 생성·권한 매트릭스 편집
  *   4) 감사 로그 탭: 작업·MAC·기간 필터 기반 페이징 조회 및 상세 JSON 모달
  *   5) 데이터 관리 탭: `DataManagement`(원본 보관 기간 · CSV 가져오기)
+ *   6) 평면도 배치 탭: `PlanEditor`(도면 추가·이미지 교체·이름 수정·삭제·센서 배치)
  * - 주요 연동 API: `/api/admin/users`, `/api/admin/groups`, `/api/admin/roles`, `/api/admin/audit-logs`, `/api/devices`.
- * - 주요 하위 컴포넌트: `RoleManager`, `UsersTab`, `UserModal`, `GroupsTab`, `GroupModal`, `GroupDevices`, `AuditTab`.
+ * - 주요 하위 컴포넌트: `RoleManager`, `PlanEditor`, `UsersTab`, `UserModal`, `GroupsTab`, `GroupModal`, `GroupDevices`, `AuditTab`.
  */
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -15,6 +16,7 @@ import { api, qs } from "../api/client";
 import type { AdminUser, AuditLog, Device, Group, Page, PageCatalogItem, Role, RoleDef } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import DataManagement from "../components/DataManagement";
+import PlanEditor from "../components/PlanEditor";
 import RoleManager from "../components/RoleManager";
 import { Empty, ErrorBox, Modal, Pager, useAction, useLoad } from "../components/ui";
 import { fmtTime, ROLE_LABEL } from "../lib/format";
@@ -25,10 +27,11 @@ const TABS = [
   { id: "roles", label: "역할 · 페이지 권한" },
   { id: "audit", label: "감사 로그" },
   { id: "data", label: "데이터 관리" },
+  { id: "plan", label: "평면도 배치" },
 ] as const;
 
 /**
- * 5개 관리 탭(사용자 · 센서 그룹 · 역할/페이지 권한 · 감사 로그 · 데이터 관리)을 전환하는 최상위 관리 페이지 컴포넌트.
+ * 6개 관리 탭(사용자 · 센서 그룹 · 역할/페이지 권한 · 감사 로그 · 데이터 관리 · 평면도 배치)을 전환하는 최상위 관리 페이지 컴포넌트.
  * 그룹 목록과 역할 목록은 상위에서 공유 로드해 탭 간 데이터 일관성을 유지한다.
  */
 export default function AdminPage() {
@@ -60,6 +63,7 @@ export default function AdminPage() {
       )}
       {tab === "audit" && <AuditTab />}
       {tab === "data" && <DataManagement />}
+      {tab === "plan" && <PlanEditor />}
     </div>
   );
 }

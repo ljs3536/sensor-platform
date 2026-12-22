@@ -7,6 +7,7 @@
  * - 30초마다 `ping`. 보기 옵션을 저장하면 `notifyMonitorViewSaved()`로 그래프 재계산을 요청한다.
  */
 import { useEffect, useRef, useState } from "react";
+import { notifyForbiddenRole, notifyUnauthorized } from "../api/client";
 
 export type MonitorSocketStatus = "connecting" | "open" | "closed";
 
@@ -67,11 +68,22 @@ export function useMonitorSocket(device: string, enabled: boolean, onMessage: (m
           /* 잘못된 메시지 무시 */
         }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         window.clearInterval(pingTimer);
         if (wsRef.current === ws) wsRef.current = null;
         if (stopped) return;
         setStatus("closed");
+        // 4401(세션 만료)·4403(monitor 권한 회수)은 재연결을 멈추고 인증/권한 상태를 즉시 갱신한다.
+        if (ev.code === 4401) {
+          stopped = true;
+          notifyUnauthorized();
+          return;
+        }
+        if (ev.code === 4403) {
+          stopped = true;
+          notifyForbiddenRole();
+          return;
+        }
         const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
         attempt += 1;
         retryTimer = window.setTimeout(connect, delay);

@@ -8,7 +8,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
-import { ErrorBox, useAction, useLoad, useToast } from "./ui";
+import type { StatsStatus } from "../api/types";
+import { ErrorBox, useAction, useLoad, usePolling, useToast } from "./ui";
 
 /** `GET /api/analysis/ultrasonic-db` 응답 타입(현재 설정·공장 기본값·환산 수식·검증 가용성). */
 export interface UltraDb {
@@ -103,6 +104,10 @@ export default function UltraDbEditor() {
   const [rows, setRows] = useState<[string, string][]>([]);
   const { busy, run } = useAction();
   const toast = useToast();
+  // 통계 재집계 중에는 저장을 막는다(서버도 409). 재집계 중일 때만 4초마다 다시 읽는다.
+  const status = useLoad((signal) => api.get<StatsStatus>("/api/stats/status", { signal }), []);
+  usePolling(async () => status.setData(await api.get<StatsStatus>("/api/stats/status")), 4000, !!status.data?.rebuilding);
+  const rebuilding = !!status.data?.rebuilding;
 
   // 서버 설정 또는 공장 기본값을 입력 폼 상태로 복사한다.
   const load = (cfg: UltraDb["config"]) => {
@@ -125,6 +130,7 @@ export default function UltraDbEditor() {
     void run(async () => {
       await api.put("/api/analysis/ultrasonic-db", body);
       data.reload();
+      status.reload();
     }, "dB 보정을 저장했습니다. 수신 화면과 초음파 통계에 반영합니다(재집계).");
   };
 
@@ -134,6 +140,7 @@ export default function UltraDbEditor() {
       {data.data && (
         <>
           <div className="note">{data.data.formula}</div>
+          {rebuilding && <span className="chip">재집계 중</span>}
           {data.data.computeAvailable === false && <div className="error-box">보정 설정을 검증할 수 없어 저장된 값을 보여 줍니다.</div>}
           <UltraDbFields offset={offset} rows={rows} onChange={(o, r) => (setOffset(o), setRows(r))} disabled={!isAdmin} />
           {isAdmin ? (
@@ -145,7 +152,7 @@ export default function UltraDbEditor() {
                 공장 기본값 불러오기
               </button>
               <span className="spacer grow" />
-              <button type="button" disabled={busy} onClick={save}>
+              <button type="button" disabled={busy || rebuilding} title={rebuilding ? "통계를 다시 계산하는 중입니다. 끝난 뒤 저장하세요." : undefined} onClick={save}>
                 저장
               </button>
             </div>

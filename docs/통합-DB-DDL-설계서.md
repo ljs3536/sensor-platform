@@ -1,16 +1,16 @@
 # 통합 센서 플랫폼 DB DDL 설계서 (MariaDB 11 · Phase A~F 최종 기준)
 
 > **기준:** [통합-아키텍처-설계안.md](통합-아키텍처-설계안.md) · [통합-설계-보완사항.md](통합-설계-보완사항.md) (MariaDB 11 · `utf8mb4_unicode_ci` · MAC `ascii_bin` · `DATETIME(3)` KST 세션 강제 · Flyway `V1`~`V5` 단일 관리 · 단일 테이블 + 보관기간 배치 삭제).  
-> **구성:** 총 **29개 테이블** (`V1__init.sql` 25개 + `V2__roles.sql` `app_role` + `V3__worker_heartbeat.sql` `worker_heartbeat` + `V4__ai_multidomain.sql` `device_active_model` + `V5__stat_exclusion.sql` `stat_exclusion`) — 인증·역할·그룹권한·감사(6) + Spring Session(2) + 공통 장치·수신·평면도·상태(8) + 진동 통계·통계 제외(5) + 멀티도메인 AI·초음파 통계(6) + 통합 워커 커서·생존 신호(2).  
+> **구성:** 총 **30개 테이블** (`V1__init.sql` 25개 + `V2__roles.sql` `app_role` + `V3__worker_heartbeat.sql` `worker_heartbeat` + `V4__ai_multidomain.sql` `device_active_model` + `V5__stat_exclusion.sql` `stat_exclusion` + `V9__app_role_page.sql` `app_role_page`) — 인증·역할·그룹권한·감사(7) + Spring Session(2) + 공통 장치·수신·평면도·상태(8) + 진동 통계·통계 제외(5) + 멀티도메인 AI·초음파 통계(6) + 통합 워커 커서·생존 신호(2).  
 > **Excel 명세서:** [통합-DB-명세서.xlsx](통합-DB-명세서.xlsx) (29개 테이블 · 전체 컬럼 · 인덱스/제약조건 · 테이블 쓰기 소유권 매트릭스 포함)
 
 ---
 
-## 1. 테이블 목록 요약 (총 29개)
+## 1. 테이블 목록 요약 (총 30개)
 
 | 도메인 | 테이블 수 | 테이블 목록 | 핵심 역할 |
 | --- | :-: | --- | --- |
-| **인증·역할·그룹권한·감사** | 6 | `app_role`, `app_user`, `sensor_group`, `user_group`, `group_device`, `audit_log` | 동적 역할·14개 메뉴/세부 탭 권한(`V2`), 로그인·RBAC·계층형 그룹(`parent_id`)·그룹 MAC 매핑·감사 로그 |
+| **인증·역할·그룹권한·감사** | 7 | `app_role`, **`app_role_page`**, `app_user`, `sensor_group`, `user_group`, `group_device`, `audit_log` | 동적 역할·12개 메뉴/세부 탭 권한(`V2`, `V6`~`V8`에서 키 정리, `V9`에서 조인 테이블로 분리), 로그인·RBAC·계층형 그룹(`parent_id`)·그룹 MAC 매핑·감사 로그 |
 | **세션 저장소** | 2 | `SPRING_SESSION`, `SPRING_SESSION_ATTRIBUTES` | Spring Session JDBC (`initialize-schema=never`, Flyway 관리) |
 | **공통 장치·수신·설정** | 4 | `device`, `packet`, `sensor_config`, `app_setting` | 진동·초음파 통합 MAC 명부, 불변 원본 HEX(`inserted_at`·`dedup_key`), 설정 JSON, 전역 설정 |
 | **센서 현황·평면도** | 4 | `floor_plan`, `sensor_placement`, `site_state`, `site_state_history` | 평면도, 배치(`mac` 단일 PK), 현재 상태(진동 ISO+AI 이중 알람), 변화 이력 + 조치 메모(`ack_note`) |
@@ -469,13 +469,13 @@ CREATE TABLE app_role (
     is_system     BOOLEAN      NOT NULL DEFAULT FALSE,
     is_admin      BOOLEAN      NOT NULL DEFAULT FALSE,
     can_operate   BOOLEAN      NOT NULL DEFAULT FALSE,
-    allowed_pages JSON         NOT NULL DEFAULT ('[]'),
+    allowed_pages JSON         NOT NULL DEFAULT ('[]'),   -- V9에서 app_role_page로 옮기고 삭제
     created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     updated_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     CONSTRAINT chk_app_role_code CHECK (code = UPPER(code))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 기본 시스템 역할 3종 (V6 적용 후 ADMIN: 14개 전체, OPERATOR: 13개, VIEWER: 현황·분석·통계·내 계정 등) 시드 후
+-- 기본 시스템 역할 3종 (V9 적용 후 허용 페이지는 app_role_page. ADMIN: 12개 전체, VIEWER: 현황·분석·통계 등. 내 계정은 권한 키 없이 누구나, 평면도 배치는 관리자 메뉴라 권한 키 없음) 시드 후
 -- app_user.role CHECK 제약을 제거하고 VARCHAR(32) + FK(app_role.code)로 전환
 ALTER TABLE app_user DROP CONSTRAINT IF EXISTS chk_app_user_role;
 ALTER TABLE app_user MODIFY COLUMN role VARCHAR(32) NOT NULL;
@@ -589,6 +589,39 @@ CREATE TABLE stat_recompute (
 ```
 
 - `stat_recompute`는 규칙 등록·삭제와 같은 트랜잭션에서 영향 `(mac, sensor_type, hour)` 버킷을 넣는 부분 재집계 대기열이다. `StatsJob`이 `stats_compute` 잠금 안에서 처리 후 지운다(테이블 수 집계에는 넣지 않은 보조 테이블).
+
+---
+
+### 3.6 역할 권한 키 정리와 조인 테이블 분리 (`V6`~`V9`)
+
+- `V6__menu_permissions.sql`: 메뉴 정리로 `settings.models`·`settings.system`·`settings.csv` 제거
+- `V7__remove_settings_account_permission.sql`: 내 계정 독립 화면(`/account`)으로 `settings.account` 제거
+- `V8__remove_settings_plan_permission.sql`: 평면도 배치를 관리자 메뉴로 옮기며 `settings.plan` 제거(권한 12개, 관리자 전용 키 0개)
+- `V9__app_role_page.sql`: `app_role.allowed_pages` JSON을 조인 테이블로 옮기고 컬럼 삭제. 앞으로 권한 키를 없앨 때는 `DELETE FROM app_role_page WHERE page_key = '...'` 한 줄이면 된다.
+
+```sql
+CREATE TABLE app_role_page (
+    role_code  VARCHAR(32) NOT NULL COMMENT '역할 코드(app_role.code)',
+    page_key   VARCHAR(64) NOT NULL COMMENT '화면·하위 탭 권한 키(RoleService.PAGE_CATALOG)',
+    PRIMARY KEY (role_code, page_key),
+    KEY idx_app_role_page_key (page_key),
+    CONSTRAINT fk_app_role_page_role FOREIGN KEY (role_code) REFERENCES app_role(code)
+        ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 기존 JSON 배열을 행으로 옮긴 뒤(중복 제거) 컬럼 삭제
+INSERT IGNORE INTO app_role_page (role_code, page_key)
+SELECT r.code, jt.page_key
+FROM app_role r,
+     JSON_TABLE(r.allowed_pages, '$[*]' COLUMNS (page_key VARCHAR(64) PATH '$')) jt
+WHERE jt.page_key IS NOT NULL AND jt.page_key <> '';
+ALTER TABLE app_role DROP COLUMN allowed_pages;
+```
+
+- 역할 삭제 시 허용 페이지는 FK `ON DELETE CASCADE`로 함께 지워진다.
+- 관리자 역할(`is_admin`)은 행 내용과 관계없이 코드에서 항상 전체 권한으로 본다.
+- 카탈로그에 없는 키가 남아 있어도 읽을 때 걸러진다(`RoleServiceImpl.catalogOrder`).
+- 역할 저장은 `app_role` 갱신과 `app_role_page` 교체(삭제 후 일괄 등록)를 한 트랜잭션으로 처리하고, 역할 캐시는 커밋 뒤에 다시 비운다.
 
 ---
 

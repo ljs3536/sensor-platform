@@ -1,5 +1,5 @@
 /**
- * 설정 > 평면도 배치 편집기 컴포넌트 (ADMIN 전용, 기존 settings.html#plan + site.js 편집 모드 이식).
+ * 관리자 > 평면도 배치 편집기 컴포넌트 (ADMIN 전용, 기존 settings.html#plan + site.js 편집 모드 이식).
  * - 담당 기능: 평면도 이미지 등록/교체/이름·정렬순서 수정/삭제, 센서 드래그 앤 드롭 배치, 배치 마커 이동·해제, 일괄 저장.
  * - 주요 연동 API: `GET/POST /api/site/plans`, `PATCH/DELETE /api/site/plans/{id}`,
  *   `PUT /api/site/plans/{id}/image`, `PUT /api/site/placements`, `GET /api/devices?named=true`.

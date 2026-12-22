@@ -56,6 +56,7 @@ public class StatsJob {
     private final Clock clock;
     private final int stableWindowS;
     private final BooleanSupplier stopping;
+    private final Runnable onVibrationChanged;
     private final Object computeMutex = new Object();
     private final Object rebuildMutex = new Object();
     private volatile boolean rebuilding;
@@ -74,6 +75,12 @@ public class StatsJob {
 
     public StatsJob(StatsStore store, WorkerHeartbeat heartbeat, WorkerHeartbeat rebuildBeat,
                     JobLock lock, Clock clock, int stableWindowS, BooleanSupplier stopping) {
+        this(store, heartbeat, rebuildBeat, lock, clock, stableWindowS, stopping, () -> {});
+    }
+
+    public StatsJob(StatsStore store, WorkerHeartbeat heartbeat, WorkerHeartbeat rebuildBeat,
+                    JobLock lock, Clock clock, int stableWindowS, BooleanSupplier stopping,
+                    Runnable onVibrationChanged) {
         this.store = store;
         this.heartbeat = heartbeat;
         this.rebuildBeat = rebuildBeat;
@@ -81,6 +88,7 @@ public class StatsJob {
         this.clock = clock;
         this.stableWindowS = Math.max(0, stableWindowS);
         this.stopping = stopping;
+        this.onVibrationChanged = onVibrationChanged == null ? () -> {} : onVibrationChanged;
     }
 
     public void starting() {
@@ -331,6 +339,9 @@ public class StatsJob {
         }
         String now = nowMs();
         store.setStatMeta("stat_meta", "updated_at", now);
+        if (updated > 0 || !touchedMacs.isEmpty()) {
+            onVibrationChanged.run();
+        }
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("target", "vibration");
@@ -403,6 +414,7 @@ public class StatsJob {
             }
         }
         for (String mac : vibMacs) store.syncDeviceLastMeasurement(mac, profile.id());
+        if (!vibMacs.isEmpty()) onVibrationChanged.run();
         if (buckets > 0) log.info("통계 부분 재집계 {}개 버킷(유지 {}, 삭제 {})", buckets, kept, buckets - kept);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("buckets", buckets);

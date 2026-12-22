@@ -1,25 +1,31 @@
 package com.sensorplatform.user.service.impl;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sensorplatform.common.error.ApiException;
 import com.sensorplatform.common.security.AppUserPrincipal;
 import com.sensorplatform.common.support.Values;
 import com.sensorplatform.user.dto.RoleListResponse;
 import com.sensorplatform.user.dto.RoleSaveRequest;
 import com.sensorplatform.user.dto.RoleSaveResponse;
+import com.sensorplatform.user.event.AccessChangedEvent;
 import com.sensorplatform.user.mapper.RoleMapper;
 import com.sensorplatform.user.service.RoleService;
+import com.sensorplatform.user.vo.RolePageVO;
 import com.sensorplatform.user.vo.RoleVO;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** {@link RoleService} 구현. */
 @Service("roleService")
@@ -27,17 +33,16 @@ public class RoleServiceImpl implements RoleService {
 
     /** 역할 코드 형식: 영문 대문자 시작, 총 2~32자(영문 대문자·숫자·밑줄). */
     private static final Pattern CODE_PATTERN = Pattern.compile("^[A-Z][A-Z0-9_]{1,31}$");
-    private static final TypeReference<List<String>> LIST_TYPE = new TypeReference<>() {};
     /** 역할 등록 시 허용 페이지를 생략하면 쓰는 기본값 */
-    private static final List<String> DEFAULT_PAGES = List.of("site", "settings.account");
+    private static final List<String> DEFAULT_PAGES = List.of("site");
 
     private final RoleMapper roleMapper;
-    private final ObjectMapper objectMapper;
+    private final ApplicationEventPublisher events;
     private final Map<String, RoleInfo> cache = new ConcurrentHashMap<>();
 
-    public RoleServiceImpl(RoleMapper roleMapper, ObjectMapper objectMapper) {
+    public RoleServiceImpl(RoleMapper roleMapper, ApplicationEventPublisher events) {
         this.roleMapper = roleMapper;
-        this.objectMapper = objectMapper;
+        this.events = events;
     }
 
     @Override
@@ -53,7 +58,7 @@ public class RoleServiceImpl implements RoleService {
         if (cached != null) return cached;
         RoleVO row = roleMapper.findRoleByCode(norm);
         if (row == null) return null;
-        RoleInfo info = toRoleInfo(row);
+        RoleInfo info = toRoleInfo(row, roleMapper.selectPagesByRole(norm));
         cache.put(norm, info);
         return info;
     }
@@ -92,12 +97,16 @@ public class RoleServiceImpl implements RoleService {
     @Override
     public RoleListResponse listRoles() {
         List<RoleVO> rows = roleMapper.selectAllRoles();
+        Map<String, Set<String>> pagesByRole = new HashMap<>();
+        for (RolePageVO p : roleMapper.selectAllRolePages()) {
+            pagesByRole.computeIfAbsent(p.getRoleCode(), k -> new LinkedHashSet<>()).add(p.getPageKey());
+        }
         for (RoleVO r : rows) {
             boolean admin = Boolean.TRUE.equals(r.getIsAdmin());
             r.setIsSystem(Boolean.TRUE.equals(r.getIsSystem()));
             r.setIsAdmin(admin);
             r.setCanOperate(Boolean.TRUE.equals(r.getCanOperate()));
-            r.setAllowedPages(parsePages(r.getAllowedPagesJson(), admin));
+            r.setAllowedPages(catalogOrder(pagesByRole.get(r.getCode()), admin));
         }
         RoleListResponse out = new RoleListResponse();
         out.setItems(rows);
@@ -106,6 +115,7 @@ public class RoleServiceImpl implements RoleService {
     }
 
     @Override
+    @Transactional
     public RoleSaveResponse createRole(RoleSaveRequest req) {
         String code = Values.str(req.getCode()).toUpperCase();
         if (!CODE_PATTERN.matcher(code).matches()) {
@@ -118,12 +128,14 @@ public class RoleServiceImpl implements RoleService {
         String desc = validateDesc(req.getDescription());
         boolean canOperate = Boolean.TRUE.equals(req.getCanOperate());
         List<String> pages = validatePages(req.getAllowedPages() == null ? DEFAULT_PAGES : req.getAllowedPages());
-        roleMapper.insertRole(toRow(code, name, desc, canOperate, pages));
-        evictCache();
+        roleMapper.insertRole(toRow(code, name, desc, canOperate));
+        replacePages(code, pages);
+        evictNowAndAfterCommit();
         return response(null, code, name, desc, canOperate, pages);
     }
 
     @Override
+    @Transactional
     public RoleSaveResponse updateRole(String rawCode, RoleSaveRequest req) {
         String code = Values.str(rawCode).toUpperCase();
         RoleInfo cur = getRole(code);
@@ -140,12 +152,15 @@ public class RoleServiceImpl implements RoleService {
         } else {
             pages = new ArrayList<>(cur.allowedPages());
         }
-        roleMapper.updateRole(toRow(code, name, desc, op, pages));
-        evictCache();
+        roleMapper.updateRole(toRow(code, name, desc, op));
+        replacePages(code, pages);
+        evictNowAndAfterCommit();
+        events.publishEvent(AccessChangedEvent.all());
         return response(Boolean.TRUE, code, name, desc, op, pages);
     }
 
     @Override
+    @Transactional
     public String deleteRole(String rawCode) {
         String code = Values.str(rawCode).toUpperCase();
         RoleInfo cur = getRole(code);
@@ -158,17 +173,38 @@ public class RoleServiceImpl implements RoleService {
             throw ApiException.conflict("ROLE_IN_USE", "이 역할에 배정된 사용자가 " + used + "명 있어 삭제할 수 없습니다.");
         }
         roleMapper.deleteRole(code);
-        evictCache();
+        evictNowAndAfterCommit();
         return code;
     }
 
-    private RoleVO toRow(String code, String name, String desc, boolean canOperate, List<String> pages) {
+    /**
+     * 역할 캐시를 지금 비우고, 트랜잭션 안이면 커밋 뒤에 한 번 더 비운다.
+     * 커밋 전에 다른 요청이 옛 권한을 다시 읽어 캐시에 넣는 경우를 막는다.
+     */
+    private void evictNowAndAfterCommit() {
+        cache.clear();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    cache.clear();
+                }
+            });
+        }
+    }
+
+    /** 역할의 허용 페이지({@code app_role_page})를 주어진 목록으로 교체한다. */
+    private void replacePages(String code, List<String> pages) {
+        roleMapper.deleteRolePages(code);
+        if (!pages.isEmpty()) roleMapper.insertRolePages(code, pages);
+    }
+
+    private RoleVO toRow(String code, String name, String desc, boolean canOperate) {
         RoleVO row = new RoleVO();
         row.setCode(code);
         row.setName(name);
         row.setDescription(desc);
         row.setCanOperate(canOperate);
-        row.setAllowedPagesJson(toJson(pages));
         return row;
     }
 
@@ -184,9 +220,9 @@ public class RoleServiceImpl implements RoleService {
     }
 
     /** DB 행을 불변 {@link RoleInfo}로 변환한다. */
-    private RoleInfo toRoleInfo(RoleVO row) {
+    private RoleInfo toRoleInfo(RoleVO row, Collection<String> stored) {
         boolean isAdmin = Boolean.TRUE.equals(row.getIsAdmin());
-        List<String> pages = parsePages(row.getAllowedPagesJson(), isAdmin);
+        List<String> pages = catalogOrder(stored, isAdmin);
         return new RoleInfo(
             row.getCode(),
             row.getName(),
@@ -198,22 +234,15 @@ public class RoleServiceImpl implements RoleService {
         );
     }
 
-    /** {@code allowed_pages} JSON을 카탈로그에 있는 키 목록으로 파싱한다(관리자는 전체). */
-    private List<String> parsePages(String raw, boolean isAdmin) {
+    /** 저장된 허용 페이지 중 카탈로그에 있는 키만 카탈로그 순서로 돌려준다(관리자는 전체). */
+    private static List<String> catalogOrder(Collection<String> stored, boolean isAdmin) {
         if (isAdmin) return new ArrayList<>(ALL_PAGE_KEYS);
-        if (raw != null && !raw.isBlank()) {
-            try {
-                List<String> parsed = objectMapper.readValue(raw, LIST_TYPE);
-                List<String> clean = new ArrayList<>();
-                for (String k : parsed) {
-                    if (ALL_PAGE_KEYS.contains(k) && !clean.contains(k)) clean.add(k);
-                }
-                return clean;
-            } catch (Exception ignored) {
-                // 손상된 JSON이면 허용 페이지 없음
-            }
+        List<String> out = new ArrayList<>();
+        if (stored == null || stored.isEmpty()) return out;
+        for (String k : ALL_PAGE_KEYS) {
+            if (stored.contains(k)) out.add(k);
         }
-        return new ArrayList<>();
+        return out;
     }
 
     /** 요청한 허용 페이지 키가 모두 카탈로그에 있는지 검증한다. */
@@ -242,13 +271,5 @@ public class RoleServiceImpl implements RoleService {
         String s = Values.str(raw);
         if (s.length() > 300) throw ApiException.badRequest("역할 설명은 300자 이하여야 합니다.");
         return s;
-    }
-
-    private String toJson(Object val) {
-        try {
-            return objectMapper.writeValueAsString(val);
-        } catch (Exception ex) {
-            throw new IllegalArgumentException(ex);
-        }
     }
 }
