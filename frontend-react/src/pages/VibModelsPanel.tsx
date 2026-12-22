@@ -18,6 +18,7 @@ import type { AiModel, AiModelDetail, InferHistoryRow, ModelStatus, Paged, VibIn
 import { useAuth } from "../auth/AuthContext";
 import { AxisBar, GraphCard } from "../components/Graph";
 import { LayoutBar, useModelLayout, type ModelLayout } from "../components/ModelLayout";
+import { VibAutoInferCard } from "../components/ModelGlobalSettings";
 import { AutoInferNote, SensorModelTable } from "../components/SensorModelTable";
 import { ALGORITHM_LABEL, ThresholdText, TrainAlgorithmFields, useTrainAlgorithm } from "../components/TrainAlgorithm";
 import { Empty, ErrorBox, Modal, Pager, useAction, useLoad, useToast } from "../components/ui";
@@ -143,7 +144,7 @@ export default function VibModelsPanel({
           <span
             className="chip"
             style={{ marginBottom: 7 }}
-            title={`설비 정지 기준 SRSS < ${status.vibAutoInfer.minSrssMmS} mm/s. 정지 판정·미완성 세트 대기·이중 알람 연속 횟수는 설정 › 진단모델에서 바꿉니다.`}
+            title={`설비 정지 기준 SRSS < ${status.vibAutoInfer.minSrssMmS} mm/s. 정지 판정·미완성 세트 대기·이중 알람 연속 횟수는 모델 관리 탭에서 바꿉니다.`}
           >
             자동 추론 {status.vibAutoInfer.enabled ? "켜짐" : "꺼짐"}
           </span>
@@ -172,6 +173,7 @@ export default function VibModelsPanel({
         <VibInferTab key={`${mac}|${type}|${goModel}`} mac={mac} type={type} readyModels={typeModels.filter((m) => m.status === "ready")} initialModel={goModel} />
       ) : (
         <>
+          <VibAutoInferCard onChanged={onStatusChanged} />
           <VibModelsTable key={`${mac}|${type}`} mac={mac} type={type} models={typeModels} activeId={activeId} onChanged={reloadAll} />
           <SensorModelTable domain="vibration" devices={vibDevices} onChanged={reloadAll} />
         </>

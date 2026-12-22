@@ -15,7 +15,10 @@ import com.sensorplatform.common.error.ApiException;
 import com.sensorplatform.common.security.AppUserPrincipal;
 import com.sensorplatform.common.support.Values;
 import com.sensorplatform.device.mapper.DeviceMapper;
+import com.sensorplatform.dsp.VibrationEngine;
+import com.sensorplatform.stats.dto.StatProfileRequest;
 import com.sensorplatform.stats.job.StatsJob;
+import com.sensorplatform.stats.service.StatsService;
 import com.sensorplatform.system.service.AuditService;
 import com.sensorplatform.system.service.SettingStore;
 import java.util.ArrayList;
@@ -39,16 +42,18 @@ public class AnalysisServiceImpl implements AnalysisService {
     private final PacketMapper packetMapper;
     private final PacketAccessService packets;
     private final DspService dsp;
+    private final StatsService stats;
     private final StatsJob statsJob;
     private final SettingStore settings;
     private final AuditService audit;
 
     public AnalysisServiceImpl(DeviceMapper deviceMapper, PacketMapper packetMapper, PacketAccessService packets,
-                               DspService dsp, StatsJob statsJob, SettingStore settings, AuditService audit) {
+                               DspService dsp, StatsService stats, StatsJob statsJob, SettingStore settings, AuditService audit) {
         this.deviceMapper = deviceMapper;
         this.packetMapper = packetMapper;
         this.packets = packets;
         this.dsp = dsp;
+        this.stats = stats;
         this.statsJob = statsJob;
         this.settings = settings;
         this.audit = audit;
@@ -156,6 +161,9 @@ public class AnalysisServiceImpl implements AnalysisService {
         Object value = body.containsKey("config") ? body.get("config") : body;
         Map<String, Object> checked = dsp.validate(KEY_ULTRASONIC_DB, value);
         Object clean = checked.get("value");
+        if (Boolean.TRUE.equals(statsJob.status().get("rebuilding"))) {
+            throw ApiException.conflict("STATS_REBUILDING", "통계를 다시 계산하는 중입니다. 끝난 뒤 저장하세요.");
+        }
         settings.put(KEY_ULTRASONIC_DB, clean);
         boolean rebuildStarted = statsJob.triggerRebuildAsync("ultrasonic");
 
@@ -176,9 +184,9 @@ public class AnalysisServiceImpl implements AnalysisService {
             if (mems != null) out.putAll(mems);
             out.put("computeAvailable", true);
         } catch (ApiException ex) {
-            Map<String, Object> scale = settings.getMap(KEY_MEMS_SCALE);
-            out.put("correction", settings.getMap(KEY_MEMS_CORRECTION));
-            out.put("g_per_lsb", scale == null ? null : scale.get("g_per_lsb"));
+            Map<String, Object> active = dsp.activeStatProfile();
+            out.put("correction", active == null ? null : active.get("correction"));
+            out.put("g_per_lsb", active == null ? null : active.get("g_per_lsb"));
             out.put("computeAvailable", false);
         }
         return out;
@@ -191,20 +199,30 @@ public class AnalysisServiceImpl implements AnalysisService {
         if (corrIn == null && scaleIn == null) {
             throw ApiException.badRequest("correction 또는 gPerLsb 중 하나 이상이 필요합니다.");
         }
+        Map<String, Object> active = dsp.activeStatProfile();
+        Map<String, Object> current = active != null ? active : VibrationEngine.defaultStatProfileSettings(dsp.settings());
         Object corr = corrIn == null ? null : dsp.validate(KEY_MEMS_CORRECTION, corrIn).get("value");
-        Object scale = scaleIn == null ? null : dsp.validate(KEY_MEMS_SCALE, Map.of("g_per_lsb", scaleIn)).get("value");
-        if (corr != null) settings.put(KEY_MEMS_CORRECTION, corr);
-        if (scale != null) settings.put(KEY_MEMS_SCALE, scale);
+        Map<String, Object> scale = scaleIn == null ? null
+            : Values.asMap(dsp.validate(KEY_MEMS_SCALE, Map.of("g_per_lsb", scaleIn)).get("value"));
+
+        // 공식 값은 활성 통계 기준 한 곳에만 둔다: 나머지 설정은 그대로 두고 MEMS 값만 바꾼 새 버전을 만든다.
+        Map<String, Object> next = new LinkedHashMap<>(current);
+        if (corr != null) next.put("correction", corr);
+        if (scale != null) next.put("g_per_lsb", scale.get("g_per_lsb"));
+        StatProfileRequest profile = new StatProfileRequest();
+        profile.setSettings(next);
+        profile.setNote("MEMS 보정 변경");
+        Object rebuildStarted = stats.createProfile(user, profile, ip).extraFields().get("rebuildStarted");
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("correction", corr);
         detail.put("scale", scale);
+        detail.put("statsRebuildStarted", rebuildStarted);
         audit.record(user.getId(), user.getUsername(), "MEMS_CORRECTION_UPDATE", "", detail, ip);
 
-        Map<String, Object> savedScale = scale != null ? Values.asMap(scale) : settings.getMap(KEY_MEMS_SCALE);
         return OkResponse.success()
-            .with("correction", corr != null ? corr : settings.getMap(KEY_MEMS_CORRECTION))
-            .with("g_per_lsb", savedScale == null ? null : savedScale.get("g_per_lsb"))
-            .with("note", "진동 통계는 통계 계산 기준(stat_profile) 버전에 저장된 값으로 계산됩니다. 통계에 반영하려면 새 기준을 저장하세요.");
+            .with("correction", next.get("correction"))
+            .with("g_per_lsb", next.get("g_per_lsb"))
+            .with("statsRebuildStarted", rebuildStarted);
     }
 }

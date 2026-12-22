@@ -3,7 +3,7 @@
  * - 상단에서 초음파 AI / 진동 AI(`VibModelsPanel`)를 전환하며, 두 도메인 모두 같은 3개 탭·권한을 쓴다. 아래는 초음파 화면이다.
  * - 도메인·탭·센서는 URL(`domain`, `tab`, `mac`)이 기준이라 링크·뒤로 가기가 그대로 동작한다.
  * - 담당 기능: 권한별 하위 탭(`models.data`, `models.infer`, `models.manage`) 가드,
- *   1) 데이터 확인(`DataTab`): 패킷 기간·점수·판정 필터, 패킷별 M·dB 그래프 및 dB 보정 접이식 패널, 체크 패킷으로 학습 시작
+ *   1) 데이터 확인(`DataTab`): 패킷 기간·점수·판정 필터, 패킷별 M·dB 그래프, 체크 패킷으로 학습 시작
  *   2) 추론 테스트(`InferTab`): 준비된 모델로 1건 또는 최대 200건 일괄 수동 추론, 수동 테스트 이력 조회·삭제
  *   3) 모델 관리(`ModelsTab`): 공용/전용 모델 목록, 자동 추론 모델 적용, 상세 모달(`ModelDetailModal`: 학습 점수 차트·이름/임계치/삭제)
  *   4) 상단 AI 서버 헬스·자동 추론 상태 배지 및 학습 진행률 배너(`TrainingBanner`, 2초/15초 가변 폴링)
@@ -11,10 +11,10 @@
  *   `/api/models/train`, `/api/models/train/{id}/cancel`, `/api/models/infer`, `/api/models/history`,
  *   `/api/devices/{mac}/active-model`.
  * - 주요 하위 컴포넌트: `TrainingBanner`, `PacketFilterBar`, `LayoutBar`, `DataTab`, `PacketView`,
- *   `TrainModal`, `InferTab`, `ModelsTab`, `ModelDetailModal`, `UltraDbEditor`.
+ *   `TrainModal`, `InferTab`, `ModelsTab`, `ModelDetailModal`, `DefaultModelCard`.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, qs } from "../api/client";
 import type {
   AiModel,
@@ -44,8 +44,8 @@ import {
   useTrainAlgorithm,
 } from "../components/TrainAlgorithm";
 import { LayoutBar, useModelLayout, type ModelLayout } from "../components/ModelLayout";
+import { DefaultModelCard } from "../components/ModelGlobalSettings";
 import { AutoInferNote, SensorModelTable } from "../components/SensorModelTable";
-import UltraDbEditor from "../components/UltraDbEditor";
 import VibModelsPanel from "./VibModelsPanel";
 import { deviceLabel, fmtTime, num, today } from "../lib/format";
 import { isUltra, sensorKind, useDevices } from "../lib/devices";
@@ -248,23 +248,6 @@ export default function ModelsPage() {
             자동 추론 {status.data.autoInferEnabled ? "켜짐" : "꺼짐"}
           </span>
         )}
-        {hasPage("settings.models") && (
-          <Link
-            className="ghost small"
-            style={{
-              marginBottom: 5,
-              padding: "5px 10px",
-              borderRadius: 6,
-              border: "1px solid var(--ghost-border)",
-              textDecoration: "none",
-              color: "var(--ghost-text)",
-              fontWeight: 650,
-            }}
-            to="/settings?tab=models"
-          >
-            설정 › 진단모델
-          </Link>
-        )}
       </div>
       <ErrorBox error={status.error} />
       {job && (
@@ -309,6 +292,11 @@ export default function ModelsPage() {
         />
       ) : (
         <>
+          <DefaultModelCard
+            model={(models.data?.items || []).find((m) => m.isDefault) || null}
+            status={status.data}
+            onChanged={reloadModels}
+          />
           <ModelsTab
             mac={mac}
             models={models.data?.items || []}
@@ -798,22 +786,13 @@ function PacketView({
     setCharts((cur) => (cur[name] === c ? cur : { ...cur, [name]: c }));
   const d = detail.data;
   const h = lay.tall ? 380 : 240;
-  const dbFold = (
-    <details className="fold">
-      <summary>dB 환산 보정 (오프셋 · 주파수별 보정표)</summary>
-      <UltraDbEditor compact onSaved={detail.reload} />
-    </details>
-  );
   if (!packetId) {
     return (
-      <>
-        <section className="card">
-          <Empty>
-            패킷을 누르면 FFT 크기 M과 추정 dB SPL, 추론 이력을 보입니다.
-          </Empty>
-        </section>
-        {dbFold}
-      </>
+      <section className="card">
+        <Empty>
+          패킷을 누르면 FFT 크기 M과 추정 dB SPL, 추론 이력을 보입니다.
+        </Empty>
+      </section>
     );
   }
   return (
@@ -861,7 +840,6 @@ function PacketView({
               }}
             />
           )}
-          {dbFold}
           {showHistory && (
             <section className="card">
               <header className="card-head">
@@ -1318,10 +1296,10 @@ function InferTab({
 
 // ---------------------------------------------------------------- 모델 관리
 /**
- * '모델 관리' 탭 컴포넌트(진단모델 페이지와 `SettingsPage`의 '진단모델' 탭에서 공용으로 사용).
+ * '모델 관리' 탭의 모델 목록 컴포넌트.
  * 공용 기본 모델과 선택 센서 전용 모델 목록을 표시하고, 실시간 자동 추론 적용 및 상세 모달 열기를 제공한다.
  */
-export function ModelsTab({
+function ModelsTab({
   mac,
   models,
   activeModelId,

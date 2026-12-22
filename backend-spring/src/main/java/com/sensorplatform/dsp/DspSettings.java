@@ -1,6 +1,8 @@
 package com.sensorplatform.dsp;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.ToDoubleFunction;
@@ -8,7 +10,7 @@ import java.util.function.ToDoubleFunction;
 /**
  * 계산이 참조하는 저장 설정 출처 (compute의 {@code db} 인자 역할).
  * <p>
- * - 운영: Spring이 app_setting·srss_limit을 읽어 구현({@code DbDspSettings}).
+ * - 운영: 활성 stat_profile(MEMS·PIEZO)·app_setting(초음파 dB)·srss_limit을 읽어 구현({@code DspServiceImpl}).
  * - 테스트·DB 순단: {@link #factory()} 공장 기본값.
  */
 public interface DspSettings {
@@ -18,6 +20,11 @@ public interface DspSettings {
 
     /** {@code load_mems_correction}: 검증된 저장값 또는 공장 기본값 (새 사본). */
     Map<String, Object> memsCorrection();
+
+    /** PIEZO 환산 계수(vmax·amax·sensitivity, 새 사본). 저장된 통계 기준이 없으면 공장 기본값. */
+    default Map<String, Object> piezo() {
+        return VibrationEngine.defaultStatPiezo();
+    }
 
     /** {@code ultrasonic_db.load_config}: 검증된 저장값 또는 공장 기본값. */
     UltrasonicDb.Config ultrasonicDb();
@@ -81,6 +88,61 @@ public interface DspSettings {
                     }
                     return Limits.ZONE_LIMIT_DEFAULT;
                 });
+            }
+        };
+    }
+
+    /**
+     * 활성 진동 통계 기준({@code stat_profile})의 MEMS·PIEZO 값을 공식 보정값으로 쓰는 설정.
+     * 통계 기준에 없거나 형식이 잘못된 항목만 {@code base}(예전 app_setting 값 또는 공장 기본값)를 쓴다.
+     */
+    static DspSettings withStatProfile(Map<String, Object> profile, DspSettings base) {
+        if (profile == null || profile.isEmpty()) return base;
+        return new DspSettings() {
+            @Override
+            public double gPerLsb() {
+                try {
+                    double v = Py.toFloat(profile.get("g_per_lsb"));
+                    if (Double.isFinite(v) && 0 < v && v <= 10) return v;
+                } catch (RuntimeException ignored) {
+                    // 아래 기본값
+                }
+                return base.gPerLsb();
+            }
+
+            @Override
+            public Map<String, Object> memsCorrection() {
+                try {
+                    if (profile.get("correction") instanceof Map<?, ?> c && !c.isEmpty()) return Mems.validate(c);
+                } catch (RuntimeException ignored) {
+                    // 아래 기본값
+                }
+                return base.memsCorrection();
+            }
+
+            @Override
+            public Map<String, Object> piezo() {
+                Map<String, Object> out = new LinkedHashMap<>(base.piezo());
+                Map<String, Object> saved = Opts.map(profile.get("piezo"));
+                for (String k : List.copyOf(out.keySet())) {
+                    try {
+                        double v = Py.toFloat(saved.get(k));
+                        if (Double.isFinite(v) && v > 0) out.put(k, v);
+                    } catch (RuntimeException ignored) {
+                        // 이 항목만 기본값
+                    }
+                }
+                return out;
+            }
+
+            @Override
+            public UltrasonicDb.Config ultrasonicDb() {
+                return base.ultrasonicDb();
+            }
+
+            @Override
+            public ToDoubleFunction<String> limitLookup() {
+                return base.limitLookup();
             }
         };
     }

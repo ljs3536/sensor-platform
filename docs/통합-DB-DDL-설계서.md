@@ -10,7 +10,7 @@
 
 | 도메인 | 테이블 수 | 테이블 목록 | 핵심 역할 |
 | --- | :-: | --- | --- |
-| **인증·역할·그룹권한·감사** | 6 | `app_role`, `app_user`, `sensor_group`, `user_group`, `group_device`, `audit_log` | 동적 역할·17개 메뉴/세부 탭 권한(`V2`), 로그인·RBAC·계층형 그룹(`parent_id`)·그룹 MAC 매핑·감사 로그 |
+| **인증·역할·그룹권한·감사** | 6 | `app_role`, `app_user`, `sensor_group`, `user_group`, `group_device`, `audit_log` | 동적 역할·14개 메뉴/세부 탭 권한(`V2`), 로그인·RBAC·계층형 그룹(`parent_id`)·그룹 MAC 매핑·감사 로그 |
 | **세션 저장소** | 2 | `SPRING_SESSION`, `SPRING_SESSION_ATTRIBUTES` | Spring Session JDBC (`initialize-schema=never`, Flyway 관리) |
 | **공통 장치·수신·설정** | 4 | `device`, `packet`, `sensor_config`, `app_setting` | 진동·초음파 통합 MAC 명부, 불변 원본 HEX(`inserted_at`·`dedup_key`), 설정 JSON, 전역 설정 |
 | **센서 현황·평면도** | 4 | `floor_plan`, `sensor_placement`, `site_state`, `site_state_history` | 평면도, 배치(`mac` 단일 PK), 현재 상태(진동 ISO+AI 이중 알람), 변화 이력 + 조치 메모(`ack_note`) |
@@ -475,7 +475,7 @@ CREATE TABLE app_role (
     CONSTRAINT chk_app_role_code CHECK (code = UPPER(code))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 기본 시스템 역할 3종 (ADMIN: 17개 전체, OPERATOR: 14개, VIEWER: 현황·분석·통계·내 계정 등) 시드 후
+-- 기본 시스템 역할 3종 (V6 적용 후 ADMIN: 14개 전체, OPERATOR: 13개, VIEWER: 현황·분석·통계·내 계정 등) 시드 후
 -- app_user.role CHECK 제약을 제거하고 VARCHAR(32) + FK(app_role.code)로 전환
 ALTER TABLE app_user DROP CONSTRAINT IF EXISTS chk_app_user_role;
 ALTER TABLE app_user MODIFY COLUMN role VARCHAR(32) NOT NULL;

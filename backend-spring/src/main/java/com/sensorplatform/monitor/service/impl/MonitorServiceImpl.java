@@ -45,14 +45,14 @@ public class MonitorServiceImpl implements MonitorService {
     @Override
     public Map<String, Object> viewOptions(AppUserPrincipal user) {
         Map<String, Object> saved = settings.getMap(MonitorService.viewKey(user));
-        return saved == null ? Map.of() : saved;
+        return saved == null ? Map.of() : MonitorService.withoutCalibration(saved);
     }
 
     /** 보기 옵션 저장(객체가 아니면 기본값으로 되돌린다). 저장한 옵션을 돌려준다. */
     @Override
     public Map<String, Object> saveViewOptions(AppUserPrincipal user, Object raw) {
         Map<String, Object> parsed = Values.asMap(raw);
-        Map<String, Object> options = parsed == null ? Map.of() : parsed;
+        Map<String, Object> options = parsed == null ? Map.of() : MonitorService.withoutCalibration(parsed);
         if (settings.toJson(options).length() > 20000) throw ApiException.badRequest("옵션이 너무 큽니다.");
         settings.put(MonitorService.viewKey(user), options);
         return options;
@@ -198,7 +198,8 @@ public class MonitorServiceImpl implements MonitorService {
 
         String target = AccessControlService.normalizeMac(String.valueOf(state.getOrDefault("target", "")));
         String receivedAt = String.valueOf(lfMap.get("received_at") != null ? lfMap.get("received_at") : "");
-        String cacheKey = target + "|" + receivedAt + "|" + settings.toJson(options);
+        // 공식 보정값(활성 통계 기준)이 바뀌면 같은 프레임도 다시 계산한다.
+        String cacheKey = target + "|" + receivedAt + "|" + settings.toJson(settings.getMap("stat_profile_active")) + "|" + settings.toJson(options);
 
         Map<String, Object> computed = vibeFrameCache.get(cacheKey);
         if (computed == null) {

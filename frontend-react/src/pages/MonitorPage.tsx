@@ -514,7 +514,7 @@ function LatestGraphs({ state }: { state: MonitorState | null }) {
 const SHARED_KEYS: (keyof VibOpts)[] = ["psd", "psdSegment", "psdOverlap", "psdTarget", "logX", "logY"];
 
 /**
- * 실시간 진동 그래프 설정(레거시 POST /api/monitor/view): 단위·창·필터·보정·PSD·로그 축.
+ * 실시간 진동 그래프 설정(레거시 POST /api/monitor/view): 단위·창·필터·PSD·로그 축(보정값은 읽기 전용, 항상 공식 기준).
  * 사용자별로 서버에 저장되고, 이후 모니터 그래프 계산에 바로 쓰인다(분석 화면 서랍과 같은 칸).
  */
 function MonitorViewPanel({ kind, factor }: { kind: VibKind; factor?: string }) {
@@ -571,16 +571,16 @@ function MonitorViewPanel({ kind, factor }: { kind: VibKind; factor?: string }) 
 
   return (
     <details className="mon-view">
-      <summary>실시간 그래프 설정 · {kind === "PIEZO" ? "PIEZO" : "MEMS"} (단위 · 필터 · 창 · 보정 · PSD · 로그 축)</summary>
+      <summary>실시간 그래프 설정 · {kind === "PIEZO" ? "PIEZO" : "MEMS"} (단위 · 필터 · 창 · PSD · 로그 축)</summary>
       {view ? (
         <div className="drawer-page">
           <div className="row center" style={{ justifyContent: "space-between" }}>
-            <span className="hint">바꾸면 내 계정에 저장되고 다음 수신 그래프부터 적용됩니다(다른 사용자 화면에는 영향 없음).</span>
+            <span className="hint">바꾸면 내 계정에 저장되고 다음 수신 그래프부터 적용됩니다(다른 사용자 화면에는 영향 없음). 보정값은 저장하지 않고 항상 설정의 공식 기준을 씁니다.</span>
             <button type="button" className="link small" onClick={reset}>
               기본값
             </button>
           </div>
-          <VibSettingsFields kind={kind} opts={view[kind]} setOpts={setOpts} defaults={defaults.data} windowFactor={factor} />
+          <VibSettingsFields kind={kind} opts={view[kind]} setOpts={setOpts} defaults={defaults.data} windowFactor={factor} lockCalibration />
         </div>
       ) : (
         <div className="empty">설정을 불러오는 중…</div>

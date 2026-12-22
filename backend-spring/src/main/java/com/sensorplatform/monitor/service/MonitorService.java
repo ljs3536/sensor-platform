@@ -27,6 +27,24 @@ public interface MonitorService {
         return "monitor_view." + user.getId();
     }
 
+    /** 보기 옵션에서 뺄 보정 항목. 보정값은 사용자별로 두지 않고 항상 공식 기준(활성 통계 기준)으로 계산한다. */
+    Map<String, List<String>> CALIBRATION_KEYS = Map.of(
+            "adxl", List.of("g_per_lsb", "correction"),
+            "piezo", List.of("vmax", "amax", "sensitivity"));
+
+    /** 보정 항목을 뺀 보기 옵션 사본. 예전에 저장된 보정값도 여기서 걸러진다. */
+    static Map<String, Object> withoutCalibration(Map<String, Object> options) {
+        Map<String, Object> out = new LinkedHashMap<>(options);
+        CALIBRATION_KEYS.forEach((block, keys) -> {
+            if (out.get(block) instanceof Map<?, ?> m) {
+                Map<Object, Object> copy = new LinkedHashMap<>(m);
+                keys.forEach(copy::remove);
+                out.put(block, copy);
+            }
+        });
+        return out;
+    }
+
 
     /** 사용자별 진동 그래프 보기 옵션({@code app_setting.monitor_view.<userId>}). */
     Map<String, Object> viewOptions(AppUserPrincipal user);

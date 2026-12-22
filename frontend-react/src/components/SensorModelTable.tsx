@@ -18,13 +18,13 @@ type SensorType = VibType | "ULTRASONIC";
 function whyNotInferred(d: Device, type: SensorType, status: ModelStatus | null): string | null {
   const name = deviceLabel(d.displayName, d.mac);
   if (type === "ULTRASONIC") {
-    if (status && !status.autoInferEnabled) return "전체 자동 추론이 꺼져 있습니다(설정 › 진단모델).";
+    if (status && !status.autoInferEnabled) return "전체 자동 추론이 꺼져 있습니다(모델 관리 탭).";
     if (!d.autoInferEnabled) return `${name}의 자동 추론이 꺼져 있습니다(모델 관리 탭).`;
     if (!d.activeModelId && !d.displayName.trim()) return "표시 이름이 없는 센서는 공용 모델로 판정하지 않습니다. 이름을 등록하거나 모델 관리 탭에서 이 센서의 모델을 적용하세요.";
     return null;
   }
   const cur = d.vibModels?.[type];
-  if (status?.vibAutoInfer && !status.vibAutoInfer.enabled) return "진동 전체 자동 추론이 꺼져 있습니다(설정 › 진단모델).";
+  if (status?.vibAutoInfer && !status.vibAutoInfer.enabled) return "진동 전체 자동 추론이 꺼져 있습니다(모델 관리 탭).";
   if (!cur) return `${name}에 적용한 ${type} 모델이 없습니다. 모델 관리 탭에서 적용하세요.`;
   if (!cur.autoInferEnabled) return `${name}의 ${type} 자동 추론이 꺼져 있습니다(모델 관리 탭).`;
   return null;

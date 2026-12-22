@@ -3,14 +3,13 @@
  * - 담당 기능: PIEZO · MEMS(ADXL) · 초음파 과거 저장 패킷/세트 조회(최근 N개 또는 기간),
  *   좌측 접이식/고정/오버레이 설정 서랍(`VibSettingsFields`) 및 패킷 목록(`ListPane`),
  *   RAW·FFT/PSD 및 초음파 M·추정 dB SPL(최대 20개 겹쳐 그리기) 인터랙티브 차트,
- *   속도 RMS 시간 이력 및 CSV·ZIP 내보내기 모달(`HistoryModal`), 관리자용 MEMS 보정·SRSS 한계 즉시 저장.
+ *   속도 RMS 시간 이력 및 CSV·ZIP 내보내기 모달(`HistoryModal`), 설정 서랍은 공식 기준에서 시작하고 바꾼 값은 저장하지 않는다.
  * - 주요 연동 API: `GET /api/analysis/defaults`, `GET /api/analysis/sets`, `POST /api/analysis/vibration`,
- *   `POST /api/analysis/ultrasonic`, `POST /api/analysis/vibration/history`, `POST /api/analysis/vibration/export`,
- *   `PUT /api/analysis/mems-correction`, `PUT /api/devices/{mac}/srss-limit`.
+ *   `POST /api/analysis/ultrasonic`, `POST /api/analysis/vibration/history`, `POST /api/analysis/vibration/export`.
  * - 주요 하위 컴포넌트: `GraphCard`, `AxisBar`, `VibSettingsFields`, `VibResultInfo`, `SettingsPane`, `ListPane`, `HistoryModal`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, qs } from "../api/client";
 import type { AdxlSet, ExportResult, PacketBrief, SetsResponse, UltrasonicItem, VelocityHistory, VibrationResult } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
@@ -20,9 +19,10 @@ import { Empty, ErrorBox, Modal, useAction, useLoad, useToast } from "../compone
 import {
   BASE_OPTS,
   buildOptions,
+  calibrationChanged,
   corrFrom,
-  corrToJson,
   optsFromDefaults,
+  resetCalibration,
   VibResultInfo,
   VibSettingsFields,
   vibFftSeries,
@@ -30,6 +30,7 @@ import {
   type AnalysisDefaults,
   type VibOpts,
 } from "../components/VibOptions";
+import { UltraDbFields, ultraDbConfig } from "../components/UltraDbEditor";
 import { deviceLabel, fmtTime, today } from "../lib/format";
 import { isUltra, sensorKind, useDevices } from "../lib/devices";
 import { SERIES_COLORS, toPoints, xText, yText, type GraphChart, type SeriesSpec } from "../lib/graph";
@@ -37,6 +38,12 @@ import { SERIES_COLORS, toPoints, xText, yText, type GraphChart, type SeriesSpec
 type Kind = "PIEZO" | "ADXL" | "ULTRASONIC";
 type DrawerTab = "settings" | "list";
 type Defaults = AnalysisDefaults;
+/** 초음파 임시 dB 보정 입력값(문자열 폼). */
+type DbForm = { offset: string; rows: [string, string][] };
+const dbFormOf = (d: Defaults | null): DbForm => ({
+  offset: String(d?.ultrasonicDb?.config.offset_db ?? ""),
+  rows: (d?.ultrasonicDb?.config.corrections || []).map(([k, v]): [string, string] => [String(k), String(v)]),
+});
 
 const MAX_OVERLAY = 20;
 const MAX_GROUPS = 500;
@@ -184,7 +191,6 @@ export default function AnalysisPage() {
   const [history, setHistory] = useState(false);
   const { busy, run } = useAction();
   const { isAdmin } = useAuth();
-  const toast = useToast();
 
   const kindOf = useCallback((d: { lastSensor?: string | null; kindView?: Record<string, boolean> | null }): Kind | "" => {
     const k = sensorKind(d);
@@ -216,6 +222,18 @@ export default function AnalysisPage() {
   useEffect(() => {
     setOpts(optsFromDefaults(defaults.data, kind === "PIEZO" ? "PIEZO" : "ADXL"));
   }, [defaults.data, kind]);
+
+  // 초음파 dB 임시 보정: 공식 기준에서 시작하고, 다를 때만 계산 요청에 실어 보낸다(저장 안 함).
+  const [db, setDb] = useState<DbForm>({ offset: "", rows: [] });
+  useEffect(() => setDb(dbFormOf(defaults.data)), [defaults.data]);
+  const dbConfig = ultraDbConfig(db.offset, db.rows);
+  const official = defaults.data?.ultrasonicDb?.config;
+  const dbKey = dbConfig ? JSON.stringify(dbConfig) : "";
+  const dbChanged = !!official && !!dbKey && dbKey !== JSON.stringify({ offset_db: official.offset_db, corrections: official.corrections });
+  const tempDb = useRef<typeof dbConfig>(null);
+  tempDb.current = dbChanged ? dbConfig : null;
+  /** 지금 화면에 그린 초음파 패킷(겹쳐 그리기 포함). */
+  const shownIds = useRef<number[]>([]);
 
   const sets = useLoad(
     (signal) =>
@@ -281,7 +299,9 @@ export default function AnalysisPage() {
       run(async () => {
         if (kind === "ULTRASONIC") {
           if (ids.length > MAX_OVERLAY) throw new Error(`겹쳐 그리기는 최대 ${MAX_OVERLAY}개입니다.`);
-          const res = await api.post<{ items: UltrasonicItem[] }>("/api/analysis/ultrasonic", { packetIds: ids });
+          const temp = tempDb.current;
+          const res = await api.post<{ items: UltrasonicItem[] }>("/api/analysis/ultrasonic", { packetIds: ids, ...(temp ? { config: temp } : {}) });
+          shownIds.current = ids;
           setUltra(res.items);
         } else {
           const o = optsRef.current;
@@ -302,36 +322,6 @@ export default function AnalysisPage() {
     [run, kind, vibKind, defaults.data],
   );
 
-  // ---- 관리자: 서랍에서 바로 저장(MEMS 1 LSB · 보정 · 장치 SRSS 한계)
-  const saveMems = (what: "lsb" | "corr") =>
-    run(async () => {
-      const body = what === "lsb" ? { gPerLsb: Number(opts.gPerLsb) } : { correction: corrToJson(opts.corr) };
-      await api.put("/api/analysis/mems-correction", body);
-      defaults.reload();
-      toast.ok(what === "lsb" ? "1 LSB 값을 저장했습니다." : "MEMS 보정을 저장했습니다. 통계에는 새 통계 기준을 저장해야 반영됩니다.");
-    });
-  const [limitText, setLimitText] = useState("");
-  useEffect(() => {
-    const v = result?.srss_limit?.value;
-    if (v != null) setLimitText(String(v));
-  }, [result?.srss_limit?.value]);
-  const applyLimit = () =>
-    run(async () => {
-      const mac = result?.mac || query.mac;
-      const value = Number(limitText);
-      if (!mac) throw new Error("센서를 먼저 고르세요.");
-      if (!(value > 0)) throw new Error("한계값은 0보다 커야 합니다.");
-      const dev = devices.find((d) => d.mac === mac);
-      const keep = dev && dev.goodMmS != null && dev.cautionMmS != null && dev.cautionMmS < value;
-      await api.put(`/api/devices/${encodeURIComponent(mac)}/srss-limit`, {
-        limitMmS: value,
-        goodMmS: keep ? dev.goodMmS : null,
-        cautionMmS: keep ? dev.cautionMmS : null,
-      });
-      toast.ok(`${mac} SRSS 한계를 ${value} mm/s RMS로 적용했습니다.`);
-      if (current) await compute(current.ids);
-    });
-
   // 패킷을 옮기면 바로 계산
   useEffect(() => {
     if (current) void compute(current.ids);
@@ -350,6 +340,17 @@ export default function AnalysisPage() {
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opts]);
+
+  // 초음파 dB 임시 보정을 바꾸면 지금 그린 패킷(겹쳐 그린 것 포함)을 다시 계산한다.
+  useEffect(() => {
+    if (kind !== "ULTRASONIC" || !dbKey || !ultra.length) return;
+    const t = window.setTimeout(() => void compute(shownIds.current), 350);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dbKey]);
+
+  const changed = kind === "ULTRASONIC" ? dbChanged : calibrationChanged(opts, defaults.data, vibKind);
+  const resetCal = () => (kind === "ULTRASONIC" ? setDb(dbFormOf(defaults.data)) : setOpts(resetCalibration(opts, defaults.data, vibKind)));
 
   // 패킷 목록 인덱스를 범위 내로 이동하고 번호 이동 입력 칸을 동기화한다.
   const move = useCallback(
@@ -459,7 +460,10 @@ export default function AnalysisPage() {
                 canHistory={!!items.length}
                 onHistory={() => setHistory(true)}
                 isAdmin={isAdmin}
-                onSaveMems={saveMems}
+                changed={changed}
+                onResetCalibration={resetCal}
+                db={db}
+                setDb={setDb}
                 onFactory={() =>
                   setOpts({
                     ...opts,
@@ -467,9 +471,6 @@ export default function AnalysisPage() {
                     gPerLsb: String(defaults.data?.mems?.factoryGPerLsb ?? opts.gPerLsb),
                   })
                 }
-                limitText={limitText}
-                setLimitText={setLimitText}
-                onApplyLimit={applyLimit}
               />
             ) : (
               <ListPane
@@ -553,6 +554,14 @@ export default function AnalysisPage() {
             조회
           </button>
           <span className="muted small">{statusText}</span>
+          {changed && (
+            <span className="chip off" title="서랍에서 바꾼 보정값은 저장되지 않습니다.">
+              임시 보정값으로 보는 중
+              <button type="button" className="link" onClick={resetCal}>
+                기준값으로 되돌리기
+              </button>
+            </span>
+          )}
         </div>
 
         <div className="nav-row">
@@ -666,11 +675,11 @@ function SettingsPane({
   canHistory,
   onHistory,
   isAdmin,
-  onSaveMems,
+  changed,
+  onResetCalibration,
+  db,
+  setDb,
   onFactory,
-  limitText,
-  setLimitText,
-  onApplyLimit,
 }: {
   kind: Kind;
   opts: VibOpts;
@@ -682,20 +691,62 @@ function SettingsPane({
   canHistory: boolean;
   onHistory: () => void;
   isAdmin: boolean;
-  onSaveMems: (what: "lsb" | "corr") => void;
+  /** 보정값이 공식 기준과 다름(임시 값으로 보는 중) */
+  changed: boolean;
+  onResetCalibration: () => void;
+  /** 초음파 임시 dB 보정 입력값 */
+  db: DbForm;
+  setDb: (v: DbForm) => void;
   onFactory: () => void;
-  limitText: string;
-  setLimitText: (v: string) => void;
-  onApplyLimit: () => void;
 }) {
+  // 서랍 값은 저장하지 않는다. 공식 기준은 설정에서만 바꾼다.
+  const calibrationNote = (
+    <>
+      <p className="hint">
+        설정에 저장된 공식 기준에서 시작합니다. 여기서 바꾼 값은 <b>이 화면의 그래프에만</b> 적용되고 저장되지 않습니다.
+      </p>
+      {changed && (
+        <div className="note warn row center" style={{ justifyContent: "space-between" }}>
+          <b>임시 보정값으로 보는 중</b>
+          <button type="button" className="link small" onClick={onResetCalibration}>
+            기준값으로 되돌리기
+          </button>
+        </div>
+      )}
+      {isAdmin && (
+        <p className="hint">
+          공식 기준 바꾸기:{" "}
+          {kind === "ULTRASONIC" ? (
+            <Link to="/settings?tab=ultradb">초음파 dB 보정</Link>
+          ) : (
+            <>
+              <Link to={kind === "PIEZO" ? "/settings?tab=stat" : "/settings?tab=mems"}>{kind === "PIEZO" ? "진동 통계 기준" : "MEMS 보정"}</Link> · SRSS 한계:{" "}
+              <Link to="/settings?tab=devices">장치 관리</Link>
+            </>
+          )}
+        </p>
+      )}
+    </>
+  );
   if (kind === "ULTRASONIC") {
     return (
       <div className="drawer-page">
         <h3>초음파 설정</h3>
-        <p className="hint">
-          초음파 H는 센서가 보낸 320점 스펙트럼(FFT 크기 M)과 추정 dB SPL만 표시합니다. RAW·FFT·PSD 설정은 쓰지 않습니다. dB 보정 값은 설정 &gt; 초음파 dB 보정에서
-          바꿉니다.
-        </p>
+        <p className="hint">초음파 H는 센서가 보낸 320점 스펙트럼(FFT 크기 M)과 추정 dB SPL만 표시합니다. RAW·FFT·PSD 설정은 쓰지 않습니다.</p>
+        {calibrationNote}
+        <fieldset>
+          <legend>추정 dB 보정</legend>
+          <UltraDbFields offset={db.offset} rows={db.rows} onChange={(offset, rows) => setDb({ offset, rows })} />
+          <div className="row" style={{ marginTop: 8 }}>
+            <button type="button" className="ghost small" onClick={() => setDb({ ...db, rows: [...db.rows, ["", "0"]] })}>
+              점 추가
+            </button>
+          </div>
+          <p className="field-note">
+            주파수 사이 보정값은 직선 보간합니다.
+            {ultraDbConfig(db.offset, db.rows) ? "" : " 숫자가 아닌 칸이 있어 그래프에 적용하지 않았습니다."}
+          </p>
+        </fieldset>
       </div>
     );
   }
@@ -704,11 +755,11 @@ function SettingsPane({
     <div className="drawer-page">
       <div className="row center" style={{ justifyContent: "space-between" }}>
         <h3>{piezo ? "PIEZO 설정" : "MEMS 설정"}</h3>
-        <button type="button" className="link small" onClick={onReset} title="서버 기본값으로">
-          기본값
+        <button type="button" className="link small" onClick={onReset} title="단위·필터 등 모든 칸을 처음 값으로">
+          모두 초기화
         </button>
       </div>
-      <p className="hint">값을 바꾸면 지금 패킷을 바로 다시 계산합니다(저장 버튼을 누르기 전에는 저장하지 않음).</p>
+      {calibrationNote}
       <VibSettingsFields
         kind={piezo ? "PIEZO" : "ADXL"}
         opts={opts}
@@ -722,21 +773,6 @@ function SettingsPane({
             {piezo ? "PIEZO 속도 RMS 시간 이력" : "X/Y/Z 속도 RMS 시간 이력"}
           </button>
         }
-        limitTool={
-          isAdmin ? (
-            <div className="pair">
-              <label className="field">
-                <span>장치 SRSS 한계 (mm/s RMS)</span>
-                <input value={limitText} inputMode="decimal" onChange={(e) => setLimitText(e.target.value)} />
-              </label>
-              <button type="button" className="ghost small self-end" disabled={busy} onClick={onApplyLimit}>
-                한계값 적용
-              </button>
-            </div>
-          ) : undefined
-        }
-        onSaveLsb={isAdmin ? () => onSaveMems("lsb") : undefined}
-        onSaveCorrection={isAdmin ? () => onSaveMems("corr") : undefined}
         onFactoryCorrection={onFactory}
       />
     </div>

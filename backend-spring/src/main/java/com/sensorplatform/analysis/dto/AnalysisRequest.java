@@ -24,4 +24,7 @@ public class AnalysisRequest {
 
     /** 지금 묶음 번호(진동, 숫자가 아니면 0) */
     private Object index;
+
+    /** 이번 계산에만 쓸 임시 dB 보정(초음파, 없으면 저장된 공식 기준) */
+    private Object config;
 }

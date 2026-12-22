@@ -44,7 +44,7 @@ public final class VibrationEngine {
             "Notch", Opts.of("raw", false, "fft", false, "freq", 975.0, "extra", 20.0));
     }
 
-    /** 분석 화면 기본 옵션 (현재 저장된 MEMS 보정·g/LSB 반영). */
+    /** 분석 화면 기본 옵션 (공식 MEMS 보정·g/LSB·PIEZO 계수 반영). */
     public static Map<String, Object> defaultAnalysisOptions(DspSettings s) {
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("fft_log_x", false);
@@ -52,10 +52,11 @@ public final class VibrationEngine {
         o.put("fft_avg", false);
         o.put("fft_avg_count", "16");
         o.put("psd", Opts.of("on", false, "segment", "전체", "overlap", 50.0, "target", 30));
+        Map<String, Object> pz = s.piezo();
         o.put("piezo", Opts.of(
             "raw_unit", AnalysisCurves.PIEZO_RAW_UNITS.get(0),
             "fft_unit", AnalysisCurves.PIEZO_FFT_UNITS.get(0),
-            "vmax", 3.89, "amax", 4096.0, "sensitivity", 100.0,
+            "vmax", pz.get("vmax"), "amax", pz.get("amax"), "sensitivity", pz.get("sensitivity"),
             "window", "Blackman",
             "window_correction", SignalProc.DEFAULT_WINDOW_CORRECTION,
             "window_n", "전체",

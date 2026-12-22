@@ -71,6 +71,8 @@ export interface VibOpts {
 export interface AnalysisDefaults {
   analysis: Record<string, unknown> & { piezo: Record<string, unknown>; adxl: Record<string, unknown>; psd: Record<string, unknown> };
   mems?: { correction: Record<string, unknown>; g_per_lsb: number; factoryCorrection: Record<string, unknown>; factoryGPerLsb: number };
+  /** 저장된 초음파 dB 공식 기준. */
+  ultrasonicDb?: { config: { offset_db: number; corrections: [number, number][] } };
   options: { windows: string[]; windowCorrections: string[]; psdSegments: string[] };
 }
 
@@ -194,6 +196,28 @@ export function optsFromDefaults(d: AnalysisDefaults | null, kind: VibKind): Vib
   };
 }
 
+/** 보정값(PIEZO 환산 계수 / MEMS 1 LSB·보정)만 공식 기준으로 되돌린다. 단위·필터 등 보기 설정은 그대로. */
+export function resetCalibration(o: VibOpts, d: AnalysisDefaults | null, kind: VibKind): VibOpts {
+  const base = optsFromDefaults(d, kind);
+  return { ...o, vmax: base.vmax, amax: base.amax, sensitivity: base.sensitivity, gPerLsb: base.gPerLsb, corr: base.corr };
+}
+
+/** 서랍의 보정값이 공식 기준과 다른지(숫자로 비교). */
+export function calibrationChanged(o: VibOpts, d: AnalysisDefaults | null, kind: VibKind): boolean {
+  if (!d) return false;
+  const base = optsFromDefaults(d, kind);
+  const diff = (a: string, b: string) => a.trim() === "" || Number(a) !== Number(b);
+  if (kind === "PIEZO") return diff(o.vmax, base.vmax) || diff(o.amax, base.amax) || diff(o.sensitivity, base.sensitivity);
+  return (
+    diff(o.gPerLsb, base.gPerLsb) ||
+    (Object.keys(base.corr) as (keyof CorrectionOpt)[]).some((k) => {
+      const a = o.corr[k];
+      const b = base.corr[k];
+      return typeof a === "boolean" || typeof b === "boolean" ? a !== b : diff(a, b);
+    })
+  );
+}
+
 /** 옵션 → 서버 분석 옵션 객체(서버 기본값 위에 덮어쓴다). */
 export function buildOptions(d: AnalysisDefaults | null, kind: VibKind, o: VibOpts) {
   const base = d?.analysis || ({} as AnalysisDefaults["analysis"]);
@@ -239,7 +263,13 @@ export function optsFromSaved(d: AnalysisDefaults | null, kind: VibKind, saved: 
   const merged: AnalysisDefaults = {
     options: d?.options || { windows: [], windowCorrections: [], psdSegments: [] },
     mems: d?.mems,
-    analysis: { ...(d?.analysis || { piezo: {}, adxl: {}, psd: {} }), ...(saved as AnalysisDefaults["analysis"]) },
+    analysis: {
+      ...(d?.analysis || { psd: {} }),
+      ...(saved as AnalysisDefaults["analysis"]),
+      // 저장된 보기 옵션에는 보정값이 없다 → 블록 안에서 합쳐 보정값은 서버의 공식 기준을 쓴다.
+      piezo: { ...d?.analysis.piezo, ...(saved.piezo as Record<string, unknown> | undefined) },
+      adxl: { ...d?.analysis.adxl, ...(saved.adxl as Record<string, unknown> | undefined) },
+    },
   };
   return optsFromDefaults(merged, kind);
 }
@@ -306,11 +336,8 @@ export interface VibFieldsProps {
   showAvg?: boolean;
   /** PSD 칸 아래 붙일 버튼(속도 RMS 시간 이력 등). */
   psdExtra?: ReactNode;
-  /** MEMS 표시 칸 아래(SRSS 한계값 적용 등). */
-  limitTool?: ReactNode;
-  /** MEMS 1 LSB 저장 · 보정 저장 버튼(관리자). 없으면 바로 다시 계산만 한다. */
-  onSaveLsb?: () => void;
-  onSaveCorrection?: () => void;
+  /** 보정값(PIEZO 환산 계수 · 1 LSB · MEMS 보정)을 읽기 전용으로 보인다(수신 모니터: 항상 공식 기준). */
+  lockCalibration?: boolean;
   onFactoryCorrection?: () => void;
   busy?: boolean;
 }
@@ -324,9 +351,7 @@ export function VibSettingsFields({
   windowFactor,
   showAvg,
   psdExtra,
-  limitTool,
-  onSaveLsb,
-  onSaveCorrection,
+  lockCalibration,
   onFactoryCorrection,
   busy,
 }: VibFieldsProps) {
@@ -416,7 +441,6 @@ export function VibSettingsFields({
             ))}
           </div>
           <p className="field-note">gN = √(X²+Y²+Z²) 합성 스펙트럼 · SRSS = 세 축 에너지 합 가로선(mm/s RMS면 장치 한계 가로선도 표시)</p>
-          {limitTool}
         </fieldset>
       )}
 
@@ -446,30 +470,24 @@ export function VibSettingsFields({
           <div className="pair three">
             <label className="field">
               <span>Vmax (V)</span>
-              <input value={opts.vmax} onChange={(e) => set("vmax", e.target.value)} />
+              <input value={opts.vmax} disabled={lockCalibration} onChange={(e) => set("vmax", e.target.value)} />
             </label>
             <label className="field">
               <span>Amax</span>
-              <input value={opts.amax} onChange={(e) => set("amax", e.target.value)} />
+              <input value={opts.amax} disabled={lockCalibration} onChange={(e) => set("amax", e.target.value)} />
             </label>
             <label className="field">
               <span>감도 mV/g</span>
-              <input value={opts.sensitivity} onChange={(e) => set("sensitivity", e.target.value)} />
+              <input value={opts.sensitivity} disabled={lockCalibration} onChange={(e) => set("sensitivity", e.target.value)} />
             </label>
           </div>
         ) : (
           <div className="pair">
             <label className="field">
               <span>1 LSB = (g)</span>
-              <input value={opts.gPerLsb} inputMode="decimal" onChange={(e) => set("gPerLsb", e.target.value)} />
+              <input value={opts.gPerLsb} inputMode="decimal" disabled={lockCalibration} onChange={(e) => set("gPerLsb", e.target.value)} />
             </label>
-            {onSaveLsb ? (
-              <button type="button" className="ghost small self-end" disabled={busy} onClick={onSaveLsb}>
-                LSB 저장
-              </button>
-            ) : (
-              <span />
-            )}
+            <span />
           </div>
         )}
       </fieldset>
@@ -570,63 +588,56 @@ export function VibSettingsFields({
           <legend>MEMS 주파수 · 감도 보정</legend>
           <div className="pair">
             <label className="check">
-              <input type="checkbox" checked={opts.corr.frequency_enabled} onChange={(e) => setCorr("frequency_enabled", e.target.checked)} />
+              <input type="checkbox" checked={opts.corr.frequency_enabled} disabled={lockCalibration} onChange={(e) => setCorr("frequency_enabled", e.target.checked)} />
               <span>주파수 보정</span>
             </label>
             <label className="field">
               <span>f 나눗수</span>
-              <input value={opts.corr.frequency_divisor} disabled={!opts.corr.frequency_enabled} onChange={(e) => setCorr("frequency_divisor", e.target.value)} />
+              <input value={opts.corr.frequency_divisor} disabled={lockCalibration || !opts.corr.frequency_enabled} onChange={(e) => setCorr("frequency_divisor", e.target.value)} />
             </label>
           </div>
           <label className="check">
-            <input type="checkbox" checked={opts.corr.sensitivity_enabled} onChange={(e) => setCorr("sensitivity_enabled", e.target.checked)} />
+            <input type="checkbox" checked={opts.corr.sensitivity_enabled} disabled={lockCalibration} onChange={(e) => setCorr("sensitivity_enabled", e.target.checked)} />
             <span>Sensitivity 보정</span>
           </label>
           <div className="pair">
             <label className="field">
               <span>저주파 경계 Hz</span>
-              <input value={opts.corr.low_hz} disabled={!opts.corr.sensitivity_enabled} onChange={(e) => setCorr("low_hz", e.target.value)} />
+              <input value={opts.corr.low_hz} disabled={lockCalibration || !opts.corr.sensitivity_enabled} onChange={(e) => setCorr("low_hz", e.target.value)} />
             </label>
             <label className="field">
               <span>고주파 경계 Hz</span>
-              <input value={opts.corr.high_hz} disabled={!opts.corr.sensitivity_enabled} onChange={(e) => setCorr("high_hz", e.target.value)} />
+              <input value={opts.corr.high_hz} disabled={lockCalibration || !opts.corr.sensitivity_enabled} onChange={(e) => setCorr("high_hz", e.target.value)} />
             </label>
           </div>
           <div className="pair">
             <label className="field">
               <span>저주파 S</span>
-              <input value={opts.corr.low_sensitivity} disabled={!opts.corr.sensitivity_enabled} onChange={(e) => setCorr("low_sensitivity", e.target.value)} />
+              <input value={opts.corr.low_sensitivity} disabled={lockCalibration || !opts.corr.sensitivity_enabled} onChange={(e) => setCorr("low_sensitivity", e.target.value)} />
             </label>
             <label className="field">
               <span>중간 상수</span>
-              <input value={opts.corr.mid_intercept} disabled={!opts.corr.sensitivity_enabled} onChange={(e) => setCorr("mid_intercept", e.target.value)} />
+              <input value={opts.corr.mid_intercept} disabled={lockCalibration || !opts.corr.sensitivity_enabled} onChange={(e) => setCorr("mid_intercept", e.target.value)} />
             </label>
           </div>
           <div className="pair">
             <label className="field">
               <span>중간 기울기</span>
-              <input value={opts.corr.mid_slope} disabled={!opts.corr.sensitivity_enabled} onChange={(e) => setCorr("mid_slope", e.target.value)} />
+              <input value={opts.corr.mid_slope} disabled={lockCalibration || !opts.corr.sensitivity_enabled} onChange={(e) => setCorr("mid_slope", e.target.value)} />
             </label>
             <label className="field">
               <span>고주파 S</span>
-              <input value={opts.corr.high_sensitivity} disabled={!opts.corr.sensitivity_enabled} onChange={(e) => setCorr("high_sensitivity", e.target.value)} />
+              <input value={opts.corr.high_sensitivity} disabled={lockCalibration || !opts.corr.sensitivity_enabled} onChange={(e) => setCorr("high_sensitivity", e.target.value)} />
             </label>
           </div>
           <p className="field-note">
             S(f) = 저주파 S (f ≤ 저주파 경계) · 중간 상수 − f×중간 기울기 · 고주파 S (f &gt; 고주파 경계). 보정 진폭 = g / S(f), 표시 주파수 = f / 나눗수.
           </p>
-          {(onSaveCorrection || onFactoryCorrection) && (
+          {onFactoryCorrection && (
             <div className="row" style={{ gap: 6 }}>
-              {onSaveCorrection && (
-                <button type="button" className="small" disabled={busy} onClick={onSaveCorrection}>
-                  보정 적용/저장
-                </button>
-              )}
-              {onFactoryCorrection && (
-                <button type="button" className="ghost small" disabled={busy} onClick={onFactoryCorrection}>
-                  공장 기본값
-                </button>
-              )}
+              <button type="button" className="ghost small" disabled={busy} onClick={onFactoryCorrection}>
+                공장 기본값 넣어 보기
+              </button>
             </div>
           )}
         </fieldset>

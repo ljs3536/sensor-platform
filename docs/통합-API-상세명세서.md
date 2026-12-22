@@ -33,7 +33,7 @@
 ### 0.2 HTTP 메서드 · 보안 · WebSocket 규약
 - **메서드 규칙:** 부분 수정 `PATCH`, 전체 교체 `PUT`, 생성/액션 `POST`, 삭제 `DELETE`.
 - **세션·CSRF:** `JSESSIONID` (`HttpOnly; SameSite=Lax`, HTTPS 시 `Secure`) + `XSRF-TOKEN` 쿠키 / `X-XSRF-TOKEN` 헤더.
-- **동적 역할·세부 탭 권한 강제:** `app_role.allowed_pages`(17개 메뉴·세부 탭 키)에 따라 React가 메뉴/탭을 필터링하고, 백엔드 `PagePermissionInterceptor`가 미허용 API 호출을 `403 FORBIDDEN_ROLE`로 차단한다.
+- **동적 역할·세부 탭 권한 강제:** `app_role.allowed_pages`(14개 메뉴·세부 탭 키)에 따라 React가 메뉴/탭을 필터링하고, 백엔드 `PagePermissionInterceptor`가 미허용 API 호출을 `403 FORBIDDEN_ROLE`로 차단한다.
 - **실시간 WebSocket (`/ws/monitor`):** 핸드셰이크 시 `JSESSIONID` 세션, `monitor` 페이지 권한, `AccessControlService.allowedMacs`를 바인딩해 허용된 MAC의 이벤트만 전송한다.
 - **헬스체크 분리(K8s Probe 호환):** 모든 서비스는 `/health/live`(생존)와 `/health/ready`(준비)를 제공한다.
 
@@ -69,7 +69,7 @@
 | `DELETE /api/admin/groups/{id}` | 그룹 삭제(장치·패킷은 유지, 매핑만 해제) |
 | `GET /api/admin/groups/{id}/devices` | `{assignedMacs[], unassignedMacs[]}` |
 | `PUT /api/admin/groups/{id}/devices` | 그룹 소속 MAC 일괄 교체 `{macs[]}` + `audit_log` |
-| `GET /api/admin/roles` | 동적 역할 목록(`items`) 및 17개 메뉴·세부 탭 권한 카탈로그(`catalog`) 조회 |
+| `GET /api/admin/roles` | 동적 역할 목록(`items`) 및 14개 메뉴·세부 탭 권한 카탈로그(`catalog`) 조회 |
 | `POST /api/admin/roles` | 커스텀 역할 생성 `{code, name, description, canOperate, allowedPages[]}` + `audit_log` |
 | `PATCH /api/admin/roles/{code}` | 역할 수정 + 캐시 즉시 무효화 + `audit_log` |
 | `DELETE /api/admin/roles/{code}` | 커스텀 역할 삭제 (시스템 역할·할당 사용자 보유 시 거절) + `audit_log` |
@@ -126,16 +126,16 @@
 
 | 메서드 · 경로 | 권한 | 설명 |
 | --- | :---: | --- |
-| `GET /api/analysis/defaults` | 전체 | 분석 기본값(필터·Window·Welch·MEMS 보정/스케일·dB 보정·`stat_profile` 기본값) — **Java 단일 출처** |
+| `GET /api/analysis/defaults` | 전체 | 분석 기본값(필터·Window·Welch·dB 보정·`stat_profile` 기본값). MEMS 보정/스케일과 PIEZO 환산 계수는 **활성 `stat_profile`** 값 — **Java 단일 출처** |
 | `GET /api/analysis/sets` | 전체 | `?mac&sensorType&start&end&source&limit&hideExcluded` — 진동/초음파 수신 세트·패킷 목록 조회 (통계 제외 여부 플래그 `excluded` 포함) |
 | `POST /api/analysis/vibration` | 전체 | `{packetIds?, groups?, index?, mode?, options}` — MAC 권한 검증 후 **Java DSP 엔진**으로 RAW·필터·FFT·FFT 평균·다중 패킷 Welch PSD·`gN`·SRSS/한계선·IFFT 계산. 페이지 권한은 `analysis` 외에 `models.data`·`models.infer`도 허용(진동 AI 표본 그래프) |
 | `POST /api/analysis/vibration/history` | 전체 | `{groups[][], options}` — 세트(MEMS)/패킷(PIEZO)별 Welch PSD 속도 RMS 시간 이력 계산 (최대 500세트, Java DSP) |
 | `POST /api/analysis/vibration/export` | 전체 | `{groups[][], options}` — CSV 4종 + 설정 JSON ZIP(`contentBase64`) 생성 + `audit_log`(`ANALYSIS_EXPORT`) |
-| `POST /api/analysis/ultrasonic` | 전체 | `{packetIds[]}` — MAC 권한 검증 후 **Java DSP 엔진**으로 M·추정 dB SPL 계산 |
+| `POST /api/analysis/ultrasonic` | 전체 | `{packetIds[], config?}` — MAC 권한 검증 후 **Java DSP 엔진**으로 M·추정 dB SPL 계산. `config`(`{offset_db, corrections}`)는 이번 계산에만 쓰는 임시 보정이며 저장하지 않음 |
 | `GET /api/analysis/ultrasonic-db` | 전체 | 초음파 dB SPL 환산 보정 설정 조회 |
-| `PUT /api/analysis/ultrasonic-db` | `ADMIN` | Java 검증·정규화 저장 → `StatsScheduler` 초음파 통계 재집계 트리거 (Ingestor 리로드 불필요) |
-| `GET /api/analysis/mems-correction` | 전체 | MEMS 보정 JSON 및 스케일 설정 조회 |
-| `PUT /api/analysis/mems-correction` | `ADMIN` | `{correction?, gPerLsb?}` — Java 단일 검증 통과 시 저장 |
+| `PUT /api/analysis/ultrasonic-db` | `ADMIN` | Java 검증·정규화 저장 → `StatsScheduler` 초음파 통계 재집계 트리거 (Ingestor 리로드 불필요). 재집계 중이면 `409 STATS_REBUILDING` |
+| `GET /api/analysis/mems-correction` | 전체 | MEMS 보정 JSON 및 스케일 조회(활성 `stat_profile` 값) |
+| `PUT /api/analysis/mems-correction` | `ADMIN` | `{correction?, gPerLsb?}` — 검증 후 활성 `stat_profile`에서 MEMS 값만 바꾼 **새 버전을 만들어 활성화**하고 진동 통계 재집계(`statsRebuildStarted`). 재집계 중이면 `409 STATS_REBUILDING` |
 
 ### 1.7 멀티도메인 진단모델 · 학습 · 추론 테스트 (`/api/models`) — 초음파 + 진동
 

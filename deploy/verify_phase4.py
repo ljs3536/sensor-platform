@@ -174,7 +174,7 @@ def main() -> int:
            "FORBIDDEN_ROLE", "VIEWER 명령")
     for path in ("/api/site/status", "/api/devices", "/api/stats/status"):
         expect(viewer.call("GET", path), 200, what=f"VIEWER {path}")
-    if vpages & {"models.data", "models.infer", "models.manage", "settings.models"}:
+    if vpages & {"models.data", "models.infer", "models.manage"}:
         expect(viewer.call("GET", "/api/models/status"), 200, what="VIEWER /api/models/status")
     else:
         expect(viewer.call("GET", "/api/models/status"), 403, "FORBIDDEN_ROLE", "VIEWER 미허용 /api/models/status")

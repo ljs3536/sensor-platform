@@ -19,10 +19,13 @@ public interface DspService {
 
     // ---------------------------------------------------------------- 저장 설정
     /**
-     * 요청 1건 동안 쓰는 저장 설정({@code app_setting}·{@code srss_limit}). DB 오류면 공장 기본값으로 계속 계산한다
-     * (compute {@code load_*}와 같은 규칙).
+     * 요청 1건 동안 쓰는 저장 설정. MEMS·PIEZO 보정은 활성 진동 통계 기준({@code stat_profile}), 초음파 dB는
+     * {@code app_setting}, 한계는 {@code srss_limit}에서 읽는다. DB 오류면 공장 기본값으로 계속 계산한다.
      */
     DspSettings settings();
+
+    /** 활성 진동 통계 기준의 설정(없으면 {@code null}). */
+    Map<String, Object> activeStatProfile();
 
 
     /** 패킷 원본 행(received_at, id 순). */
@@ -50,8 +53,12 @@ public interface DspService {
     Map<String, Object> export(Map<String, Object> req);
 
 
-    /** 초음파 패킷 크기(M)·추정 dB SPL. */
-    Map<String, Object> ultrasonic(List<Long> ids);
+    /**
+     * 초음파 패킷 크기(M)·추정 dB SPL.
+     *
+     * @param dbConfig 이번 계산에만 쓸 임시 dB 보정({@code null}이면 저장된 공식 기준). 검증만 하고 저장하지 않는다.
+     */
+    Map<String, Object> ultrasonic(List<Long> ids, Object dbConfig);
 
 
     /** 수신 모니터 프레임 계산(curves) 또는 IFFT 검증(ifft). body: device, sensorType, frames, mode, options. */

@@ -34,16 +34,13 @@ export const NAV: NavItem[] = [
     pages: [
       "settings.devices",
       "settings.plan",
-      "settings.models",
       "settings.stat",
       "settings.ultradb",
       "settings.mems",
-      "settings.system",
-      "settings.csv",
       "settings.account",
     ],
   },
-  { to: "/admin", label: "사용자·그룹·역할", adminOnly: true },
+  { to: "/admin", label: "관리자", adminOnly: true },
 ];
 
 /**

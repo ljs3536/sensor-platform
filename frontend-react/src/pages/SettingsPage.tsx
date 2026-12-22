@@ -1,28 +1,26 @@
 /**
- * 통합 설정 페이지 (`/settings`).
- * - 담당 기능: 동적 역할 권한(`settings.*`) 및 ADMIN 권한에 따른 9개 설정 탭 필터링 및 URL 쿼리(`?tab=`) 동기화.
- *   1) 장치 관리(`DevicesPage`), 2) 평면도 배치(`PlanEditor`, ADMIN), 3) 진단모델(`SettingsModelsTab` + `DefaultModelCard` + `ModelsTab`),
- *   4) 진동 통계 기준(`StatProfileTab`), 5) 초음파 dB 보정(`UltraDbEditor`), 6) MEMS 보정(`MemsTab`),
- *   7) 수집·보관(`SystemTab`, ADMIN), 8) CSV 가져오기(`CsvTab`, ADMIN), 9) 내 계정(`AccountTab`).
- * - 주요 연동 API: `/api/settings/retention`, `/api/models/status`, `/api/models/auto-infer`, `/api/models/{id}/threshold`,
- *   `/api/auth/password`, `/api/analysis/mems-correction`, `/api/stats/vibration/profiles`, `/api/stats/status`, `/api/import/csv*`.
- * - 주요 하위 컴포넌트: `DevicesPage`, `PlanEditor`, `ModelsTab`, `UltraDbEditor`, `SettingsModelsTab`,
- *   `DefaultModelCard`, `AccountTab`, `SystemTab`, `UltraDbTab`, `MemsTab`, `StatProfileTab`, `CsvTab`.
+ * 통합 설정 페이지 (`/settings`). 여기서 저장하는 값은 모든 센서에 쓰는 공식 기준이다(데이터 분석 서랍은 화면에만 임시 적용).
+ * - 담당 기능: 동적 역할 권한(`settings.*`)에 따른 6개 설정 탭 필터링 및 URL 쿼리(`?tab=`) 동기화.
+ *   1) 장치 관리(`DevicesPage`), 2) 평면도 배치(`PlanEditor`, ADMIN), 3) 진동 통계 기준(`StatProfileTab`),
+ *   4) 초음파 dB 보정(`UltraDbEditor`), 5) MEMS 보정(`MemsTab`), 6) 내 계정(`AccountTab`).
+ * - 옮겨 간 탭: 진단모델 → 진단모델 › 모델 관리, 수집·보관과 CSV 가져오기 → 관리자 › 데이터 관리(예전 주소는 자동 이동).
+ * - 주요 연동 API: `/api/auth/password`, `/api/analysis/mems-correction`, `/api/stats/vibration/profiles`, `/api/stats/status`.
  */
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { AiModel, CsvStatus, ModelStatus, StatProfile, StatsStatus, VibAutoInferSettings } from "../api/types";
+import type { StatProfile, StatsStatus } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import PlanEditor from "../components/PlanEditor";
 import UltraDbEditor from "../components/UltraDbEditor";
 import { Empty, ErrorBox, useAction, useLoad, usePolling, useToast } from "../components/ui";
-import { isUltra, sensorKind, useDevices } from "../lib/devices";
-import { deviceLabel, fmtTime, num } from "../lib/format";
+import { fmtTime } from "../lib/format";
 import DevicesPage from "./DevicesPage";
-import { ModelsTab } from "./ModelsPage";
 
-type Tab = "devices" | "plan" | "models" | "stat" | "ultradb" | "mems" | "system" | "csv" | "account";
+type Tab = "devices" | "plan" | "stat" | "ultradb" | "mems" | "account";
+
+/** 다른 메뉴로 옮긴 탭의 예전 주소(`/settings?tab=…`) → 새 위치. */
+const MOVED_TABS: Record<string, string> = { models: "/models?tab=models", system: "/admin?tab=data", csv: "/admin?tab=data" };
 
 /**
  * 접근 허용된 설정 탭만 필터링해 상단 밑줄 탭 바와 해당 탭 콘텐츠를 렌더링하는 최상위 설정 페이지 컴포넌트.
@@ -34,18 +32,18 @@ export default function SettingsPage() {
   const tabs: { id: Tab; label: string; perm: string; adminOnly?: boolean }[] = [
     { id: "devices", label: "장치 관리", perm: "settings.devices" },
     { id: "plan", label: "평면도 배치", perm: "settings.plan", adminOnly: true },
-    { id: "models", label: "진단모델", perm: "settings.models" },
     { id: "stat", label: "진동 통계 기준", perm: "settings.stat" },
     { id: "ultradb", label: "초음파 dB 보정", perm: "settings.ultradb" },
     { id: "mems", label: "MEMS 보정", perm: "settings.mems" },
-    { id: "system", label: "수집·보관", perm: "settings.system", adminOnly: true },
-    { id: "csv", label: "CSV 가져오기", perm: "settings.csv", adminOnly: true },
     { id: "account", label: "내 계정", perm: "settings.account" },
   ];
   const visibleTabs = tabs.filter((t) => (!t.adminOnly || isAdmin) && hasPage(t.perm));
   const reqTab = params.get("tab") as Tab | null;
   const activeTab: Tab | null =
     visibleTabs.find((t) => t.id === reqTab)?.id ?? (visibleTabs.length ? visibleTabs[0].id : null);
+
+  const moved = MOVED_TABS[params.get("tab") || ""];
+  if (moved) return <Navigate to={moved} replace />;
 
   if (!activeTab) {
     return (
@@ -68,196 +66,19 @@ export default function SettingsPage() {
       </div>
       {activeTab === "devices" && <DevicesPage />}
       {activeTab === "plan" && isAdmin && <PlanEditor />}
-      {activeTab === "models" && <SettingsModelsTab />}
       {activeTab === "stat" && <StatProfileTab />}
       {activeTab === "ultradb" && <UltraDbTab />}
       {activeTab === "mems" && <MemsTab />}
-      {activeTab === "system" && isAdmin && <SystemTab />}
-      {activeTab === "csv" && isAdmin && <CsvTab />}
       {activeTab === "account" && <AccountTab />}
     </div>
   );
 }
 
-/**
- * 설정 > 진단모델 탭: 초음파 센서 선택, 공용 기본 모델 임계치/전역 자동 추론 카드(`DefaultModelCard`),
- * 그리고 선택한 센서의 모델 관리 표(`ModelsTab`)를 함께 렌더링한다.
- */
-function SettingsModelsTab() {
-  const { devices } = useDevices();
-  const ultra = devices.filter((d) => isUltra(sensorKind(d)));
-  const [mac, setMac] = useState("");
-  useEffect(() => {
-    if (!mac && ultra.length) setMac(ultra[0].mac);
-  }, [ultra, mac]);
-  const models = useLoad(
-    (signal) =>
-      mac
-        ? api.get<{ items: AiModel[]; activeModelId: number | null }>(`/api/models?mac=${encodeURIComponent(mac)}`, { signal })
-        : Promise.resolve(null),
-    [mac],
-  );
-  return (
-    <div className="page">
-      <section className="card">
-        <div className="row center">
-          <label className="field">
-            <span>초음파 센서 선택</span>
-            <select value={mac} onChange={(e) => setMac(e.target.value)} style={{ minWidth: 240 }}>
-              {!ultra.length && <option value="">초음파 센서가 없습니다</option>}
-              {ultra.map((d) => (
-                <option key={d.mac} value={d.mac}>
-                  {deviceLabel(d.displayName, d.mac)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      </section>
-      <DefaultModelCard model={(models.data?.items || []).find((m) => m.isDefault) || null} onChanged={() => models.reload()} />
-      <VibAutoInferCard />
-      {mac ? (
-        <ModelsTab
-          mac={mac}
-          models={models.data?.items || []}
-          activeModelId={models.data?.activeModelId ?? null}
-          onChanged={() => models.reload()}
-        />
-      ) : (
-        <section className="card">
-          <Empty>표시할 초음파 센서가 없습니다.</Empty>
-        </section>
-      )}
-    </div>
-  );
-}
-
-/**
- * 진동 AI 자동 추론·이중 알람 설정(ADMIN 수정). `app_setting.auto_infer_vib`.
- * - minSrssMmS: 이 값 미만 SRSS(mm/s) 표본은 설비 정지로 보고 학습·자동 추론에서 뺀다(0이면 끔).
- * - incompleteGraceS: ADXL 세트가 X·Y·Z를 다 받지 못했을 때 기다리는 시간(초). 지나면 그 세트는 건너뛴다.
- * - alarmStreak: 최근 24시간 연속 이상 판정이 이 횟수 이상이면 현장 상태 'AI 이상'.
- */
-function VibAutoInferCard() {
-  const { isAdmin } = useAuth();
-  const cur = useLoad((signal) => api.get<VibAutoInferSettings>("/api/models/vib-settings", { signal }), []);
-  const [f, setF] = useState<{ enabled: boolean; minSrssMmS: string; incompleteGraceS: string; alarmStreak: string } | null>(null);
-  const { busy, run } = useAction();
-  useEffect(() => {
-    if (cur.data)
-      setF({
-        enabled: cur.data.enabled,
-        minSrssMmS: String(cur.data.minSrssMmS),
-        incompleteGraceS: String(cur.data.incompleteGraceS),
-        alarmStreak: String(cur.data.alarmStreak),
-      });
-  }, [cur.data]);
-  return (
-    <section className="card">
-      <header className="card-head">
-        <h2>진동 AI 자동 추론 · 이중 알람</h2>
-      </header>
-      <p className="hint">
-        센서별 진동 모델 적용은 장치 화면이나 진단모델 › 진동 AI에서 합니다. ISO SRSS 판정과 별개로, 진동 AI가 연속으로 이상이라고 판정하면 현장 상태가
-        &lsquo;AI 이상&rsquo;이 됩니다(ISO 위험·경고가 더 우선).
-      </p>
-      <ErrorBox error={cur.error} onRetry={cur.reload} />
-      {f && (
-        <div className="row">
-          <label className="check">
-            <input type="checkbox" checked={f.enabled} disabled={!isAdmin} onChange={(e) => setF({ ...f, enabled: e.target.checked })} />
-            진동 자동 추론 사용
-          </label>
-          <label className="field">
-            <span>설비 정지 기준 SRSS (mm/s, 0=끔)</span>
-            <input type="number" min={0} step={0.1} disabled={!isAdmin} value={f.minSrssMmS} onChange={(e) => setF({ ...f, minSrssMmS: e.target.value })} />
-          </label>
-          <label className="field">
-            <span>미완성 ADXL 세트 대기 (초)</span>
-            <input type="number" min={0} max={3600} disabled={!isAdmin} value={f.incompleteGraceS} onChange={(e) => setF({ ...f, incompleteGraceS: e.target.value })} />
-          </label>
-          <label className="field">
-            <span>AI 이상 연속 횟수</span>
-            <input type="number" min={1} max={20} disabled={!isAdmin} value={f.alarmStreak} onChange={(e) => setF({ ...f, alarmStreak: e.target.value })} />
-          </label>
-          {isAdmin && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void run(
-                  () =>
-                    api.put("/api/models/vib-settings", {
-                      enabled: f.enabled,
-                      minSrssMmS: Number(f.minSrssMmS),
-                      incompleteGraceS: Number(f.incompleteGraceS),
-                      alarmStreak: Number(f.alarmStreak),
-                    }),
-                  "진동 AI 설정을 저장했습니다.",
-                ).then(cur.reload)
-              }
-            >
-              저장
-            </button>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
-/** 공용 기본 모델 임계치 인라인 편집 + 전역 자동 추론 스위치(레거시 설정 > 진단모델 상단). */
-function DefaultModelCard({ model, onChanged }: { model: AiModel | null; onChanged: () => void }) {
-  const { isAdmin } = useAuth();
-  const status = useLoad((signal) => api.get<ModelStatus>("/api/models/status", { signal }), []);
-  const [th, setTh] = useState("");
-  const { busy, run } = useAction();
-  useEffect(() => setTh(model?.threshold == null ? "" : String(model.threshold)), [model?.id, model?.threshold]);
-  const n = Number(th);
-  return (
-    <section className="card">
-      <div className="row center">
-        <b>기본 모델(공용)</b>
-        {model ? (
-          <>
-            <span className="muted small">
-              {model.name} · 상태 {model.status} · 점수 범위 {num(model.scoreMin, 4)} ~ {num(model.scoreMax, 4)}
-            </span>
-            <label className="field">
-              <span>임계치</span>
-              <input className="w-num" value={th} disabled={!isAdmin} inputMode="decimal" onChange={(e) => setTh(e.target.value)} />
-            </label>
-            {isAdmin && (
-              <button
-                type="button"
-                className="small"
-                disabled={busy || th.trim() === "" || !Number.isFinite(n) || n === model.threshold}
-                onClick={() => void run(() => api.patch(`/api/models/${model.id}/threshold`, { threshold: n }), "기본 모델 임계치를 저장했습니다.").then(onChanged)}
-              >
-                임계치 저장
-              </button>
-            )}
-          </>
-        ) : (
-          <span className="muted small">기본 모델이 없습니다(센서를 고르면 함께 불러옵니다).</span>
-        )}
-        <span className="grow" />
-        {status.data && (
-          <label className="check" title="모든 초음파 센서의 실시간 자동 추론">
-            <input
-              type="checkbox"
-              checked={status.data.autoInferEnabled}
-              disabled={!isAdmin || busy}
-              onChange={(e) =>
-                void run(() => api.put("/api/models/auto-infer", { enabled: e.target.checked }), e.target.checked ? "자동 추론을 켰습니다." : "자동 추론을 껐습니다.").then(status.reload)
-              }
-            />
-            실시간 자동 추론(전체)
-          </label>
-        )}
-      </div>
-    </section>
-  );
+/** 통계 재집계 상태. 재집계 중에는 4초마다 다시 읽는다(저장 버튼 잠금용). */
+function useStatsStatus() {
+  const status = useLoad((signal) => api.get<StatsStatus>("/api/stats/status", { signal }), []);
+  usePolling(async () => status.setData(await api.get<StatsStatus>("/api/stats/status")), 4000, !!status.data?.rebuilding);
+  return status;
 }
 
 // ---------------------------------------------------------------- 내 계정
@@ -311,61 +132,6 @@ function AccountTab() {
   );
 }
 
-// ---------------------------------------------------------------- 수집·보관
-/** 원본 패킷 DB 보관 일수(0=영구) 및 전체 초음파 센서 실시간 자동 추론 마스터 스위치 설정 탭(ADMIN 전용). */
-function SystemTab() {
-  const retention = useLoad((signal) => api.get<{ days: number }>("/api/settings/retention", { signal }), []);
-  const status = useLoad((signal) => api.get<ModelStatus>("/api/models/status", { signal }), []);
-  const [days, setDays] = useState("");
-  const { busy, run } = useAction();
-  useEffect(() => {
-    if (retention.data) setDays(String(retention.data.days));
-  }, [retention.data]);
-  return (
-    <div className="grid two">
-      <section className="card">
-        <header className="card-head">
-          <h2>원본 패킷 보관 기간</h2>
-        </header>
-        <ErrorBox error={retention.error} onRetry={retention.reload} />
-        <p className="hint">기간이 지난 원본 packet은 매일 새벽 배치로 지웁니다. 통계·추론 이력은 남습니다. 0이면 지우지 않습니다.</p>
-        <div className="row">
-          <label className="field">
-            <span>일수 (0 = 영구)</span>
-            <input type="number" min={0} value={days} onChange={(e) => setDays(e.target.value)} />
-          </label>
-          <button
-            type="button"
-            disabled={busy || days === "" || Number(days) < 0}
-            onClick={() => void run(() => api.put("/api/settings/retention", { days: Number(days) }), "보관 기간을 저장했습니다.").then(retention.reload)}
-          >
-            저장
-          </button>
-        </div>
-      </section>
-      <section className="card">
-        <header className="card-head">
-          <h2>실시간 자동 추론 (전체)</h2>
-        </header>
-        <p className="hint">끄면 모든 초음파 센서의 자동 추론을 멈춥니다. 센서별 설정은 장치 화면에서 바꿉니다.</p>
-        {status.data && (
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={status.data.autoInferEnabled}
-              disabled={busy}
-              onChange={(e) =>
-                void run(() => api.put("/api/models/auto-infer", { enabled: e.target.checked }), e.target.checked ? "자동 추론을 켰습니다." : "자동 추론을 껐습니다.").then(status.reload)
-              }
-            />
-            자동 추론 사용
-          </label>
-        )}
-      </section>
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------- 초음파 dB
 /** 공용 `UltraDbEditor`를 카드 형태로 감싸 렌더링하는 초음파 dB 환산 보정 설정 탭. */
 function UltraDbTab() {
@@ -399,13 +165,15 @@ const MEMS_FIELDS: [string, string][] = [
 ];
 
 /**
- * MEMS(ADXL) 1 LSB당 g 스케일 및 3구간 주파수·감도 보정 기본값을 조회·저장하는 탭(ADMIN 수정 가능).
+ * MEMS(ADXL) 1 LSB당 g 스케일 및 3구간 주파수·감도 보정의 공식 값을 조회·저장하는 탭(ADMIN 수정 가능).
+ * 저장하면 진동 통계 기준의 새 버전이 만들어지고 진동 통계를 다시 집계한다.
  */
 function MemsTab() {
   const { isAdmin } = useAuth();
   const data = useLoad((signal) => api.get<Mems>("/api/analysis/mems-correction", { signal }), []);
   const [corr, setCorr] = useState<Record<string, string | boolean>>({});
   const [g, setG] = useState("");
+  const toast = useToast();
   const { busy, run } = useAction();
 
   const load = (c: Record<string, number | boolean>, gpl: number) => {
@@ -416,22 +184,36 @@ function MemsTab() {
     if (data.data) load(data.data.correction, data.data.g_per_lsb);
   }, [data.data]);
 
-  const save = () =>
-    run(async () => {
+  const status = useStatsStatus();
+  const rebuilding = !!status.data?.rebuilding;
+
+  const save = () => {
+    const blank = [["g / LSB", g] as const, ...MEMS_FIELDS.map(([k, label]) => [label, corr[k]] as const)].filter(
+      ([, v]) => String(v ?? "").trim() === "" || !Number.isFinite(Number(v)),
+    );
+    if (blank.length) {
+      toast.error(new Error(`숫자를 입력하세요: ${blank.map(([label]) => label).join(", ")}`));
+      return;
+    }
+    if (!window.confirm("모든 MEMS 센서에 적용되고 진동 통계를 다시 계산합니다. 저장할까요?")) return;
+    void run(async () => {
       const correction = Object.fromEntries(Object.entries(corr).map(([k, v]) => [k, typeof v === "boolean" ? v : Number(v)]));
       await api.put("/api/analysis/mems-correction", { correction, gPerLsb: Number(g) });
       data.reload();
-    }, "MEMS 보정을 저장했습니다.");
+      status.reload();
+    }, "MEMS 보정을 저장했습니다. 진동 통계를 다시 계산합니다.");
+  };
 
   return (
     <section className="card" style={{ maxWidth: 820 }}>
       <header className="card-head">
         <h2>MEMS(ADXL) 보정 · 스케일</h2>
+        {rebuilding && <span className="chip">재집계 중</span>}
       </header>
       <ErrorBox error={data.error} onRetry={data.reload} />
       {data.data && (
         <>
-          <p className="hint">분석 화면의 기본값입니다. 진동 통계는 통계 기준 버전에 저장된 값을 씁니다.</p>
+          <p className="hint">데이터 분석, 수신 모니터, 진동 통계, 새로 만드는 진동 AI 모델에 함께 쓰는 공식 값입니다. 저장하면 진동 통계 기준의 새 버전이 만들어지고 통계를 다시 계산합니다.</p>
           <div className="row">
             <label className="check">
               <input type="checkbox" checked={!!corr.frequency_enabled} disabled={!isAdmin} onChange={(e) => setCorr({ ...corr, frequency_enabled: e.target.checked })} />
@@ -460,7 +242,7 @@ function MemsTab() {
                 공장 기본값 불러오기
               </button>
               <span className="spacer grow" />
-              <button type="button" disabled={busy} onClick={() => void save()}>
+              <button type="button" disabled={busy || rebuilding} title={rebuilding ? "통계를 다시 계산하는 중입니다. 끝난 뒤 저장하세요." : ""} onClick={save}>
                 저장
               </button>
             </div>
@@ -497,6 +279,7 @@ const PROFILE_FIELDS: ProfField[] = [
   { group: "PIEZO", path: "piezo.amax", label: "Amax (count)", kind: "num" },
   { group: "PIEZO", path: "piezo.sensitivity", label: "감도 (mV/g)", kind: "num" },
 ];
+const MEMS_GROUP = "MEMS(ADXL)";
 const PROFILE_GROUPS = [...new Set(PROFILE_FIELDS.map((f) => f.group))];
 
 type Flat = Record<string, string | boolean>;
@@ -565,7 +348,7 @@ function StatProfileTab() {
   const toast = useToast();
   const profiles = useLoad((signal) => api.get<{ active: number; latest: number; items: StatProfile[] }>("/api/stats/vibration/profiles", { signal }), []);
   const defaults = useLoad((signal) => api.get<{ options: { windows: string[]; psdSegments: string[] } }>("/api/analysis/defaults", { signal }), []);
-  const status = useLoad((signal) => api.get<StatsStatus>("/api/stats/status", { signal }), []);
+  const status = useStatsStatus();
   const active = profiles.data?.items.find((p) => p.active) || null;
   const [flat, setFlat] = useState<Flat | null>(null);
   const [base, setBase] = useState<Record<string, unknown> | null>(null);
@@ -574,20 +357,23 @@ function StatProfileTab() {
   const fileRef = useRef<HTMLInputElement>(null);
   const { busy, run } = useAction();
 
-  const loadFrom = (s: Record<string, unknown>, from: string) => {
+  /** 폼에 설정을 채운다. MEMS 값은 여기서 바꾸지 않으므로 항상 지금 공식 값을 유지한다(버전 전체를 되돌리려면 재활성화). */
+  const loadFrom = (raw: Record<string, unknown>, from: string) => {
+    const s = { ...raw };
+    for (const k of ["g_per_lsb", "correction"]) if (active && active.settings[k] !== undefined) s[k] = active.settings[k];
     setBase(s);
     setFlat(toFlat(s));
     setSource(from);
   };
+  // 활성 버전이 바뀌면(저장·재활성화) 폼도 그 버전으로 다시 채운다.
   useEffect(() => {
-    if (active && !flat) loadFrom(active.settings, "");
-  }, [active, flat]);
-  usePolling(async () => status.setData(await api.get<StatsStatus>("/api/stats/status")), 4000, !!status.data?.rebuilding);
+    if (active) loadFrom(active.settings, "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active?.id]);
 
   const post = (settings: Record<string, unknown>, memo: string, msg: string) =>
     run(async () => {
       await api.post("/api/stats/vibration/profiles", { settings, note: memo.trim() });
-      setFlat(null);
       setNote("");
       profiles.reload();
       status.reload();
@@ -615,7 +401,7 @@ function StatProfileTab() {
       const s = (parsed && typeof parsed.settings === "object" ? parsed.settings : parsed) as Record<string, unknown>;
       if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("설정 객체가 아닙니다.");
       loadFrom({ ...(active?.settings || {}), ...s }, `JSON 가져오기: ${file.name}`.slice(0, 200));
-      toast.info("JSON을 폼에 불러왔습니다. 확인 후 '새 버전으로 저장'을 누르세요(서버가 값을 검증합니다).");
+      toast.info("JSON을 폼에 불러왔습니다(MEMS 값은 지금 공식 값 유지). 확인 후 '새 버전으로 저장'을 누르세요(서버가 값을 검증합니다).");
     } catch (err) {
       toast.error(new Error(`JSON을 읽지 못했습니다: ${err instanceof Error ? err.message : String(err)}`));
     }
@@ -624,7 +410,7 @@ function StatProfileTab() {
   const windows = defaults.data?.options.windows || ["Blackman", "Hann", "Hamming", "Rectangular", "Kaiser"];
   const segments = defaults.data?.options.psdSegments || ["전체"];
   const disabledOf = (f: ProfField): boolean => {
-    if (!isAdmin || !flat) return true;
+    if (!isAdmin || !flat || f.group === MEMS_GROUP) return true;
     const [head, key] = f.path.split(".");
     if (head === "filters" && !f.path.endsWith(".on")) return !flat[`filters.${key}.on`];
     if (f.path === "window.beta") return String(flat["window.name"]) !== "Kaiser";
@@ -697,6 +483,11 @@ function StatProfileTab() {
             {PROFILE_GROUPS.map((g) => (
               <fieldset key={g} className="profile-group">
                 <legend>{g}</legend>
+                {g === MEMS_GROUP && (
+                  <p className="hint">
+                    MEMS 값은 <Link to="/settings?tab=mems">MEMS 보정 탭</Link>에서 바꿉니다. 여기서는 지금 공식 값을 보여 줍니다.
+                  </p>
+                )}
                 <div className="form-grid">{PROFILE_FIELDS.filter((f) => f.group === g).map(field)}</div>
               </fieldset>
             ))}
@@ -755,59 +546,5 @@ function StatProfileTab() {
         </div>
       </section>
     </div>
-  );
-}
-
-// ---------------------------------------------------------------- CSV
-/** ingestor CSV 폴더 스캔 현황 조회, 일괄 DB 가져오기 시작 및 2초 간격 진행률 폴링 탭(ADMIN 전용). */
-function CsvTab() {
-  const status = useLoad((signal) => api.get<CsvStatus>("/api/import/csv/status", { signal }), []);
-  const { busy, run } = useAction();
-  usePolling(async () => status.setData(await api.get<CsvStatus>("/api/import/csv/status")), 2000, !!status.data?.running);
-  const s = status.data;
-  return (
-    <section className="card" style={{ maxWidth: 720 }}>
-      <header className="card-head">
-        <h2>누적 CSV 가져오기</h2>
-      </header>
-      <ErrorBox error={status.error} onRetry={status.reload} />
-      <p className="hint">ingestor의 CSV 폴더에 쌓인 수신 기록을 DB로 가져옵니다(source=csv). 이미 있는 패킷은 중복으로 건너뜁니다.</p>
-      {s && (
-        <>
-          <dl className="kv">
-            <dt>폴더</dt>
-            <dd>{s.scan ? `파일 ${s.scan.files}개 · 폴더 ${s.scan.folders}개 · ${s.scan.mb} MB` : "-"}</dd>
-            <dt>상태</dt>
-            <dd>
-              {s.running ? `진행 중 (${s.phase})` : s.finished_at ? `완료 ${s.finished_at}` : "대기"}
-              {s.error && <span className="error-text"> · {s.error}</span>}
-            </dd>
-            {s.result && (
-              <>
-                <dt>결과</dt>
-                <dd className="mono small">{JSON.stringify(s.result)}</dd>
-              </>
-            )}
-          </dl>
-          {s.running && s.total > 0 && (
-            <div className="progress" style={{ marginTop: 8 }}>
-              <i style={{ width: `${(s.done / s.total) * 100}%` }} />
-            </div>
-          )}
-          <div className="row" style={{ marginTop: 8 }}>
-            <button
-              type="button"
-              disabled={busy || s.running}
-              onClick={() => {
-                if (!window.confirm("CSV 가져오기를 시작할까요? 데이터가 많으면 오래 걸립니다.")) return;
-                void run(() => api.post("/api/import/csv"), "가져오기를 시작했습니다.").then(status.reload);
-              }}
-            >
-              가져오기 시작
-            </button>
-          </div>
-        </>
-      )}
-    </section>
   );
 }

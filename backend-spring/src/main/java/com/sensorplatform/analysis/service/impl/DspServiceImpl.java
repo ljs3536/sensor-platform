@@ -12,6 +12,7 @@ import com.sensorplatform.dsp.UltrasonicDb;
 import com.sensorplatform.dsp.VibrationEngine;
 import com.sensorplatform.stats.mapper.StatsMapper;
 import com.sensorplatform.stats.vo.SrssLimitVO;
+import com.sensorplatform.stats.vo.StatProfileVO;
 import com.sensorplatform.system.service.SettingStore;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -43,12 +44,32 @@ public class DspServiceImpl implements DspService {
 
     // ---------------------------------------------------------------- 저장 설정
     /**
-     * 요청 1건 동안 쓰는 저장 설정({@code app_setting}·{@code srss_limit}). DB 오류면 공장 기본값으로 계속 계산한다
-     * (compute {@code load_*}와 같은 규칙).
+     * 요청 1건 동안 쓰는 저장 설정. MEMS·PIEZO 보정의 단일 출처는 활성 진동 통계 기준({@code stat_profile})이고,
+     * 기준이 아직 없을 때만 예전 {@code app_setting} 값(없으면 공장 기본값)을 쓴다.
      */
     @Override
     public DspSettings settings() {
-        return DspSettings.fromSaved(this::savedSetting, this::limitOf);
+        DspSettings base = DspSettings.fromSaved(this::savedSetting, this::limitOf);
+        try {
+            return DspSettings.withStatProfile(activeStatProfile(), base);
+        } catch (RuntimeException ex) {
+            log.warn("활성 통계 기준을 읽지 못해 예전 보정값으로 계산합니다: {}", ex.toString());
+            return base;
+        }
+    }
+
+    /** 활성 진동 통계 기준의 설정. {@code stat_profile_active}가 없거나 없는 번호면 최신 기준을 쓴다(통계 작업과 같은 규칙). */
+    @SuppressWarnings("unchecked")
+    @Override
+    public Map<String, Object> activeStatProfile() {
+        Map<String, Object> active = settingStore.getMap("stat_profile_active");
+        StatProfileVO row = active != null && active.get("id") instanceof Number n ? statsMapper.findStatProfileById(n.longValue()) : null;
+        if (row == null) {
+            Long latest = statsMapper.findLatestStatProfileId();
+            row = latest == null ? null : statsMapper.findStatProfileById(latest);
+        }
+        Object parsed = row == null ? null : settingStore.parseJson(row.getSettingsJson());
+        return parsed instanceof Map<?, ?> m ? (Map<String, Object>) m : null;
     }
 
     private Object savedSetting(String key) {
@@ -128,10 +149,14 @@ public class DspServiceImpl implements DspService {
         });
     }
 
-    /** 초음파 패킷 크기(M)·추정 dB SPL. */
+    /** 초음파 패킷 크기(M)·추정 dB SPL. {@code dbConfig}가 있으면 이번 계산에만 쓴다(저장 안 함). */
     @Override
-    public Map<String, Object> ultrasonic(List<Long> ids) {
-        return javaCall("ultrasonic", () -> VibrationEngine.computeUltrasonicPackets(packetRows(ids), settings().ultrasonicDb()));
+    public Map<String, Object> ultrasonic(List<Long> ids, Object dbConfig) {
+        return javaCall("ultrasonic", () -> {
+            if (dbConfig != null && !(dbConfig instanceof Map<?, ?>)) throw new DspError("config는 객체여야 합니다.");
+            UltrasonicDb.Config cfg = dbConfig == null ? settings().ultrasonicDb() : UltrasonicDb.clean(dbConfig);
+            return VibrationEngine.computeUltrasonicPackets(packetRows(ids), cfg);
+        });
     }
 
     /** 수신 모니터 프레임 계산(curves) 또는 IFFT 검증(ifft). body: device, sensorType, frames, mode, options. */

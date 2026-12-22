@@ -147,7 +147,7 @@ public class ModelQueryServiceImpl implements ModelQueryService {
 
     @Override
     public Map<String, Object> packetDetail(long packetId, String mac) {
-        Map<String, Object> computed = dsp.ultrasonic(List.of(packetId));
+        Map<String, Object> computed = dsp.ultrasonic(List.of(packetId), null);
         Map<String, Object> out = new LinkedHashMap<>();
         if (computed.get("items") instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map<?, ?> first) {
             first.forEach((k, v) -> out.put(String.valueOf(k), v));

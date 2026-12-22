@@ -31,12 +31,9 @@ public interface RoleService {
         new PageDef("stats.ultrasonic", "stats", "통계", "초음파 dB · ΔdB", false),
         new PageDef("settings.devices", "settings", "설정", "장치 관리", false),
         new PageDef("settings.plan", "settings", "설정", "평면도 배치 (관리자 전용)", true),
-        new PageDef("settings.models", "settings", "설정", "진단모델 관리", false),
         new PageDef("settings.stat", "settings", "설정", "진동 통계 기준", false),
         new PageDef("settings.ultradb", "settings", "설정", "초음파 dB 보정", false),
         new PageDef("settings.mems", "settings", "설정", "MEMS 보정", false),
-        new PageDef("settings.system", "settings", "설정", "수집 · 보관 (관리자 전용)", true),
-        new PageDef("settings.csv", "settings", "설정", "CSV 가져오기 (관리자 전용)", true),
         new PageDef("settings.account", "settings", "설정", "내 계정 (비밀번호 변경)", false)
     );
 

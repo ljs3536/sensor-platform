@@ -122,14 +122,17 @@ public class AnalysisController {
         return res;
     }
 
-    /** 초음파 FFT·dB 스펙트럼 분석을 검증된 {@code packetIds}로 계산한다({@link DspService}). */
+    /**
+     * 초음파 FFT·dB 스펙트럼 분석을 검증된 {@code packetIds}로 계산한다({@link DspService}).
+     * {@code config}(dB 보정)를 보내면 이번 계산에만 쓰고 저장하지 않는다.
+     */
     @PostMapping("/ultrasonic")
     public Map<String, Object> ultrasonic(
             @AuthenticationPrincipal AppUserPrincipal user,
             @RequestBody AnalysisRequest body) {
         List<Long> ids = Values.longList(body.getPacketIds(), "packetIds");
         packets.requirePackets(user, ids, ULTRASONIC_TYPES, MAX_ULTRASONIC_PACKETS);
-        return dsp.ultrasonic(ids);
+        return dsp.ultrasonic(ids, body.getConfig());
     }
 
     // ---------------- 초음파 dB SPL 보정 ----------------
@@ -164,7 +167,10 @@ public class AnalysisController {
         return analysisService.getMemsCorrection();
     }
 
-    /** MEMS 보정 계수 및 {@code g/LSB} 스케일을 검증 후 저장하고 감사 로그를 남긴다(ADMIN 전용). */
+    /**
+     * MEMS 보정 계수 및 {@code g/LSB} 스케일을 검증해 진동 통계 기준의 새 버전으로 저장하고 통계를 다시 집계한다(ADMIN 전용).
+     * 재집계 중이면 409.
+     */
     @PutMapping("/mems-correction")
     public OkResponse putMems(
             @AuthenticationPrincipal AppUserPrincipal user,
