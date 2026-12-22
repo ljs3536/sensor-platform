@@ -74,6 +74,7 @@
 | `PATCH /api/admin/roles/{code}` | 역할 수정 + 캐시 즉시 무효화 + `audit_log` |
 | `DELETE /api/admin/roles/{code}` | 커스텀 역할 삭제 (시스템 역할·할당 사용자 보유 시 거절) + `audit_log` |
 | `GET /api/admin/audit-logs` | 감사 로그 페이지 조회 (`?userId=&mac=&action=&start=&end=&page=&size=`) |
+| `GET /api/admin/quarantine` | ingestor 격리 파일 현황 읽기 전용 조회 (`?limit=` 최근 레코드 수, 기본 20·최대 100) → `{total, bytes, byOp, files[], recent[], sinceStart, dir, retentionDays}`. ingestor 응답 없음 `503 UPSTREAM_ERROR` |
 
 ### 1.3 센서 현황 · 평면도 · 알림 (`/api/site`)
 
@@ -207,6 +208,7 @@
 | `POST /internal/ingestor/logs/clear` | 5초 | 메모리 로그 버퍼 초기화 |
 | `POST /internal/ingestor/command` | **18초 (고정)** | `{action, macs[], payload, retain}` — 최대 100대 병렬 `publish()` 후 단일 15초 마감 내 PUBACK 대기 → `[{mac, ok, error}]` |
 | `POST /internal/ingestor/command/preview` | 5초 | `{sensorType, ...}` → `{payload, bytes, note}` (1024바이트 검증, 전송 안 함) |
+| `GET /internal/ingestor/quarantine` | 10초 | `?limit=1~100` → 격리 파일(`/data/spool/quarantine/quarantine_*.jsonl`) 건수·크기·작업 종류별 건수, 일별 파일 목록, 최근 레코드(긴 문자열은 앞 80자), 자동 삭제 일수 `retentionDays`. 파일은 읽기만 함 |
 | `GET /internal/ingestor/import/csv/status` | 5초 | CSV 가져오기 진행 상태 `{running, phase, done, total, result, error}` |
 | `POST /internal/ingestor/import/csv` | 5초 | `/data/csv` 누적 CSV 일괄 가져오기 시작 (단일 쓰기 큐 경유, 진행 중 `409`) |
 

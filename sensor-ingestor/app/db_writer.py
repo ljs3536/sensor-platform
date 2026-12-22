@@ -52,6 +52,7 @@ _TRANSIENT_SERVER_ERRNOS = frozenset({
     1053,        # ER_SERVER_SHUTDOWN
     1142,        # 테이블 권한 없음
     1146,        # 테이블 없음 (Flyway 마이그레이션 전)
+    1020,        # ER_CHECKREAD (MariaDB 11.8 innodb_snapshot_isolation: 다른 트랜잭션이 먼저 바꿈, 다시 시도하면 됨)
     1205,        # 잠금 대기 시간 초과
     1213,        # 교착 상태
     1290, 1836,  # 읽기 전용 모드
@@ -254,6 +255,7 @@ class DbWriter:
         self._last_reconnect_attempt = 0.0
         self._last_health_check = 0.0
         self._last_spool_attempt = 0.0
+        self._last_quarantine_prune: float | None = None
 
         # 비동기 app_setting (키별 최신 값만 유지)
         self._settings_lock = threading.Lock()
@@ -627,11 +629,25 @@ class DbWriter:
         with self._settings_lock:
             return bool(self._deferred_settings)
 
+    def _prune_quarantine(self) -> None:
+        """`QUARANTINE_RETENTION_DAYS`가 지난 날짜 격리 파일을 지우고 지운 파일을 로그로 남긴다."""
+        try:
+            removed = self.spool.prune_quarantine(self.settings.quarantine_retention_days)
+        except Exception as exc:  # 정리 실패가 쓰기 루프를 멈추면 안 된다
+            logger.warning("quarantine prune failed: %s", exc)
+            return
+        if removed:
+            self._emit_log("INFO", "", f"보관 기간({self.settings.quarantine_retention_days}일)이 지난 격리 파일 {len(removed)}개 삭제: {', '.join(removed)}")
+
     def _writer_loop(self) -> None:
         """단일 DB 쓰기 워커 스레드 메인 루프: 연결 유지 -> 스풀 우선 재적재 -> 큐 작업 순차 처리."""
         self._ensure_writer_conn(force=True)
         while not self._stop_event.is_set() or not self._queue.empty():
             now = time.monotonic()
+            # 0) 기동 직후와 이후 1시간마다 보관 일수가 지난 격리 파일 정리(DB 연결과 무관)
+            if self._last_quarantine_prune is None or (now - self._last_quarantine_prune) >= 3600.0:
+                self._last_quarantine_prune = now
+                self._prune_quarantine()
             # 1) DB 연결 시도 & 대기 스풀 파일 우선 재적재 & 미기록 비동기 설정 반영
             if self._ensure_writer_conn(force=False):
                 if (now - self._last_spool_attempt) >= self.settings.spool_replay_interval_s:

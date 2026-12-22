@@ -804,6 +804,26 @@ export interface StatExclusionList {
 }
 
 /** 누적 CSV 폴더 일괄 가져오기 진행 상태 DTO(`GET /api/import/csv/status`). */
+/** ingestor 격리(quarantine) 파일 현황(`GET /api/admin/quarantine`). */
+export interface QuarantineSummary {
+  dir: string;
+  total: number;
+  bytes: number;
+  byOp: Record<string, number>;
+  files: { name: string; records: number; bytes: number; modifiedAt: string }[];
+  recent: {
+    file: string;
+    op: string;
+    quarantinedAt: string;
+    mac: string;
+    error: string;
+    preview: Record<string, unknown>;
+  }[];
+  sinceStart: number;
+  /** 격리 파일 자동 삭제 일수(0 = 보관). 예전 ingestor는 보내지 않는다. */
+  retentionDays?: number;
+}
+
 export interface CsvStatus {
   running: boolean;
   phase: string;

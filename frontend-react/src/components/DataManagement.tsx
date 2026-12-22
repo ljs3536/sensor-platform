@@ -1,12 +1,13 @@
 /**
  * 관리자 › 데이터 관리 탭(`/admin?tab=data`, ADMIN 전용).
- * - 원본 패킷 보관 기간, ingestor 누적 CSV → DB 일괄 가져오기.
- * - 주요 API: `GET/PUT /api/settings/retention`, `GET /api/import/csv/status`, `POST /api/import/csv`.
+ * - 원본 패킷 보관 기간, ingestor 누적 CSV → DB 일괄 가져오기, 격리 파일 현황(읽기 전용).
+ * - 주요 API: `GET/PUT /api/settings/retention`, `GET /api/import/csv/status`, `POST /api/import/csv`, `GET /api/admin/quarantine`.
  */
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { CsvStatus } from "../api/types";
-import { ErrorBox, useAction, useLoad, usePolling } from "./ui";
+import type { CsvStatus, QuarantineSummary } from "../api/types";
+import { fmtTime } from "../lib/format";
+import { Empty, ErrorBox, useAction, useLoad, usePolling } from "./ui";
 
 /** 데이터 관리 탭: 원본 패킷 보관 일수(0=영구)와 누적 CSV 가져오기(ADMIN 전용). */
 export default function DataManagement() {
@@ -26,6 +27,7 @@ export default function DataManagement() {
     void run(() => api.put("/api/settings/retention", { days: next }), "보관 기간을 저장했습니다.").then(retention.reload);
   };
   return (
+    <>
     <div className="grid two">
       <section className="card">
         <header className="card-head">
@@ -49,6 +51,134 @@ export default function DataManagement() {
       </section>
       <CsvCard />
     </div>
+    <QuarantineCard />
+    </>
+  );
+}
+
+/** 격리 레코드의 작업 종류 표시 이름 */
+const OP_LABEL: Record<string, string> = {
+  packet: "수신 패킷",
+  csv_packet: "CSV 패킷",
+  sensor_config: "센서 설정",
+  app_setting: "전역 설정",
+};
+
+/** 바이트 수를 읽기 쉬운 단위로 바꾼다. */
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * ingestor가 DB에 넣지 못하고 격리한 레코드(`/data/spool/quarantine`) 현황 카드(읽기 전용).
+ * 건수가 0이 아니면 DB 제약·데이터 오류가 있었다는 뜻이므로, 최근 오류 메시지로 원인을 확인한다.
+ */
+function QuarantineCard() {
+  const q = useLoad((signal) => api.get<QuarantineSummary>("/api/admin/quarantine?limit=20", { signal }), []);
+  const s = q.data;
+  return (
+    <section className="card" style={{ marginTop: 16 }}>
+      <header className="card-head">
+        <h2>격리 파일 (DB 저장 실패 레코드)</h2>
+        <button type="button" className="ghost small" onClick={q.reload}>
+          새로고침
+        </button>
+      </header>
+      <ErrorBox error={q.error} onRetry={q.reload} />
+      <p className="hint">
+        DB가 거부한 패킷·설정과 그 오류 메시지를 ingestor 서버의 격리 폴더에 날짜별 파일로 남긴 기록입니다.
+        {s?.retentionDays ? ` ${s.retentionDays}일이 지난 파일은 자동으로 지워집니다.` : ""}
+        <br />
+        <b>패킷은 실시간 CSV에도 저장돼 있으므로, 위의 "누적 CSV 가져오기"를 실행하면 DB에 다시 들어갑니다</b>(이미 있는 패킷은 건너뜀).
+        센서 설정·전역 설정 오류는 해당 화면에서 다시 저장하면 됩니다.
+      </p>
+      {s && (
+        <>
+          <dl className="kv">
+            <dt>전체</dt>
+            <dd>
+              {s.total === 0 ? (
+                <span className="chip on">0건</span>
+              ) : (
+                <span className="chip off">{s.total.toLocaleString()}건</span>
+              )}{" "}
+              · {fmtBytes(s.bytes)} · 파일 {s.files.length}개
+            </dd>
+            <dt>종류별</dt>
+            <dd>
+              {Object.keys(s.byOp).length
+                ? Object.entries(s.byOp)
+                    .map(([op, n]) => `${OP_LABEL[op] ?? op} ${n.toLocaleString()}`)
+                    .join(" · ")
+                : "-"}
+            </dd>
+            <dt>이번 기동 뒤</dt>
+            <dd>{s.sinceStart.toLocaleString()}건</dd>
+            <dt>자동 삭제</dt>
+            <dd>{s.retentionDays ? `${s.retentionDays}일 지난 파일` : "하지 않음"}</dd>
+            <dt>폴더</dt>
+            <dd className="mono small">{s.dir}</dd>
+          </dl>
+          {s.files.length > 0 && (
+            <div className="table-wrap" style={{ marginTop: 10, maxHeight: 180 }}>
+              <table className="data">
+                <thead>
+                  <tr>
+                    <th>파일</th>
+                    <th>건수</th>
+                    <th>크기</th>
+                    <th>마지막 기록</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {s.files.map((f) => (
+                    <tr key={f.name}>
+                      <td className="mono">{f.name}</td>
+                      <td>{f.records.toLocaleString()}</td>
+                      <td>{fmtBytes(f.bytes)}</td>
+                      <td>{fmtTime(f.modifiedAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <h3 style={{ margin: "14px 0 6px" }}>최근 격리 레코드 {s.recent.length ? `(최근 ${s.recent.length}건)` : ""}</h3>
+          {s.recent.length === 0 ? (
+            <Empty>격리된 레코드가 없습니다.</Empty>
+          ) : (
+            <div className="table-wrap" style={{ maxHeight: 360 }}>
+              <table className="data">
+                <thead>
+                  <tr>
+                    <th>시각</th>
+                    <th>종류</th>
+                    <th>MAC</th>
+                    <th>오류</th>
+                    <th>내용(앞부분)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {s.recent.map((r, i) => (
+                    <tr key={`${r.file}-${i}`}>
+                      <td>{fmtTime(r.quarantinedAt)}</td>
+                      <td>{OP_LABEL[r.op] ?? r.op}</td>
+                      <td className="mono">{r.mac || "-"}</td>
+                      <td className="error-text" style={{ whiteSpace: "normal" }}>{r.error}</td>
+                      <td className="mono small" style={{ whiteSpace: "normal", wordBreak: "break-all" }}>
+                        {JSON.stringify(r.preview)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 

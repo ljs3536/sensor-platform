@@ -143,6 +143,8 @@ class TestConnectionErrorClassification(unittest.TestCase):
                     err = pymysql.err.OperationalError
                     self.assertTrue(writer._is_connection_error(err(2013, "Lost connection")))
                     self.assertTrue(writer._is_connection_error(err(1205, "Lock wait timeout")))
+                    # MariaDB 11.8 스냅샷 격리 충돌: 데이터 문제가 아니라 다시 시도하면 되는 오류
+                    self.assertTrue(writer._is_connection_error(err(1020, "Record has changed since last read")))
                     self.assertTrue(writer._is_connection_error(err(1146, "Table doesn't exist")))
                     self.assertTrue(writer._is_connection_error(ConnectionResetError()))
                     # 서버가 살아 있는데 거부한 문장 -> 데이터 오류

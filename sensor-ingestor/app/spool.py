@@ -16,7 +16,8 @@ import json
 import os
 import threading
 import time
-from datetime import datetime
+from collections import Counter, deque
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -189,6 +190,110 @@ class SpoolStore:
                 os.fsync(fp.fileno())
             self._quarantined += 1
             return path
+
+    def quarantine_summary(self, limit: int = 20) -> dict[str, Any]:
+        """`quarantine/` 격리 파일 현황과 최근 격리 레코드를 읽기 전용으로 요약한다(관리자 조회용).
+
+        파일은 지우거나 고치지 않는다. 기록 중인 파일의 반쯤 써진 마지막 줄은 건너뛴다.
+
+        Args:
+            limit: 돌려줄 최근 격리 레코드 수(1~100).
+
+        Returns:
+            `total`(전체 건수), `bytes`(전체 크기), `byOp`(작업 종류별 건수),
+            `files`(일별 파일 목록, 최신순), `recent`(최근 레코드, 최신순),
+            `sinceStart`(이번 기동 뒤 격리 건수), `dir`(격리 폴더 경로).
+        """
+        limit = max(1, min(int(limit), 100))
+        files: list[dict[str, Any]] = []
+        by_op: Counter[str] = Counter()
+        recent: deque[dict[str, Any]] = deque(maxlen=limit)
+        total = 0
+        total_bytes = 0
+        paths = sorted(self.quarantine_dir.glob("quarantine_*.jsonl")) if self.quarantine_dir.is_dir() else []
+        for path in paths:
+            count = 0
+            try:
+                size = path.stat().st_size
+                with open(path, "r", encoding="utf-8", errors="replace") as fp:
+                    for line in fp:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            obj = json.loads(line)
+                        except ValueError:
+                            continue
+                        if not isinstance(obj, dict):
+                            continue
+                        count += 1
+                        op = str(obj.get("op") or "")
+                        by_op[op] += 1
+                        recent.append(self._quarantine_item(obj, path.name))
+            except OSError:
+                continue
+            total += count
+            total_bytes += size
+            files.append({"name": path.name, "records": count, "bytes": size,
+                          "modifiedAt": datetime.fromtimestamp(path.stat().st_mtime, KST).isoformat(timespec="seconds")})
+        files.reverse()
+        return {
+            "dir": str(self.quarantine_dir),
+            "total": total,
+            "bytes": total_bytes,
+            "byOp": dict(by_op),
+            "files": files,
+            "recent": list(reversed(recent)),
+            "sinceStart": self.quarantined_count(),
+        }
+
+    @staticmethod
+    def _quarantine_item(obj: dict[str, Any], file_name: str) -> dict[str, Any]:
+        """격리 레코드 1건을 화면 표시용으로 줄인다(긴 문자열·원본 HEX는 앞부분만)."""
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+
+        def short(v: Any, n: int = 80) -> Any:
+            if isinstance(v, str) and len(v) > n:
+                return v[:n] + f"…(+{len(v) - n})"
+            return v
+
+        preview = {k: short(v) for k, v in list(data.items())[:12] if not isinstance(v, (dict, list))}
+        return {
+            "file": file_name,
+            "op": str(obj.get("op") or ""),
+            "quarantinedAt": str(obj.get("quarantined_at") or ""),
+            "mac": str(data.get("mac") or ""),
+            "error": short(str(obj.get("error") or ""), 300),
+            "preview": preview,
+        }
+
+    def prune_quarantine(self, retention_days: int) -> list[str]:
+        """보관 일수가 지난 날짜 격리 파일(`quarantine_YYYYMMDD.jsonl`)을 지운다.
+
+        격리 파일은 DB 저장 실패의 오류 기록이다. 패킷 원본은 실시간 CSV에도 남아 있어
+        `누적 CSV 가져오기`로 다시 넣을 수 있으므로, 오래된 파일은 자동으로 정리해 무한히 쌓이지 않게 한다.
+
+        Args:
+            retention_days: 오늘(KST)을 포함해 남길 일수. 0 이하이면 아무것도 지우지 않는다.
+
+        Returns:
+            지운 파일 이름 목록.
+        """
+        if retention_days <= 0 or not self.quarantine_dir.is_dir():
+            return []
+        cutoff = (datetime.now(KST) - timedelta(days=retention_days)).strftime("%Y%m%d")
+        removed: list[str] = []
+        with self._lock:
+            for path in sorted(self.quarantine_dir.glob("quarantine_*.jsonl")):
+                stamp = path.stem.removeprefix("quarantine_")
+                if len(stamp) != 8 or not stamp.isdigit() or stamp >= cutoff:
+                    continue
+                try:
+                    path.unlink()
+                    removed.append(path.name)
+                except OSError:
+                    pass
+        return removed
 
     def quarantined_count(self) -> int:
         """이번 프로세스 기동 이후 `quarantine/`에 격리된 누적 레코드 수를 반환한다."""

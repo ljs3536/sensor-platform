@@ -130,6 +130,8 @@ services:
       SPRING_INTERNAL_URL: http://spring-api:8083
       DEDUP_BUCKET_MODE: ${DEDUP_BUCKET_MODE:-day}
       SPOOL_REPLAY_INTERVAL_S: ${SPOOL_REPLAY_INTERVAL_S:-2.0}
+      # 격리 파일(DB 저장 실패 오류 기록) 보관 일수. 지난 날짜 파일은 자동 삭제(0 = 보관). 패킷 원본은 CSV에도 있음
+      QUARANTINE_RETENTION_DAYS: ${QUARANTINE_RETENTION_DAYS:-30}
       PUBACK_DEADLINE_S: ${PUBACK_DEADLINE_S:-15.0}
       # MQTT 영구 세션: 고정 client_id + clean_session=False (재기동 공백 중 QoS1 메시지 브로커 보관)
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-sensor-ingestor}

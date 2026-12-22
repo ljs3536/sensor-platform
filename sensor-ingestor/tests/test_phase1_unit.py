@@ -205,6 +205,50 @@ class TestGroupingAndDedup(unittest.TestCase):
 
 
 class TestSpoolStore(unittest.TestCase):
+    def test_prune_quarantine_by_date(self) -> None:
+        from datetime import datetime, timedelta
+        from app.config import KST
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SpoolStore(Path(tmp))
+            self.assertEqual(store.prune_quarantine(30), [])  # 폴더가 없어도 괜찮다
+            store.quarantine_dir.mkdir(parents=True)
+            today = datetime.now(KST)
+            names = {d: f"quarantine_{(today - timedelta(days=d)).strftime('%Y%m%d')}.jsonl" for d in (0, 29, 30, 31, 90)}
+            for name in names.values():
+                (store.quarantine_dir / name).write_text("{}\n", encoding="utf-8")
+            (store.quarantine_dir / "quarantine_notes.jsonl").write_text("{}\n", encoding="utf-8")  # 날짜가 아닌 이름은 두기
+            self.assertEqual(store.prune_quarantine(0), [])  # 0이면 지우지 않음
+            removed = store.prune_quarantine(30)
+            self.assertEqual(sorted(removed), sorted([names[31], names[90]]))
+            left = sorted(p.name for p in store.quarantine_dir.iterdir())
+            self.assertEqual(left, sorted([names[0], names[29], names[30], "quarantine_notes.jsonl"]))
+
+    def test_quarantine_summary_read_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SpoolStore(Path(tmp))
+            empty = store.quarantine_summary()
+            self.assertEqual((empty["total"], empty["files"], empty["recent"]), (0, [], []))
+            store.quarantine("packet", {"mac": "M1", "payload": "AB" * 100}, "CHECK constraint failed")
+            store.quarantine("sensor_config", {"mac": "M2"}, "bad json")
+            path = store.quarantine("packet", {"mac": "M3"}, "bad date")
+            with open(path, "a", encoding="utf-8") as fp:
+                fp.write('{"op":"packet","data":{"mac":')  # 반쯤 써진 줄은 건너뛴다
+            # 예전 날짜 파일
+            old = store.quarantine_dir / "quarantine_20260101.jsonl"
+            old.write_text('{"op":"app_setting","error":"x","quarantined_at":"2026-01-01T00:00:00","data":{"key":"k"}}\n', encoding="utf-8")
+            before = path.read_bytes()
+            s = store.quarantine_summary(limit=2)
+            self.assertEqual(s["total"], 4)
+            self.assertEqual(s["byOp"], {"app_setting": 1, "packet": 2, "sensor_config": 1})
+            self.assertEqual([f["name"] for f in s["files"]][-1], "quarantine_20260101.jsonl")
+            self.assertEqual(s["files"][0]["records"], 3)
+            self.assertEqual([r["mac"] for r in s["recent"]], ["M3", "M2"])  # 최신순, limit 적용
+            self.assertEqual(s["sinceStart"], 3)
+            full = store.quarantine_summary(limit=10)["recent"]
+            self.assertTrue(full[-1]["op"] == "app_setting")
+            self.assertTrue(full[2]["preview"]["payload"].endswith("…(+120)"))
+            self.assertEqual(path.read_bytes(), before)  # 파일은 바꾸지 않는다
+
     def test_spool_store_crash_safe(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = SpoolStore(Path(tmp), max_records_per_file=2)

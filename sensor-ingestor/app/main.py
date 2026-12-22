@@ -197,6 +197,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"payload": payload, "bytes": len(text.encode("utf-8")) + 1, "note": note}
 
+    @app.get("/internal/ingestor/quarantine", dependencies=[Depends(verify_internal_token)])
+    def internal_quarantine(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+        """`quarantine/` 격리 파일 건수·크기·작업 종류별 건수와 최근 격리 레코드를 읽기 전용으로 반환한다."""
+        out = spool.quarantine_summary(limit)
+        out["retentionDays"] = cfg.quarantine_retention_days
+        return out
+
     @app.get("/internal/ingestor/import/csv/status", dependencies=[Depends(verify_internal_token)])
     def internal_csv_import_status() -> dict[str, Any]:
         """백그라운드 CSV 가져오기 작업의 진행률·결과 및 폴더 스캔 현황을 반환한다."""
