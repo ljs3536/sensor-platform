@@ -6,7 +6,7 @@
 1. 핸드셰이크: 미로그인 401 · 조작 권한 없는 계정 403 · 다른 출처(Origin) 거절
 2. 권한이 다른 두 사용자 동시 접속: 운영자(그룹 A)는 다른 그룹 MAC을 어떤 메시지에서도 보지 못한다. 관리자는 둘 다.
 3. 구독(subscribe): 허용 MAC은 그래프(graph/state) 수신, 다른 그룹 MAC 구독은 FORBIDDEN_MAC
-4. 로그아웃하면 60초 안에 소켓이 닫힌다(HTTP 세션 확인 주기)
+4. 로그아웃하면 그 세션의 소켓이 바로(3초 안) 4401로 닫힌다(로그아웃 시 즉시 재확인)
 5. spring-api 중지 중에도 ingestor 수집·저장 계속, 재기동 후 이벤트 푸시 자동 복구
 """
 
@@ -36,6 +36,7 @@ from _verify_common import (
     step,
     ultra_packets,
     wait_until,
+    SPRING_CONTAINER,
 )
 
 C1, C2 = "TESTPCU1", "TESTPCU2"
@@ -102,7 +103,7 @@ async def closed_after_logout(op: Client, relogin: Client) -> float:
         await asyncio.get_running_loop().run_in_executor(None, lambda: expect(op.call("POST", "/api/auth/logout"), 200, what="로그아웃"))
         try:
             while True:
-                await asyncio.wait_for(ws.recv(), timeout=90)
+                await asyncio.wait_for(ws.recv(), timeout=10)
         except websockets.exceptions.ConnectionClosed as exc:
             assert exc.rcvd is not None and exc.rcvd.code == 4401, f"닫힘 코드 4401 예상, 실제 {exc.rcvd}"
             return time.monotonic() - t0
@@ -177,18 +178,19 @@ def main() -> int:
 
     step("4. 로그아웃 시 소켓 종료")
     took = asyncio.run(closed_after_logout(op, admin))
-    ok(f"로그아웃 {took:.0f}초 뒤 4401로 닫힘")
+    assert took < 3.0, f"로그아웃 뒤 소켓이 바로 닫히지 않음: {took:.1f}초"
+    ok(f"로그아웃 {took:.2f}초 뒤 4401로 닫힘")
 
     step("5. spring-api 중지 중 수집 지속 · 재기동 후 푸시 복구")
     before = int(db_query(f"SELECT COUNT(*) FROM packet WHERE mac='{C1}'"))
-    subprocess.run(["docker", "stop", "sensor-spring-api"], check=True, capture_output=True)
+    subprocess.run(["docker", "stop", SPRING_CONTAINER], check=True, capture_output=True)
     try:
         publish(ultra_packets(C1, 3, 74000))
         wait_until("중지 중 저장", lambda: int(db_query(f"SELECT COUNT(*) FROM packet WHERE mac='{C1}'")) == before + 3)
         failures = ingestor_health()["live_push"]["failures"]
         assert failures >= 1, "푸시 실패를 기록하고 버려야 한다"
     finally:
-        subprocess.run(["docker", "start", "sensor-spring-api"], check=True, capture_output=True)
+        subprocess.run(["docker", "start", SPRING_CONTAINER], check=True, capture_output=True)
     wait_until("spring-api 복귀", lambda: urllib.request.urlopen(f"{SPRING_URL}/api/health/ready", timeout=3).status == 200, 120)
     sent0 = ingestor_health()["live_push"]["sent"]
     publish(ultra_packets(C1, 1, 75000))

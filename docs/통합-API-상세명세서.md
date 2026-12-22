@@ -49,7 +49,7 @@
 | `GET /api/health/ready` | 공개 | MariaDB 연결 포함 준비 상태 확인 (`200` / `503`) |
 | `GET /api/auth/csrf` | 공개 | CSRF 토큰 발급 및 `XSRF-TOKEN` 쿠키 초기화 (`{token, headerName}`) |
 | `POST /api/auth/login` | 공개 | `{username, password}` 로그인. 5회 연속 실패 시 15분 잠금 + `audit_log` |
-| `POST /api/auth/logout` | 로그인 | 세션 무효화 + `audit_log` |
+| `POST /api/auth/logout` | 로그인 | 세션 무효화 + `audit_log` + 이 세션의 수신 모니터 WebSocket 즉시 종료(`4401`, 같은 사용자의 다른 로그인 세션은 유지) |
 | `GET /api/auth/me` | 로그인 | `{id, username, displayName, role, roleName, isAdmin, canOperate, allowedPages[], groups[], allMacs}` |
 | `POST /api/auth/password` | 로그인 | `{currentPassword, newPassword}` 본인 비밀번호 변경(현재 세션 외 타 세션 즉시 만료). 화면: 내 계정(`/account`, 로그인 사용자 누구나) |
 | `GET /api/settings/retention` | `ADMIN` | 원본 `packet` 보관 기간(`days`, 기본 180, 0=영구) 조회 |
@@ -112,7 +112,7 @@
 
 | 메서드 · 경로 | 권한 | 설명 |
 | --- | :---: | --- |
-| `WS /ws/monitor` | `ADMIN`, `OPERATOR` | **실시간 모니터 WebSocket 허브 (Phase C).** 핸드셰이크 시 세션·`monitor` 페이지·허용 MAC 바인딩. 클라이언트→서버: `subscribe {mac, viewOptions}`, `ping`. 서버→클라이언트: `snapshot`, `chip`(전체 허용 MAC 경량 갱신), `graph`(구독 MAC 전용 Java DSP/dB 변환 결과), `log`, `broker`. 백프레셔 시 오래된 `graph` 드롭. 권한·세션 변경(`AccessChangedEvent`) 시 다음 250ms 회차에 즉시 반영하며 세션 만료는 `4401`, `monitor` 권한 회수는 `4403`으로 종료 |
+| `WS /ws/monitor` | `ADMIN`, `OPERATOR` | **실시간 모니터 WebSocket 허브 (Phase C).** 핸드셰이크 시 세션·`monitor` 페이지·허용 MAC 바인딩. 클라이언트→서버: `subscribe {mac, viewOptions}`, `ping`. 서버→클라이언트: `snapshot`, `chip`(전체 허용 MAC 경량 갱신), `graph`(구독 MAC 전용 Java DSP/dB 변환 결과), `log`, `broker`. 백프레셔 시 오래된 `graph` 드롭. 권한·세션 변경·로그아웃(`AccessChangedEvent`) 시 다음 250ms 회차에 즉시 반영하며 세션 만료는 `4401`, `monitor` 권한 회수는 `4403`으로 종료 |
 | `GET /api/monitor/state` | `ADMIN`, `OPERATOR` | WS 초기/폴백용 상태 스냅샷 조회 (허용 MAC 필터링 + 선택 MAC Java DSP/dB 그래프 포함) |
 | `GET /api/monitor/view` | `ADMIN`, `OPERATOR` | 사용자별 실시간 진동 그래프 변환 옵션 조회 (`app_setting` `monitor_view.{userId}`) |
 | `POST /api/monitor/view` | `ADMIN`, `OPERATOR` | `{options}` — 실시간 진동 그래프 단위·창·필터·보정·PSD·로그 축 옵션 저장 (Java 검증) |

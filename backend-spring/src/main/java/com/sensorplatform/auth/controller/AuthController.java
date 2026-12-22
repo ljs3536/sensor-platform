@@ -9,10 +9,12 @@ import com.sensorplatform.common.dto.OkResponse;
 import com.sensorplatform.common.error.ApiException;
 import com.sensorplatform.common.security.AppUserPrincipal;
 import com.sensorplatform.system.service.AuditService;
+import com.sensorplatform.user.event.AccessChangedEvent;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import java.util.Map;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.context.SecurityContext;
@@ -38,11 +40,14 @@ public class AuthController {
     private final AuthService authService;
     private final SecurityContextRepository securityContextRepository;
     private final AuditService auditService;
+    private final ApplicationEventPublisher events;
 
-    public AuthController(AuthService authService, SecurityContextRepository securityContextRepository, AuditService auditService) {
+    public AuthController(AuthService authService, SecurityContextRepository securityContextRepository, AuditService auditService,
+                          ApplicationEventPublisher events) {
         this.authService = authService;
         this.securityContextRepository = securityContextRepository;
         this.auditService = auditService;
+        this.events = events;
     }
 
     /** SPA 클라이언트가 요청 헤더({@code X-XSRF-TOKEN})에 실을 CSRF 토큰 값을 반환한다. */
@@ -77,7 +82,11 @@ public class AuthController {
         return authService.me(principal);
     }
 
-    /** 현재 HTTP 세션을 무효화하고 {@code SecurityContext}를 비워 로그아웃 처리한다. */
+    /**
+     * 현재 HTTP 세션을 무효화하고 {@code SecurityContext}를 비워 로그아웃 처리한다.
+     * 이 세션으로 열려 있던 수신 모니터 WebSocket이 60초 주기 확인을 기다리지 않고 바로(4401) 닫히도록
+     * 세션을 지운 뒤 해당 사용자의 실시간 세션 재확인을 요청한다(같은 사용자의 다른 로그인 세션은 그대로 유지).
+     */
     @PostMapping("/logout")
     public OkResponse logout(@AuthenticationPrincipal AppUserPrincipal user, HttpServletRequest req) {
         auditService.record(user, "LOGOUT", "", Map.of(), req);
@@ -86,6 +95,9 @@ public class AuthController {
             session.invalidate();
         }
         SecurityContextHolder.clearContext();
+        if (user != null) {
+            events.publishEvent(AccessChangedEvent.ofUser(user.getUsername()));
+        }
         return OkResponse.success();
     }
 

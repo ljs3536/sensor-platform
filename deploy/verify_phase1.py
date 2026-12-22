@@ -1,10 +1,10 @@
 """Phase 1 통합 검증 및 장애 주입(Fault Injection) 자동화 스크립트.
 
 검증 항목 (docs/통합-아키텍처-설계안.md Phase 1 완료 기준 + DDL 보완사항):
-  0. MariaDB 11 스키마(25개 테이블), KST 타임존(+09:00), STRICT_TRANS_TABLES,
+  0. MariaDB 11 스키마(V1~V9 31개 테이블: 문서 기준 30개 + 보조 stat_recompute), KST 타임존(+09:00), STRICT_TRANS_TABLES,
      ascii_bin 소문자 MAC CHECK 거부, 단일 테이블 보관 DELETE 문법 검증
   1. X-Internal-Token 인증, 실시간 진동(PIEZO/ADXL 3축 세트)·초음파 수집,
-     초음파 numpy dB SPL 계산, 진동 latest_frame HEX, 다중 MAC(20대) 병렬 PUBACK 명령,
+     초음파 최신 원본 HEX, 진동 latest_frame HEX, 다중 MAC(20대) 병렬 PUBACK 명령,
      초음파 MODE 1 retain 2건 수신 후 자동 삭제, 중복 패킷 무시, CSV 재가져오기 중복 0건
   2. [장애 주입 1] MariaDB 중지 중 30건 수신 -> 스풀 적재 -> MariaDB 기동 -> 자동 재적재
      (유실 0건, 중복 0건, received_at 원본 시각 유지)
@@ -130,13 +130,14 @@ def publish_qos1(client: mqtt.Client, topic: str, payload: dict[str, Any] | byte
 
 
 def verify_db_schema_and_rules() -> None:
-    step("0. MariaDB 11 스키마(25개 테이블) · KST · STRICT · ascii_bin CHECK 검증")
+    step("0. MariaDB 11 스키마(31개 테이블) · KST · STRICT · ascii_bin CHECK 검증")
     tables_out = db_query(
         f"SELECT COUNT(*) FROM information_schema.tables "
         f"WHERE table_schema = '{DB_NAME}' AND table_name <> 'flyway_schema_history'"
     )
     table_count = int(tables_out)
-    assert table_count == 25, f"테이블 개수 불일치: expected 25, got {table_count}"
+    # V1 25개 + V2 app_role + V3 worker_heartbeat + V4 device_active_model + V5 stat_exclusion·stat_recompute + V9 app_role_page
+    assert table_count == 31, f"테이블 개수 불일치: expected 31, got {table_count}"
     print(f"  OK: 테이블 {table_count}개 생성 확인 (flyway_schema_history 제외)")
 
     tz_mode = db_query("SELECT CONCAT(@@session.time_zone, '|', @@sql_mode)")
@@ -225,14 +226,15 @@ def verify_ingestion_commands_and_dedup() -> None:
         assert adxl_sets == "1\t15", f"ADXL 세트 묶기 또는 sample_rate 오류: {adxl_sets}"
         print("  OK: PIEZO/ADXL 3축 세트 묶기(set_no=1, sample_rate=15) 및 초음파 수집 확인")
 
-        # 소문자 MAC으로 들어온 초음파 패킷이 대문자 정규화 + numpy dB SPL 계산 확인
+        # 소문자 MAC으로 들어온 초음파 패킷이 대문자 MAC으로 정규화돼 최신 원본 HEX가 보관되는지 확인
+        # (Phase D4부터 dB SPL 환산·다운샘플링은 Spring Java DSP가 하고, ingestor는 원본 HEX만 넘긴다)
         _, st_ultra = http_json("GET", "/internal/ingestor/state?device=TESTP1ULTRA01")
         lu = st_ultra.get("latest_ultrasonic")
-        assert lu and len(lu["x"]) == 320 and len(lu["db_y"]) == 320, "초음파 numpy dB SPL 누락"
+        assert lu and lu.get("kind") == "ultrasonic" and lu.get("sensor_data_hex"), f"초음파 최신 원본 HEX 누락: {lu}"
         _, st_vibe = http_json("GET", "/internal/ingestor/state?device=TESTP1ADXL01")
         lf = st_vibe.get("latest_frame")
         assert lf and lf["sensorType"] == "ADXL" and len(lf["frames"]) == 3, f"진동 latest_frame 오류: {lf}"
-        print("  OK: 초음파 실시간 M·dB SPL 및 진동 latest_frame(3축 HEX) 확인")
+        print("  OK: 초음파 최신 원본 HEX 및 진동 latest_frame(3축 HEX) 확인")
 
         # 중복 패킷 재발행 -> 건수 증가 없어야 함
         publish_qos1(pub, "D/TESTP1ULTRA01", {

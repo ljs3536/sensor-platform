@@ -1,12 +1,12 @@
 # 통합 센서 플랫폼 DB DDL 설계서 (MariaDB 11 · Phase A~F 최종 기준)
 
-> **기준:** [통합-아키텍처-설계안.md](통합-아키텍처-설계안.md) · [통합-설계-보완사항.md](통합-설계-보완사항.md) (MariaDB 11 · `utf8mb4_unicode_ci` · MAC `ascii_bin` · `DATETIME(3)` KST 세션 강제 · Flyway `V1`~`V5` 단일 관리 · 단일 테이블 + 보관기간 배치 삭제).  
-> **구성:** 총 **30개 테이블** (`V1__init.sql` 25개 + `V2__roles.sql` `app_role` + `V3__worker_heartbeat.sql` `worker_heartbeat` + `V4__ai_multidomain.sql` `device_active_model` + `V5__stat_exclusion.sql` `stat_exclusion` + `V9__app_role_page.sql` `app_role_page`) — 인증·역할·그룹권한·감사(7) + Spring Session(2) + 공통 장치·수신·평면도·상태(8) + 진동 통계·통계 제외(5) + 멀티도메인 AI·초음파 통계(6) + 통합 워커 커서·생존 신호(2).  
-> **Excel 명세서:** [통합-DB-명세서.xlsx](통합-DB-명세서.xlsx) (29개 테이블 · 전체 컬럼 · 인덱스/제약조건 · 테이블 쓰기 소유권 매트릭스 포함)
+> **기준:** [통합-아키텍처-설계안.md](통합-아키텍처-설계안.md) · [통합-설계-보완사항.md](통합-설계-보완사항.md) (MariaDB 11 · `utf8mb4_unicode_ci` · MAC `ascii_bin` · `DATETIME(3)` KST 세션 강제 · Flyway `V1`~`V9` 단일 관리 · 단일 테이블 + 보관기간 배치 삭제).  
+> **구성:** 총 **31개 테이블** (`V1__init.sql` 25개 + `V2__roles.sql` `app_role` + `V3__worker_heartbeat.sql` `worker_heartbeat` + `V4__ai_multidomain.sql` `device_active_model` + `V5__stat_exclusion.sql` `stat_exclusion`·`stat_recompute` + `V9__app_role_page.sql` `app_role_page`) — 인증·역할·그룹권한·감사(7) + Spring Session(2) + 공통 장치·수신·평면도·상태(8) + 진동 통계·통계 제외(6) + 멀티도메인 AI·초음파 통계(6) + 통합 워커 커서·생존 신호(2).  
+> **Excel 명세서:** [통합-DB-명세서.xlsx](통합-DB-명세서.xlsx) (31개 테이블 · 전체 컬럼 · 인덱스/제약조건 · 테이블 쓰기 소유권 매트릭스 포함)
 
 ---
 
-## 1. 테이블 목록 요약 (총 30개)
+## 1. 테이블 목록 요약 (총 31개)
 
 | 도메인 | 테이블 수 | 테이블 목록 | 핵심 역할 |
 | --- | :-: | --- | --- |
@@ -14,7 +14,7 @@
 | **세션 저장소** | 2 | `SPRING_SESSION`, `SPRING_SESSION_ATTRIBUTES` | Spring Session JDBC (`initialize-schema=never`, Flyway 관리) |
 | **공통 장치·수신·설정** | 4 | `device`, `packet`, `sensor_config`, `app_setting` | 진동·초음파 통합 MAC 명부, 불변 원본 HEX(`inserted_at`·`dedup_key`), 설정 JSON, 전역 설정 |
 | **센서 현황·평면도** | 4 | `floor_plan`, `sensor_placement`, `site_state`, `site_state_history` | 평면도, 배치(`mac` 단일 PK), 현재 상태(진동 ISO+AI 이중 알람), 변화 이력 + 조치 메모(`ack_note`) |
-| **진동 통계·통계 제외** | 5 | `stat_profile`, `measurement`, `srss_limit`, `stat_meta`, **`stat_exclusion`** | ISO 20816-3 기준 버전, 1시간 SRSS 통계, MAC별 평가 구간, 집계 메타, **이상치·점검·센서 이동 통계 제외 규칙(`V5`)** |
+| **진동 통계·통계 제외** | 6 | `stat_profile`, `measurement`, `srss_limit`, `stat_meta`, **`stat_exclusion`**, **`stat_recompute`** | ISO 20816-3 기준 버전, 1시간 SRSS 통계, MAC별 평가 구간, 집계 메타, **이상치·점검·센서 이동 통계 제외 규칙 및 부분 재집계 대기열(`V5`)** |
 | **멀티도메인 AI·초음파 통계** | 6 | `ai_model`, `ai_model_packet`, `ai_infer`, **`device_active_model`**, `ultra_stat`, `ultra_stat_meta` | **초음파·진동 멀티도메인 모델(`V4` 확장)**, 학습 패킷/3축 세트 고정, 추론 이력(`detail_json`), **장치별 도메인 활성 모델(`V4`)**, 초음파 1시간 통계·메타 |
 | **통합 워커 커서·생존 신호** | 2 | `worker_cursor`, `worker_heartbeat` | 자동 추론(`auto_infer_ultra`·`auto_infer_vib`)·통계 마지막 처리 `packet.id` 커서, 백그라운드 작업 생존 신호(`V3`, 감시 중단 판정) |
 
