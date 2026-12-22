@@ -1,6 +1,6 @@
-# 통합 센서 플랫폼 API 상세 명세서 (Phase A~F 최종 기준)
+# 통합 센서 플랫폼 API 상세 명세서
 
-> **기준:** [통합-아키텍처-설계안.md](통합-아키텍처-설계안.md) · [통합-DB-DDL-설계서.md](통합-DB-DDL-설계서.md) · [통합-설계-보완사항.md](통합-설계-보완사항.md)  
+> **기준:** [통합-아키텍처-설계안.md](통합-아키텍처-설계안.md) · [통합-DB-DDL-설계서.md](통합-DB-DDL-설계서.md)  
 > **Excel 명세서:** [통합-API-상세명세서.xlsx](통합-API-상세명세서.xlsx)  
 > - **Part 1 (외부 REST + WebSocket API):** `React + Vite SPA` ↔ `spring-api` (유일한 외부 진입점, HttpOnly JDBC 세션 + CSRF)  
 > - **Part 2 (내부 HTTP API):** `spring-api` ↔ `sensor-ai` (순수 AI · DB 미접근) / `sensor-ingestor` (순수 수집·명령·메타 푸시), Docker 내부망 전용 `X-Internal-Token` 필수
@@ -103,7 +103,7 @@
 | `PATCH /api/devices/{mac}/kind-view` | `ADMIN` | 진동/초음파 종류별 표시 설정(`kind_view`) 저장 |
 | `PUT /api/devices/{mac}/srss-limit` | `ADMIN` | MAC별 진동 평가 구간(양호·주의·위험 mm/s RMS) 저장 |
 | `PUT /api/devices/{mac}/active-model` | `ADMIN`, `OPERATOR`(할당 MAC) | `{sensorDomain?: "ultrasonic" \| "vibration", autoInferEnabled?, activeModelId}` — `device_active_model` 갱신 (`activeModelId=null` 시 해당 도메인 기본 모델 복귀) |
-| `POST /api/devices/{mac}/stats-reset` | `ADMIN`, `OPERATOR`(할당 MAC, `settings.devices` 권한) | **센서 이동 초기화 (Phase F):** `{endAt?, memo?}` → `stat_exclusion(scope='range', start_at=NULL, end_at=기준시각, reason='relocated')` 등록 + 해당 MAC 영향 버킷 부분 재집계 + `audit_log` |
+| `POST /api/devices/{mac}/stats-reset` | `ADMIN`, `OPERATOR`(할당 MAC, `settings.devices` 권한) | **센서 이동 초기화:** `{endAt?, memo?}` → `stat_exclusion(scope='range', start_at=NULL, end_at=기준시각, reason='relocated')` 등록 + 해당 MAC 영향 버킷 부분 재집계 + `audit_log` |
 | `GET /api/devices/{mac}/photo` | 전체 | MAC 권한 검증 후 센서 사진 서빙 (미허용 시 `403`) |
 | `PUT /api/devices/{mac}/photo` | `ADMIN` | 센서 사진 업로드 (15MB 제한) |
 | `DELETE /api/devices/{mac}/photo` | `ADMIN` | 센서 사진 삭제 |
@@ -112,7 +112,7 @@
 
 | 메서드 · 경로 | 권한 | 설명 |
 | --- | :---: | --- |
-| `WS /ws/monitor` | `ADMIN`, `OPERATOR` | **실시간 모니터 WebSocket 허브 (Phase C).** 핸드셰이크 시 세션·`monitor` 페이지·허용 MAC 바인딩. 클라이언트→서버: `subscribe {mac, viewOptions}`, `ping`. 서버→클라이언트: `snapshot`, `chip`(전체 허용 MAC 경량 갱신), `graph`(구독 MAC 전용 Java DSP/dB 변환 결과), `log`, `broker`. 백프레셔 시 오래된 `graph` 드롭. 권한·세션 변경·로그아웃(`AccessChangedEvent`) 시 다음 250ms 회차에 즉시 반영하며 세션 만료는 `4401`, `monitor` 권한 회수는 `4403`으로 종료 |
+| `WS /ws/monitor` | `ADMIN`, `OPERATOR` | **실시간 모니터 WebSocket 허브.** 핸드셰이크 시 같은 오리진·로그인 세션·(`ADMIN` 또는 `OPERATOR` + `monitor` 페이지 권한) 확인 후 허용 MAC 바인딩. **클라이언트→서버:** `subscribe {mac}`(허용 밖 MAC은 `{"type":"error","code":"FORBIDDEN_MAC"}`), `view`(서버에 저장된 사용자별 분석 옵션으로 그래프 재계산 요청), `ping`→`pong`. **서버→클라이언트:** `state`(`GET /api/monitor/state`와 같은 전체 상태 — 접속·구독·브로커/설정 변경 시와 15초마다, 최소 1초 간격), `events`(MAC 칩 요약+로그 묶음, 세션별 250ms 단위), `graph`(구독 MAC의 그래프 필드만), `unavailable`(ingestor 응답 없음). 세션별 송신 버퍼 512KB를 넘으면 그 메시지를 버림. 허용 MAC은 30초, HTTP 세션은 60초마다 다시 확인하고, 권한·세션 변경·로그아웃(`AccessChangedEvent`)은 다음 250ms 회차에 즉시 반영: 세션 없음 `4401`, `monitor` 권한 회수 `4403`으로 종료 |
 | `GET /api/monitor/state` | `ADMIN`, `OPERATOR` | WS 초기/폴백용 상태 스냅샷 조회 (허용 MAC 필터링 + 선택 MAC Java DSP/dB 그래프 포함) |
 | `GET /api/monitor/view` | `ADMIN`, `OPERATOR` | 사용자별 실시간 진동 그래프 변환 옵션 조회 (`app_setting` `monitor_view.{userId}`) |
 | `POST /api/monitor/view` | `ADMIN`, `OPERATOR` | `{options}` — 실시간 진동 그래프 단위·창·필터·보정·PSD·로그 축 옵션 저장 (Java 검증) |
@@ -134,7 +134,7 @@
 | `POST /api/analysis/vibration/export` | 전체 | `{groups[][], options}` — CSV 4종 + 설정 JSON ZIP(`contentBase64`) 생성 + `audit_log`(`ANALYSIS_EXPORT`) |
 | `POST /api/analysis/ultrasonic` | 전체 | `{packetIds[], config?}` — MAC 권한 검증 후 **Java DSP 엔진**으로 M·추정 dB SPL 계산. `config`(`{offset_db, corrections}`)는 이번 계산에만 쓰는 임시 보정이며 저장하지 않음 |
 | `GET /api/analysis/ultrasonic-db` | 전체 | 초음파 dB SPL 환산 보정 설정 조회 |
-| `PUT /api/analysis/ultrasonic-db` | `ADMIN` | Java 검증·정규화 저장 → `StatsScheduler` 초음파 통계 재집계 트리거 (Ingestor 리로드 불필요). 재집계 중이면 `409 STATS_REBUILDING` |
+| `PUT /api/analysis/ultrasonic-db` | `ADMIN` | Java 검증·정규화 저장 → `StatsJob` 초음파 통계 재집계 트리거 (Ingestor 리로드 불필요). 재집계 중이면 `409 STATS_REBUILDING` |
 | `GET /api/analysis/mems-correction` | 전체 | MEMS 보정 JSON 및 스케일 조회(활성 `stat_profile` 값) |
 | `PUT /api/analysis/mems-correction` | `ADMIN` | `{correction?, gPerLsb?}` — 검증 후 활성 `stat_profile`에서 MEMS 값만 바꾼 **새 버전을 만들어 활성화**하고 진동 통계 재집계(`statsRebuildStarted`). 재집계 중이면 `409 STATS_REBUILDING` |
 
@@ -169,12 +169,12 @@
 | `GET /api/stats/ultrasonic/baseline` | 전체 | 초음파 ΔdB 기준 기간 설정 조회 |
 | `PUT /api/stats/ultrasonic/baseline` | `ADMIN`, `OPERATOR` | 초음파 ΔdB 기준 기간 일수(`ADMIN`) 또는 센서별 초기화(`OPERATOR` 할당 MAC) |
 | `GET /api/stats/vibration/profiles` | 전체 | 진동 통계 계산 기준(`stat_profile`) 이력·활성 버전 조회 |
-| `POST /api/stats/vibration/profiles` | `ADMIN` | `{settings, note}` — Java 검증 통과 시 새 버전 INSERT + 즉시 활성화 후 `StatsScheduler` 진동 재집계 트리거 → `201` (재집계 중이면 `409 STATS_REBUILDING`) |
-| `POST /api/stats/rebuild` | `ADMIN` | `{target: "vibration" \| "ultrasonic" \| "all"}` → Spring `StatsScheduler` 비동기 전체 재집계 트리거 (`202` / `409`) |
-| `GET /api/stats/exclusions` | 전체 | **통계 제외 규칙 목록 조회 (Phase F):** `?mac=` (할당 MAC 필터, 최신 500건) → `{items, pendingBuckets}` |
-| `GET /api/stats/exclusions/packet/{packetId}` | 전체 | **패킷 제외 상태 (Phase F):** 그 패킷을 통계에서 빼고 있는 규칙(기간·단건·세트) → `{packetId, excluded, items}` |
-| `POST /api/stats/exclusions` | `ADMIN`, `OPERATOR`(할당 MAC, `stats.*`·`analysis`·`settings.devices` 중 하나) | **통계 제외 규칙 등록 (Phase F):** `{mac, scope: "range"\|"packet"\|"set", startAt?, endAt?, packetId?, setKey?, reason, memo?}` (range는 [startAt, endAt), 하나 이상 필수 · packet은 MAC을 패킷에서 · 대상 없음 400 · 같은 단건/세트 중복 409) → `201 {id, rule, targetPackets, buckets}`, 저장 즉시 영향 `(mac, hour)` 버킷 부분 재계산 트리거 + `audit_log` |
-| `DELETE /api/stats/exclusions/{id}` | `ADMIN`, `OPERATOR`(할당 MAC, `stats.*`·`analysis`·`settings.devices` 중 하나) | **통계 제외 규칙 복원·삭제 (Phase F):** 규칙 삭제 후 영향 `(mac, hour)` 버킷 부분 재계산(원본 통계 즉시 복원) + `audit_log` |
+| `POST /api/stats/vibration/profiles` | `ADMIN` | `{settings, note}` — Java 검증 통과 시 새 버전 INSERT + 즉시 활성화 후 `StatsJob` 진동 재집계 트리거 → `201` (재집계 중이면 `409 STATS_REBUILDING`) |
+| `POST /api/stats/rebuild` | `ADMIN` | `{target: "vibration" \| "ultrasonic" \| "all"}` → Spring `StatsJob` 비동기 전체 재집계 트리거 (`202` / `409`) |
+| `GET /api/stats/exclusions` | 전체 | **통계 제외 규칙 목록 조회:** `?mac=` (할당 MAC 필터, 최신 500건) → `{items, pendingBuckets}` |
+| `GET /api/stats/exclusions/packet/{packetId}` | 전체 | **패킷 제외 상태:** 그 패킷을 통계에서 빼고 있는 규칙(기간·단건·세트) → `{packetId, excluded, items}` |
+| `POST /api/stats/exclusions` | `ADMIN`, `OPERATOR`(할당 MAC, `stats.*`·`analysis`·`settings.devices` 중 하나) | **통계 제외 규칙 등록:** `{mac, scope: "range"\|"packet"\|"set", startAt?, endAt?, packetId?, setKey?, reason, memo?}` (range는 [startAt, endAt), 하나 이상 필수 · packet은 MAC을 패킷에서 · 대상 없음 400 · 같은 단건/세트 중복 409) → `201 {id, rule, targetPackets, buckets}`, 저장 즉시 영향 `(mac, hour)` 버킷 부분 재계산 트리거 + `audit_log` |
+| `DELETE /api/stats/exclusions/{id}` | `ADMIN`, `OPERATOR`(할당 MAC, `stats.*`·`analysis`·`settings.devices` 중 하나) | **통계 제외 규칙 복원·삭제:** 규칙 삭제 후 영향 `(mac, hour)` 버킷 부분 재계산(원본 통계 즉시 복원) + `audit_log` |
 | `GET /api/import/csv/status` | `ADMIN` | CSV 일괄 가져오기 진행 상태 |
 | `POST /api/import/csv` | `ADMIN` | 누적 CSV(`source='csv'`) DB 가져오기 시작 (`ingestor` 단일 쓰기 큐 경유) |
 
@@ -182,14 +182,14 @@
 
 ## Part 2. 내부 HTTP API (Docker 내부망 전용 · `X-Internal-Token` 필수)
 
-> **Phase D4 이후 핵심 변화:** 기존 `sensor-compute-ai`의 `/internal/compute/*`(7개)와 `/internal/stats/*`(2개)는 모두 `spring-api` 내부 Java 엔진으로 통합되어 제거되었다. `sensor-ai`는 DB에 연결하지 않으며 **특징 배열 입력 ↔ 모델 파일/추론 점수 출력**만 처리한다.
+> **참고:** 신호처리·통계 계산은 모두 `spring-api` 내부 Java 엔진이 하므로 내부 계산 API는 없다. `sensor-ai`는 DB에 연결하지 않으며 **특징 배열 입력 ↔ 모델 파일/추론 점수 출력**만 처리한다.
 
 ### 2.1 `spring-api` → `sensor-ai` (`http://sensor-ai:8000`, 총 7개)
 
 | 메서드 · 경로 | 타임아웃 | 요청 / 응답 계약 |
 | --- | :---: | --- |
 | `GET /health/live` | 3초 | `200 {ok: true}` |
-| `GET /health/ready` | 4초 | `200` / `503` `{ok, engines: ["ultra_cnn_protonet", "vib_spectral_ae", "vib_feature_oc"], infer_workers: {alive, total}, train_workers: {alive, total}, active_train}` *(DB 무관)* |
+| `GET /health/ready` | 4초 | `200` / `503` `{ok, engines: ["ultra_cnn_protonet", "vib_protonet", "ultra_hoko", "vib_hoko"], infer_workers: {alive, total}, train_workers: {alive, total}, active_train}` *(DB 무관)* |
 | `POST /internal/ai/infer` | 60초 | 요청 `{modelId, fileKey, sensorDomain, modelArch, features[], featureMeta?}` (단건·배치 지원, `float32` 특징 배열 또는 `inputMode="wave"` 옵션) → `{ok, results: [{score, detail}]}` 반환 *(DB 미기록, Spring이 `ai_infer` 기록)* |
 | `POST /internal/ai/train` | 15초 | 요청 `{modelId, fileKey, sensorDomain, sensorSubtype, modelArch, features[] \| featuresBase64, params, preprocessConfig}` → 큐 등록 후 즉시 **`202 {ok: true, accepted: true}`** 반환 |
 | `GET /internal/ai/train/{modelId}` | 5초 | 학습 진행률 및 완료 결과 조회 `{status: "training"\|"ready"\|"failed"\|"canceled", progress, elapsedSec, scoreMin, scoreMax, scoreMean, threshold, trainScores[], featureMeta, error}` → 완료 시 Spring이 `ai_model`에 반영 |
@@ -216,4 +216,4 @@
 
 | 메서드 · 경로 | 타임아웃 | 요청 / 응답 계약 |
 | --- | :---: | --- |
-| `POST /internal/monitor/push` | 2초 | **Phase C 실시간 스트림 브리지 (`X-Internal-Token`).** DB 커밋 완료된 패킷의 경량 메타 `{type: "packet"\|"log"\|"broker", packetId?, mac?, sensorType?, receivedAt?, battery?, seq?, setKey?, log?, broker?}`를 비동기 푸시. Spring 응답 실패·타임아웃 시 Ingestor는 드롭하고 수집·저장에 영향 없음 |
+| `POST /internal/live/events` | 1초 | **실시간 모니터 이벤트 브리지 (`X-Internal-Token`).** ingestor가 **DB 저장 전, 수신 시점에** 경량 이벤트 배열(최대 200건 묶음)을 비동기 푸시. 종류: `packet {mac, sensorType, axis, seq, battery, at, count, last, messages, graph}`(`graph=true`면 그 MAC의 그래프 원본이 갱신됨 — Spring이 구독 중일 때만 `GET /internal/ingestor/state?device=`로 가져와 변환, 최소 0.7초 간격), `log`, `broker`, `config {mac}`. 크기 제한 큐 1,000건, 실패·타임아웃 시 오래된 것부터 버리고 1/2/5/10초 백오프. 수집·저장에는 영향 없음 |

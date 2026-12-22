@@ -19,7 +19,7 @@ import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
- * React SPA(frontend-react의 dist/) 단일 오리진 서빙(아키텍처 2.2 · 보완사항 6.2.5).
+ * React SPA(frontend-react의 dist/) 단일 오리진 서빙(아키텍처 2.2).
  * - dist/는 Docker 빌드 때 classpath:/static/으로 들어간다(backend-spring/Dockerfile).
  * - /assets/**: 파일 이름에 해시가 붙으므로 1년 immutable 캐시.
  * - SPA 화면 경로(/site, /monitor ...)는 index.html을 돌려주고 브라우저 라우터가 화면을 고른다. index.html은 캐시하지 않는다

@@ -1,5 +1,5 @@
 /**
- * 실시간 모니터 WebSocket(`/ws/monitor`) 연결 훅 (Phase C, 통합-설계-보완사항 4.3).
+ * 실시간 모니터 WebSocket(`/ws/monitor`) 연결 훅 (개발자-구현-가이드 1.5).
  *
  * - 같은 출처로 연결한다(로그인 세션 쿠키로 인증). 연결되면 보고 있는 MAC을 `subscribe`로 알린다.
  * - 서버 메시지: `state`(전체 스냅샷) · `graph`(그래프 필드만) · `events`(칩·로그) · `unavailable` · `error` · `pong`.

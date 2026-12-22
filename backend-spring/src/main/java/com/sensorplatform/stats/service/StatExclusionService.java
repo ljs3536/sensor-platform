@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 통계 제외 규칙(Phase F, 통합-설계-보완사항 6장).
+ * 통계 제외 규칙(통합-DB-DDL-설계서 3.5).
  * <p>
  * 원본 {@code packet}은 건드리지 않고 {@code stat_exclusion}에 규칙만 둔다. 규칙을 넣거나 지우면 그 규칙이 걸리는
  * {@code (mac, sensor_type, 시)} 버킷을 {@code stat_recompute} 대기열에 넣고(같은 트랜잭션), 커밋 뒤

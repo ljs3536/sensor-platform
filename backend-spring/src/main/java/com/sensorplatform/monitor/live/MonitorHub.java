@@ -33,7 +33,7 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 
 /**
- * 실시간 모니터 WebSocket 세션 허브(통합-설계-보완사항 4장, Phase C).
+ * 실시간 모니터 WebSocket 세션 허브(개발자-구현-가이드 1.5 · 통합-API-상세명세서 1.5).
  * <p>
  * ingestor가 밀어 보낸 이벤트({@link #onEvents})를 세션별로 걸러 쌓고, 250ms마다 묶어서 보낸다.
  * <ul>

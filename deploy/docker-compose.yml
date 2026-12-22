@@ -6,7 +6,7 @@
 #   cd deploy
 #   docker compose up -d --build
 #
-# 스키마 마이그레이션은 spring-api 기동 시 Spring Flyway가 수행한다(보완사항 5.2.5: 독립 flyway 컨테이너 제거).
+# 스키마 마이그레이션은 spring-api 기동 시 Spring Flyway가 수행한다(독립 flyway 컨테이너 없음).
 # ingestor는 spring-api를 기다리지 않고 수집을 시작하며(스키마 미적용 시 스풀 적재 후 재적재),
 # sensor-ai는 DB에 접근하지 않아 mariadb·spring-api와 독립적으로 기동한다.
 #

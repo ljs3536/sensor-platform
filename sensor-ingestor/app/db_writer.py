@@ -1,4 +1,4 @@
-"""단일 쓰기 스레드 큐 기반 MariaDB 11 저장소 모듈 (보완사항 1.3 · 2.1 · 2.9 반영).
+"""단일 쓰기 스레드 큐 기반 MariaDB 11 저장소 모듈 
 
 역할 및 책임:
 1. 모든 DB 쓰기(실시간 패킷, 스풀 재적재, CSV 가져오기, `sensor_config`, `app_setting`)는
@@ -44,6 +44,15 @@ from app.spool import SpoolStore
 
 logger = logging.getLogger("sensor_ingestor.db_writer")
 
+# 일시 트랜잭션 경합(연결 자체는 정상): 연결을 끊어 스풀로 넘기기 전에 롤백 후 같은 연결에서 짧게 재시도한다.
+_RETRYABLE_TX_ERRNOS = frozenset({
+    1020,  # ER_CHECKREAD (MariaDB 11.8 innodb_snapshot_isolation: device 행 동시 갱신 경합)
+    1205,  # ER_LOCK_WAIT_TIMEOUT (잠금 대기 시간 초과)
+    1213,  # ER_LOCK_DEADLOCK (교착 상태)
+})
+_TX_RETRY_MAX_ATTEMPTS = 4
+_TX_RETRY_BASE_SLEEP_S = 0.025
+
 # 서버는 응답하지만 "지금은 쓸 수 없는" 상태(데이터 자체의 문제가 아님) -> 격리하지 않고 스풀 재시도
 _TRANSIENT_SERVER_ERRNOS = frozenset({
     1040,        # ER_CON_COUNT_ERROR (연결 수 초과)
@@ -52,7 +61,7 @@ _TRANSIENT_SERVER_ERRNOS = frozenset({
     1053,        # ER_SERVER_SHUTDOWN
     1142,        # 테이블 권한 없음
     1146,        # 테이블 없음 (Flyway 마이그레이션 전)
-    1020,        # ER_CHECKREAD (MariaDB 11.8 innodb_snapshot_isolation: 다른 트랜잭션이 먼저 바꿈, 다시 시도하면 됨)
+    1020,        # ER_CHECKREAD (재시도 한도 초과 시 스풀 안전망으로 보존)
     1205,        # 잠금 대기 시간 초과
     1213,        # 교착 상태
     1290, 1836,  # 읽기 전용 모드
@@ -814,6 +823,50 @@ class DbWriter:
             (str(key)[:64], value_json),
         )
 
+    @staticmethod
+    def _is_retryable_tx_conflict(exc: BaseException) -> int | None:
+        """일시 트랜잭션 경합(1020/1205/1213)이면 오류 코드를, 아니면 None을 반환한다."""
+        if isinstance(exc, pymysql.err.MySQLError):
+            code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
+            if code in _RETRYABLE_TX_ERRNOS:
+                return code
+        return None
+
+    def _run_tx_with_retry(
+        self,
+        work: Callable[[Any], Any],
+        *,
+        max_attempts: int = _TX_RETRY_MAX_ATTEMPTS,
+        base_sleep_s: float = _TX_RETRY_BASE_SLEEP_S,
+    ) -> Any:
+        """활성 연결에서 단일 트랜잭션을 실행·커밋하되, 1020/1205/1213 경합은 연결을 유지한 채 짧게 재시도한다.
+
+        `sensor-ingestor`의 `device` UPSERT와 `AutoInferJob`의 `device.last_auto_infer_id` UPDATE가
+        같은 행에 겹칠 때 발생하는 MariaDB `ER_CHECKREAD(1020)`로 불필요한 연결 단절·디스크 스풀이
+        반복되는 것을 방지한다. 최대 재시도 후에도 실패하면 예외를 그대로 올려 기존 스풀 안전망으로 넘긴다.
+        """
+        assert self._conn is not None
+        attempts = max(1, max_attempts)
+        for attempt in range(1, attempts + 1):
+            try:
+                with self._conn.cursor() as cur:
+                    result = work(cur)
+                self._conn.commit()
+                return result
+            except Exception as exc:
+                code = self._is_retryable_tx_conflict(exc)
+                if code is None or attempt >= attempts:
+                    raise
+                self._conn.rollback()
+                logger.debug(
+                    "MariaDB 트랜잭션 경합(code=%s), 연결 유지 재시도 %d/%d",
+                    code,
+                    attempt,
+                    attempts,
+                )
+                if base_sleep_s > 0:
+                    time.sleep(base_sleep_s * attempt)
+
     def _handle_packet(self, rec: dict[str, Any]) -> None:
         """단건 실시간 패킷을 DB에 커밋하고, 연결 장애면 스풀 적재·데이터 오류면 격리 보관한다."""
         if not self._ensure_writer_conn(force=False):
@@ -824,9 +877,7 @@ class DbWriter:
 
         assert self._conn is not None
         try:
-            with self._conn.cursor() as cur:
-                inserted = self._insert_packet_tx(cur, rec)
-            self._conn.commit()
+            inserted = self._run_tx_with_retry(lambda cur: self._insert_packet_tx(cur, rec))
             with self._status_lock:
                 if inserted:
                     self._packets_saved += 1
@@ -849,9 +900,7 @@ class DbWriter:
             return
         assert self._conn is not None
         try:
-            with self._conn.cursor() as cur:
-                self._upsert_sensor_config_tx(cur, data)
-            self._conn.commit()
+            self._run_tx_with_retry(lambda cur: self._upsert_sensor_config_tx(cur, data))
         except Exception as exc:
             if self._settle_failure(exc):
                 self.spool.append("sensor_config", data)
@@ -868,9 +917,7 @@ class DbWriter:
             return
         assert self._conn is not None
         try:
-            with self._conn.cursor() as cur:
-                self._upsert_setting_tx(cur, data["key"], data["value"])
-            self._conn.commit()
+            self._run_tx_with_retry(lambda cur: self._upsert_setting_tx(cur, data["key"], data["value"]))
             if fut is not None and not fut.done():
                 fut.set_result(True)
         except Exception as exc:
@@ -892,10 +939,11 @@ class DbWriter:
             self._restore_deferred(pending)
             return
         try:
-            with self._conn.cursor() as cur:
+            def _write_all(cur: Any) -> None:
                 for key, value in pending.items():
                     self._upsert_setting_tx(cur, key, value)
-            self._conn.commit()
+
+            self._run_tx_with_retry(_write_all)
         except Exception as exc:
             if self._settle_failure(exc):
                 self._restore_deferred(pending)

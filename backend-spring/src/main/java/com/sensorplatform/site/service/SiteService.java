@@ -29,7 +29,7 @@ public interface SiteService {
     SiteStatusResponse buildStatus(AppUserPrincipal user);
 
     /**
-     * 현장 상태 감시 작업의 생존 여부(통합-설계-보완사항 3.2).
+     * 현장 상태 감시 작업의 생존 여부(통합-DB-DDL-설계서 3.3 worker_heartbeat).
      * <ul>
      *   <li>{@code alive}: 마지막 신호가 max(4 × 주기, 120초) 이내</li>
      *   <li>{@code status}: ok · starting · receiver_down(수신 끊김으로 점검 보류) · error · unknown(기록 없음)</li>

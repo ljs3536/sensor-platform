@@ -278,4 +278,22 @@ class SiteWatchJobTest {
         job.runCycle();
         assertEquals(List.of(SiteWatchJob.RECHECK_MIN_GAP_MS), delays, "실행 중 들어온 요청은 완료 뒤 1회만 예약");
     }
+
+    @Test
+    void alertNotifierReasonDistinguishesUltrasonicAndVibration() {
+        SiteEvent ultra = new SiteEvent(1L, "U1", "초음파1", "ULTRASONIC", "good", "alarm", "ok", "over", "2026-12-22 16:00:00", "na");
+        assertEquals("[초음파 AI] over", AlertNotifier.reason(ultra));
+
+        SiteEvent vibIso = new SiteEvent(2L, "V1", "진동1", "PIEZO", "good", "alarm", "ok", "over", "2026-12-22 16:00:00", "good");
+        assertEquals("[ISO SRSS] over", AlertNotifier.reason(vibIso));
+
+        SiteEvent vibBoth = new SiteEvent(3L, "V2", "진동2", "ADXL", "good", "alarm", "ok", "over", "2026-12-22 16:00:00", "over");
+        assertEquals("[ISO SRSS] over [AI 이상] 연속 이상 판정", AlertNotifier.reason(vibBoth));
+
+        SiteEvent vibAiOnly = new SiteEvent(4L, "V3", "진동3", "ADXL", "ok", "ai_warn", "ok", "none", "2026-12-22 16:00:00", "over");
+        assertEquals("[AI 이상] 연속 이상 판정", AlertNotifier.reason(vibAiOnly));
+
+        SiteEvent lost = new SiteEvent(5L, "U2", "초음파2", "ULTRASONIC", "ok", "lost", "lost", "none", "2026-12-22 16:00:00", "na");
+        assertEquals("[연결] 수신 끊김", AlertNotifier.reason(lost));
+    }
 }

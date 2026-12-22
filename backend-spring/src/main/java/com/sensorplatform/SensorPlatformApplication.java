@@ -8,10 +8,10 @@ import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServic
 
 /**
  * 센서 플랫폼 백엔드(Spring Boot) 메인 진입점 애플리케이션 클래스.
- * <p>
- * - 로그인 인증은 {@code AuthController}가 DB의 {@code app_user} 테이블로 직접 처리하므로,
- *   Spring Security의 기본 인메모리 사용자 자동 설정({@link UserDetailsServiceAutoConfiguration})을 비활성화한다.
- * - 도메인별 {@code mapper} 패키지의 MyBatis 매퍼 인터페이스를 자동 스캔한다.
+ * 
+ * - 로그인 인증은 AuthController가 DB의 app_user 테이블로 직접 처리하므로,
+ *   Spring Security의 기본 인메모리 사용자 자동 설정(UserDetailsServiceAutoConfiguration)을 비활성화한다.
+ * - 도메인별 mapper 패키지의 MyBatis 매퍼 인터페이스를 자동 스캔한다.
  */
 @SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)
 @MapperScan("com.sensorplatform.**.mapper")

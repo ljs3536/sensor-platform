@@ -1,7 +1,7 @@
 """Phase 1 통합 검증 및 장애 주입(Fault Injection) 자동화 스크립트.
 
-검증 항목 (docs/통합-아키텍처-설계안.md Phase 1 완료 기준 + DDL 보완사항):
-  0. MariaDB 11 스키마(V1~V9 31개 테이블: 문서 기준 30개 + 보조 stat_recompute), KST 타임존(+09:00), STRICT_TRANS_TABLES,
+검증 항목 (수신·저장 경로 + DDL 규칙):
+  0. MariaDB 11 스키마(Flyway V1 31개 테이블), KST 타임존(+09:00), STRICT_TRANS_TABLES,
      ascii_bin 소문자 MAC CHECK 거부, 단일 테이블 보관 DELETE 문법 검증
   1. X-Internal-Token 인증, 실시간 진동(PIEZO/ADXL 3축 세트)·초음파 수집,
      초음파 최신 원본 HEX, 진동 latest_frame HEX, 다중 MAC(20대) 병렬 PUBACK 명령,
@@ -144,12 +144,12 @@ def verify_db_schema_and_rules() -> None:
     assert "+09:00" in tz_mode and "STRICT_TRANS_TABLES" in tz_mode, f"DB 설정 오류: {tz_mode}"
     print(f"  OK: 세션 타임존/STRICT 모드 확인 ({tz_mode})")
 
-    # 보완사항 1.1: 소문자 MAC INSERT가 ascii_bin CHECK로 실제로 거부되어야 함
+    # DDL 규칙: 소문자 MAC INSERT가 ascii_bin CHECK로 실제로 거부되어야 함
     res = db_query_raw("INSERT INTO device (mac) VALUES ('aa:bb:cc:dd:ee:ff')")
     assert res.returncode != 0, "소문자 MAC이 ascii_bin CHECK 제약에 의해 거부되지 않았습니다!"
     print("  OK: 소문자 MAC INSERT 거부 확인 (ascii_bin CHECK 정상 동작)")
 
-    # 보완사항 1.2: 단일 테이블 보관 DELETE 문법 검증
+    # DDL 4장: 단일 테이블 보관 DELETE 문법 검증
     del_res = db_query_raw(
         "DELETE FROM packet "
         "WHERE received_at < DATE_SUB(NOW(3), INTERVAL 180 DAY) "

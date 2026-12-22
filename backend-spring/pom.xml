@@ -26,7 +26,7 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
-        <!-- Phase C: 실시간 모니터 WebSocket(/ws/monitor) -->
+        <!-- 실시간 모니터 WebSocket(/ws/monitor) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-websocket</artifactId>
@@ -65,14 +65,14 @@
             <artifactId>mariadb-java-client</artifactId>
             <scope>runtime</scope>
         </dependency>
-        <!-- Phase D: 진동 DSP(FFT/IFFT) 계산 엔진. numpy.fft(pocketfft)와 같은 정의의 이산 푸리에 변환. -->
+        <!-- 진동 DSP(FFT/IFFT) 계산 엔진. numpy.fft(pocketfft)와 같은 정의의 이산 푸리에 변환. -->
         <dependency>
             <groupId>com.github.wendykierp</groupId>
             <artifactId>JTransforms</artifactId>
             <version>3.1</version>
         </dependency>
 
-        <!-- VO/DTO getter·setter 생성(전자정부 표준프레임워크 VO 관례와 같은 Java Bean 형태) -->
+        <!-- VO/DTO getter·setter 생성-->
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>

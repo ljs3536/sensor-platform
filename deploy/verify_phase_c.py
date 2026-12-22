@@ -2,7 +2,7 @@
 
     cd deploy && python verify_phase_c.py          (pip: websockets, paho-mqtt)
 
-확인 항목 (통합-설계-보완사항 8장 Phase C 검증 기준)
+확인 항목 (실시간 모니터 WebSocket)
 1. 핸드셰이크: 미로그인 401 · 조작 권한 없는 계정 403 · 다른 출처(Origin) 거절
 2. 권한이 다른 두 사용자 동시 접속: 운영자(그룹 A)는 다른 그룹 MAC을 어떤 메시지에서도 보지 못한다. 관리자는 둘 다.
 3. 구독(subscribe): 허용 MAC은 그래프(graph/state) 수신, 다른 그룹 MAC 구독은 FORBIDDEN_MAC

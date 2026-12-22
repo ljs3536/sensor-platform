@@ -1,6 +1,41 @@
 # AI 이상 탐지 알고리즘 기술 설명서 (1D CNN ProtoNet · HOKO)
 
-본 문서는 적용된 2종의 비지도(One-Class) 이상 탐지 알고리즘인 **1D CNN One-Class ProtoNet**과 **HOKO(DV-HOKO)**에 대해 **모델 구조, 학습 과정, 추론·임계치 판정 원리, 하이퍼파라미터의 의미와 튜닝 기준**을 정리한다.
+본 문서는 적용된 2종의 비지도(One-Class) 이상 탐지 알고리즘인 **1D CNN One-Class ProtoNet**과 **HOKO(DV-HOKO)**에 대해 **모델 구조, 학습 과정, 추론·임계치 판정 원리, 하이퍼파라미터의 의미와 튜닝 기준**을 정리하고, 이 알고리즘들이 **플랫폼 안에서 어떻게 학습·적용·판정·알람으로 이어지는지**를 설명한다.
+
+| 읽는 사람 | 먼저 읽을 곳 |
+| :--- | :--- |
+| 기획·PM·현장 담당자 (AI 비전공) | [0장](#0-한눈에-보기-비전공자용) → [6장](#6-플랫폼-안에서의-동작) → [8장](#8-검증-결과와-한계) |
+| 개발자 (화면·서버 연동) | [6장](#6-플랫폼-안에서의-동작) → [7장](#7-기본-모델) → 필요할 때 1~5장 |
+| AI 담당자 (모델 개선·튜닝) | 1~5장 → [8장](#8-검증-결과와-한계) → [9장](#9-알고리즘-출처와-참고문헌) |
+
+---
+
+## 0. 한눈에 보기 (비전공자용)
+
+### 0.1 이 AI가 하는 일
+- 설비가 **정상일 때의 데이터만** 모아 학습하고, 새로 들어온 데이터가 그 정상 패턴에서 **얼마나 벗어났는지**를 점수로 계산한다.
+- 고장 데이터를 미리 모을 필요가 없다. 반대로 말하면, **"무슨 고장인지"는 알려 주지 않고 "평소와 다르다"만 알려 준다.**
+- 남은 수명 예측, 고장 원인 분류는 하지 않는다.
+
+### 0.2 점수 읽는 법
+
+| 모델 | 화면 점수의 뜻 | 이상 판정 |
+| :--- | :--- | :--- |
+| 진동 모델 전체, 초음파 HOKO | 정상 기준선 대비 **배율**. `1.0`이 기준선 | 점수 `≥ 1.0` |
+| 초음파 ProtoNet | 정상 중심에서 떨어진 **거리**. 모델마다 임계치가 다름 | 점수 `≥ 모델 임계치` |
+
+예) 진동 모델 점수 `0.4` = 정상 범위 안, `1.0` = 정상의 가장 바깥 경계, `3.0` = 경계의 3배만큼 벗어남.
+진동 ADXL은 X·Y·Z 축별 배율이 따로 계산되므로, 결과 상세에서 **어느 축이 가장 크게 벗어났는지** 볼 수 있다.
+
+### 0.3 두 알고리즘 중 무엇을 고르나
+- **ProtoNet (기본값)**: 빠르고 가볍다. "특정 주파수가 커졌다" 같은 스펙트럼 모양 변화에 강하다. 초음파와, 필터로 관심 대역을 정해 둔 진동에 맞다.
+- **HOKO**: 학습이 더 오래 걸리지만 충격·포락선 변조처럼 **시간에 따라 흔들리는 패턴**에 강하다. 베어링·기어 같은 회전체 진동에 맞다.
+- 자세한 비교는 [5장](#5-두-알고리즘-비교-및-선택-기준).
+
+### 0.4 운영에서 꼭 지킬 것
+1. 학습 데이터는 **정상 운전 구간만**, 가능하면 **50건 이상**, 부하·온도·회전수가 바뀌는 구간을 고르게 포함한다.
+2. 설비가 멈춘 구간은 자동으로 빠지지만(진동), 점검·이상 구간은 사람이 빼야 한다(통계 제외 기능과 연동, [6.2절](#62-학습-흐름)).
+3. **센서를 옮기거나 설비 운전 조건이 크게 바뀌면 다시 학습**한다([8.3절](#83-재학습이-필요한-경우)).
 
 ---
 
@@ -346,3 +381,189 @@ flowchart TD
 - **HOKO가 유리한 경우:**
   - 베어링·기어박스·회전체처럼 **전 대역 포락선 변조, 주기적 충격, 위상 불일치**가 초기 고장 징후로 나타나는 진동 설비
   - 가상 이상 증강 없이 **순수 정상 동역학 기준에서의 이탈**을 정밀하게 감지하고 싶고, $F_s$가 일정하며 512샘플 이상이 확보되는 경우
+
+---
+
+## 6. 플랫폼 안에서의 동작
+
+### 6.1 역할 분담
+
+```mermaid
+flowchart LR
+    UI["화면<br/>진단모델 · 장치 관리 · 센서 현황"]
+    Spring["spring-api (Java)<br/>• 학습 데이터 선택·검증<br/>• 전처리(특징 배열 생성)<br/>• 자동 추론 작업 · 결과 저장 · 알람 판정"]
+    AI["sensor-ai (Python)<br/>• 학습 · 추론 계산만<br/>• 모델 파일 저장<br/>• DB 접근 없음"]
+    DB[("MariaDB<br/>ai_model · ai_model_packet<br/>ai_infer · device_active_model")]
+    Files[("/data/models<br/>.ckpt · _prototype.npy")]
+
+    UI --> Spring
+    Spring -->|"특징 배열(float32) + 학습 설정"| AI
+    AI -->|"모델 파일 키 · 점수 · 채널별 상세"| Spring
+    Spring --> DB
+    AI --> Files
+```
+
+- **전처리는 전부 Java(`backend-spring/.../dsp/VibFeatures`)가 한다.** `sensor-ai`에는 필터·PSD 같은 신호처리 코드가 없고, 받은 배열로 학습·추론만 한다. 같은 계산이 두 언어에 중복되지 않게 하기 위한 결정이다.
+- `sensor-ai`는 DB에 접속하지 않는다. 학습 결과·추론 결과는 Spring이 받아서 기록한다. 그래서 AI 서버가 멈춰도 수집·분석·통계·현장 감시는 계속 동작한다(수동 학습·추론만 실패하고, 자동 추론은 복구 뒤 밀린 데이터를 이어서 처리).
+- `sensor-ai`는 모델 파일에 기록된 구조 이름(`arch`)으로 엔진을 고른다.
+
+| 구조 이름 (`ai_model.model_arch`) | 도메인 | 알고리즘 | 코드 |
+| :--- | :--- | :--- | :--- |
+| `ultra_cnn_protonet` | 초음파 | ProtoNet | `sensor-ai/app/ai/model_ultrasonic_cnn.py` |
+| `vib_protonet` | 진동 (PIEZO · ADXL) | ProtoNet + SpatialAttention1D | `model_vibe_cnn.py` |
+| `ultra_hoko` / `vib_hoko` | 초음파 / 진동 | HOKO | `model_hoko.py`, `hoko_field.py`, `engine_hoko.py` |
+
+### 6.2 학습 흐름
+
+```mermaid
+sequenceDiagram
+    participant UI as 진단모델 화면
+    participant Spring as spring-api
+    participant AI as sensor-ai
+    participant DB as MariaDB
+
+    UI->>Spring: 학습 요청 (표본 목록, 알고리즘, 학습 설정)
+    Spring->>DB: 표본 조회 · 권한 확인 · 학습 중인 모델이 있으면 409
+    Spring->>Spring: 모델 전처리 스냅샷으로 특징 배열 생성 (진동은 정지 표본 제외)
+    Spring->>DB: ai_model(status=training) + ai_model_packet(학습 표본 고정)
+    Spring->>AI: POST /internal/ai/train
+    AI-->>Spring: 202 접수
+    loop 3초마다
+        Spring->>AI: GET /internal/ai/train/{id}
+    end
+    AI-->>Spring: 완료 (모델 파일 키, 임계치, 점수 통계)
+    Spring->>DB: ai_model 갱신 (ready / failed)
+```
+
+- **표본 단위**: 초음파·PIEZO는 패킷 1건, ADXL은 X·Y·Z가 모두 모인 세트(`set_key`) 1개.
+- **표본 수**: 최소 5건, 최대 500건. 진동은 정지 표본을 뺀 뒤 5건 이상이어야 한다.
+- **동시 학습 1건**: 학습은 한 번에 하나만 돈다. 진행 중이면 새 요청은 `409`로 거절되고, 화면에서 취소하면 학습 프로세스를 즉시 종료한다.
+- **학습 표본 보호**: `ai_model_packet`에 기록된 패킷은 보관 기간이 지나도 삭제되지 않는다. ADXL은 세트의 3개 패킷을 모두 기록해 일부 축만 지워지는 일을 막는다.
+- **통계 제외와 연동**: 통계에서 제외한 구간·패킷·세트(점검·이상치·센서 이동 전)는 학습 데이터 목록에서 기본으로 숨겨진다("통계 제외 데이터 숨기기"). 이상 구간이 학습에 섞이면 임계치가 커져 실제 이상을 놓치므로, 학습 전에 이 기능으로 걸러 두는 것을 권장한다.
+
+### 6.3 전처리 스냅샷 (학습과 추론의 입력을 같게 유지)
+
+진동 스펙트럼은 샘플링 속도, 필터, 창함수, MEMS 보정 설정에 따라 크게 달라진다. 그래서 **학습할 때 쓴 전처리 설정을 `ai_model.preprocess_config`에 고정 저장**하고, 그 모델로 추론할 때는 전역 설정이 바뀌었더라도 **항상 모델에 저장된 설정으로** 특징을 만든다.
+
+| 구조 | 저장되는 전처리 설정 | 내용 |
+| :--- | :--- | :--- |
+| `vib_protonet` | 활성 통계 기준(필터·창함수·MEMS 보정) + 주파수 격자 | DC 제거 → HPF/LPF/Notch → 창함수 → g 환산(ADXL `g_per_lsb`·MEMS 감도 보정, PIEZO `vmax/amax/감도`) → Welch PSD → `0..fMax` 균등 격자 평균 → `log10(max(v, 1e-12))` |
+| `vib_hoko` | `fsHz`, `samples`, `gPerCount` + 정지 판정용 설정 | DC 제거 + g 환산 원시 파형 (필터·MEMS 보정 없음) |
+| `ultra_hoko` | `input: ultrasonic_m320`, `resampleTo: 512` | 320빈 스펙트럼을 512점으로 선형 보간 |
+| `ultra_cnn_protonet` | — | 320빈 스펙트럼 그대로 |
+
+`vib_protonet` 격자 결정 규칙:
+- `fMax` = LPF가 켜져 있고 나이퀴스트보다 낮으면 LPF 주파수, 아니면 나이퀴스트.
+- 칸 수 = 원래 주파수 칸 수와 512 중 작은 값(16의 배수, 최소 64).
+- Welch 세그먼트 = `[256, 512, 1024, 2048, 4096]` 중 `fMax` 안 칸 수가 128 이상이 되는 가장 작은 값(없으면 패킷 전체). 예: ADXL 3200 Hz × 512샘플 → 패킷 전체·160칸, PIEZO 25600 Hz × 8192샘플(LPF 1000 Hz) → 4096·160칸.
+- 전처리 엔진 버전(`VibFeatures.VERSION`, 현재 `1`)을 스냅샷에 함께 남긴다. 버전이 다른 진동 모델은 추론을 거부한다(오류). 따라서 전처리 계산을 바꿔 버전을 올리면 **기존 진동 모델은 모두 다시 학습**해야 한다.
+
+### 6.4 모델 적용과 자동 추론
+
+| 구분 | 초음파 | 진동 (PIEZO · ADXL) |
+| :--- | :--- | :--- |
+| 적용 단위 | 장치 1대에 모델 1개 (`device.active_model_id`) | 장치 1대에 PIEZO용·ADXL용 각각 (`device_active_model`) |
+| 적용 모델이 없을 때 | **기본 모델**(`default`)로 추론 ([7장](#7-기본-모델)) | 추론하지 않음 (설비마다 정상 스펙트럼이 달라 공용 모델을 두지 않음) |
+| 적용 모델을 삭제하면 | 기본 모델로 돌아감 | 적용 해제 (자동 추론·AI 알람 꺼짐) |
+| 자동 추론 작업 | `AutoInferJob` (생존 신호 `auto_infer`) | `VibAutoInferJob` (생존 신호 `auto_infer_vib`) |
+| 정지 구간 처리 | 없음 | 3축 합성 속도 SRSS가 `minSrssMmS` 미만이면 추론하지 않고 `idle`로 셈 |
+| 미완성 ADXL 세트 | — | 3축이 모일 때까지 최대 `incompleteGraceS`(120초) 기다린 뒤 건너뜀 |
+
+자동 추론 공통 동작:
+- 2초마다(`AUTO_INFER_POLL_S`) 커서 이후 새 패킷을 최대 20건(`AUTO_INFER_BATCH_SIZE`) 읽는다. 초당 10건(`AUTO_INFER_MAX_PER_SEC`)을 넘지 않는다.
+- 막 저장된 패킷이 커밋 순서 때문에 빠지지 않도록, 저장된 지 3초(`STABLE_WINDOW_S`)가 지난 패킷만 읽는다.
+- 결과(`ai_infer`) 기록과 커서 전진은 같은 트랜잭션이다.
+- 오류 처리: 모델 파일이 없거나 입력이 맞지 않는 영구 오류(`400`·`404`)는 그 데이터를 건너뛴다. `sensor-ai` 일시 장애(시간 초과·워커 종료·학습 중 혼잡)는 커서를 멈추고 다음 주기에 다시 시도한다.
+- 장치별 자동 추론 켜기/끄기가 있고, 진동은 전역 설정 `enabled`로 전체를 끌 수 있다.
+
+### 6.5 결과 저장과 현장 알람
+
+- 추론 결과는 `ai_infer`에 남는다. 진동과 HOKO는 채널별 점수·임계치·배율이 `detail_json`에 `{"channels": {"X": {"score", "threshold", "ratio"}, ...}}` 형태로 함께 저장된다.
+- **초음파**: 최신 자동 추론이 이상이면 센서 현황 상태가 바로 `alarm`이 된다.
+- **진동**: ISO 20816-3 물리 기준(SRSS)이 우선이고, AI는 보조 지표다.
+  - 최근 24시간 안에서 연속 이상 횟수가 `alarmStreak`(기본 2) 이상이면 AI 지표가 `over`가 되고, ISO가 위험·경고가 아니어도 상태를 `ai_warn`으로 올린다. 1회 이상이면 `watch`.
+  - 단발 오탐을 연속 조건으로 흡수하고, AI가 ISO 판정을 덮어쓰지 않게 하기 위한 규칙이다.
+  - 진동 상태 우선순위: `alarm > lost > warn > ai_warn > caution > good > ok`.
+- 상태가 바뀌면(처음 추론 포함) 현장 감시 작업이 60초 주기를 기다리지 않고 바로 다시 판정한다.
+
+### 6.6 임계치 조정과 설정값
+
+- **임계치 조정**: 진단모델 › 모델 관리에서 모델별 임계치를 바꿀 수 있다(`PATCH /api/models/{id}/threshold`). 기본 모델은 관리자만, 학습 중인 모델은 바꿀 수 없다. 재학습 없이 오탐을 줄이고 싶을 때 쓴다([4.3절](#43-학습-표본-규모별-권장-조합-및-증상별-조정)).
+- **진동 자동 추론 설정** (`app_setting.auto_infer_vib`, 화면: 진단모델 › 모델 관리, 수정은 관리자)
+
+| 키 | 기본값 | 의미 |
+| :--- | :---: | :--- |
+| `enabled` | `true` | 진동 자동 추론 전체 켜기/끄기 |
+| `minSrssMmS` | `0.3` | 이 값(mm/s) 미만은 설비 정지로 보고 학습·자동 추론에서 제외. `0`이면 정지 판정을 쓰지 않음 |
+| `incompleteGraceS` | `120` | ADXL 세트의 나머지 축을 기다리는 시간(초) |
+| `alarmStreak` | `2` | `ai_warn`으로 올리는 연속 이상 횟수 |
+
+- **서버 환경변수** (`spring-api`): `AUTO_INFER_ENABLED`(자동 추론 작업 켜기, 기본 `true`), `AUTO_INFER_POLL_S`(2), `AUTO_INFER_BATCH_SIZE`(20), `AUTO_INFER_MAX_PER_SEC`(10), `STABLE_WINDOW_S`(3).
+- **서버 환경변수** (`sensor-ai`): `OMP_NUM_THREADS`·`MKL_NUM_THREADS`(기본 2, 학습·추론 CPU 스레드 수). 학습 프로세스는 낮은 우선순위(`nice +10`)로 돌아 추론을 방해하지 않는다.
+
+---
+
+## 7. 기본 모델
+
+- **파일**: `sensor-ai/default_model/default.ckpt`, `default_prototype.npy`. 기동할 때 `/data/models/`로 복사되며 삭제할 수 없다.
+- **구조**: 초음파 ProtoNet(`ultra_cnn_protonet`).
+- **출처**: 기존 시스템 `sensor-program/web_ultrasonic/models/default.ckpt`와 **같은 파일**이다(해시 일치). 어떤 설비·기간의 데이터로 학습했는지는 기존 시스템에도 기록이 없다. **(확인 필요)**
+- **쓰임**: 초음파 장치에 모델을 적용하지 않았을 때만 자동 추론에 쓰인다. 진동에는 기본 모델이 없다.
+- **권장**: 기본 모델은 설치 직후 동작 확인용으로 보고, 현장 설비의 정상 데이터가 모이면 설비별 모델을 학습해 적용한다.
+
+---
+
+## 8. 검증 결과와 한계
+
+### 8.1 지금까지 확인한 것 (모의 데이터)
+
+아래는 E2E 검증 스크립트(`deploy/verify_phase_e.py`, `deploy/verify_hoko.py`)가 **정상·이상 신호를 인위적으로 만들어** 확인한 결과다. 실제 고장 데이터로 측정한 탐지율·오탐률이 아니다.
+
+| 항목 | 정상 표본 점수 | 이상 표본 점수 |
+| :--- | :--- | :--- |
+| 초음파 HOKO | 0.18 | 18.3 |
+| ADXL HOKO | 최대 0.55 | 6.76 (X축) |
+| PIEZO HOKO | 0.69 | 37.7 |
+| 진동 ProtoNet | 정상 < 1 (단, 아래 단발 오탐 1건) | ≥ 1, 이상 축 기여 확인 |
+
+- 진동 ProtoNet: 모의 ADXL 정상 30세트 중 1세트가 배율 1.35로 단발 오탐. 검증용 정상 표본이 적으면(약 6건) 임계치의 꼬리 추정이 불안정하다. → **정상 50세트 이상 학습, `alarmStreak ≥ 2` 유지**를 권장하는 근거.
+- 학습 시간(`sensor-ai` 2스레드, 30건 · 20 epoch): 초음파 HOKO 약 3초, ADXL 3축 HOKO 약 8초, PIEZO 8192샘플 HOKO 약 3초.
+- 그 밖에 학습 취소, 정지 표본 제외, 자동 추론 → `ai_warn` 승격까지 E2E로 확인했다.
+
+### 8.2 알려진 한계
+- **실제 고장 데이터 검증 없음**: 현장 고장 사례로 탐지율·오탐률·조기 탐지 시점을 측정한 결과가 아직 없다. 실제 고장 데이터가 생기면 이 절에 추가한다.
+- **고장 종류를 구분하지 못함**: "평소와 다름"만 판정한다. 원인 분석은 데이터 분석 화면(FFT·PSD·속도 이력)으로 사람이 한다.
+- **정상 데이터 품질에 민감함**: 학습 데이터에 이상이 섞이면 임계치가 커져 둔감해지고, 정상 운전 조건(부하·온도·회전수)을 충분히 담지 못하면 오탐이 늘어난다.
+- **운전 조건 변화를 스스로 따라가지 않음**: 모델은 학습 시점의 정상만 안다. 자동 재학습 기능은 없다.
+- **HOKO 입력 조건**: 진동 HOKO는 학습·추론 표본의 샘플링 속도가 같아야 하고 512샘플 이상이어야 한다. 센서 설정을 바꾸면 기존 HOKO 모델로는 추론할 수 없다.
+
+### 8.3 재학습이 필요한 경우
+- 센서를 다른 설비나 위치로 옮겼을 때: 장치 관리의 "센서 이동 초기화"로 이전 데이터를 통계·학습 목록에서 분리한 뒤, 새 위치의 정상 데이터로 다시 학습한다.
+- 센서 설정(샘플링 속도·샘플 수·필터)이나 통계 보정 기준을 바꿨을 때: 진동 ProtoNet은 모델 스냅샷으로 계속 추론되지만 새 설정과 어긋나므로 재학습을 권장한다. HOKO는 샘플링 속도가 바뀌면 재학습이 필수다.
+- 설비 정비·부품 교체·운전 조건 변경 뒤 오탐이 계속될 때.
+- 계절에 따라 부하·온도가 크게 달라지는 설비에서 오탐 또는 미탐이 늘어날 때.
+
+---
+
+## 9. 알고리즘 출처와 참고문헌
+
+### 9.1 코드 출처
+- 두 알고리즘의 모델 코드는 기존 시스템의 AI 서버(`ai_server`)에서 이식했다. 진동 CNN은 초음파 CNN에 SpatialAttention1D를 더한 구조이고, HOKO는 `model_vibe_hoko.py`(VERSION 2)·`hoko_field.py`를 `sensor-ai/app/ai/`로 옮기고 학습 루프(`diag_train.train_hoko`)를 `engine_hoko.py`로 재구성했다.
+- 에피소드 샘플러 이름 `KAERIBatchSampler`는 기존 코드에서 그대로 가져온 이름이다.
+- **확인 필요**: 기존 AI 서버 코드와 HOKO 알고리즘의 원 작성자·기관, 외부 공동연구 여부, 사용·배포 조건. 외부 기관 코드나 연구 결과라면 사용 범위를 확인해 이 절에 적는다.
+
+### 9.2 기반 개념 참고문헌
+아래는 이 구현이 바탕으로 삼은 공개된 개념이다. HOKO 전체 구성(32대역 포락선 + Sinkhorn 혼합 + Koopman-Mori 3-View + Causal Transformer)은 아래 개념들을 조합한 것으로, 같은 이름의 공개 논문은 확인되지 않았다.
+
+| 개념 | 쓰인 곳 | 참고문헌 |
+| :--- | :--- | :--- |
+| Prototypical Networks | ProtoNet 중심점·거리 학습 | J. Snell, K. Swersky, R. Zemel, "Prototypical Networks for Few-shot Learning", NeurIPS 2017 |
+| RandAugment | 가상 이상 합성 (`n`, `m` 조합 방식) | E. D. Cubuk, B. Zoph, J. Shlens, Q. V. Le, "RandAugment: Practical Automated Data Augmentation with a Reduced Search Space", CVPR Workshops 2020 |
+| 시계열 증강 (jitter, scaling, magnitude/time warp) | 가상 이상 변형 연산 | T. T. Um et al., "Data Augmentation of Wearable Sensor Data for Parkinson's Disease Monitoring using Convolutional Neural Networks", ICMI 2017 |
+| 시계열 증강 (window slicing/warping) | 가상 이상 변형 연산 | A. Le Guennec, S. Malinowski, R. Tavenard, "Data Augmentation for Time Series Classification using Convolutional Neural Networks", ECML/PKDD Workshop AALTD 2016 |
+| Koopman 연산자 | HOKO 선형 위상 진화 | B. O. Koopman, "Hamiltonian Systems and Transformation in Hilbert Space", PNAS 17(5), 1931 |
+| Mori-Zwanzig 형식론 | HOKO 혁신·기억항 | H. Mori, "Transport, Collective Motion, and Brownian Motion", Prog. Theor. Phys. 33(3), 1965 · R. Zwanzig, "Memory Effects in Irreversible Thermodynamics", Phys. Rev. 124, 1961 |
+| Sinkhorn-Knopp 행렬 균형화 | HOKO 대역 혼합기 | R. Sinkhorn, P. Knopp, "Concerning Nonnegative Matrices and Doubly Stochastic Matrices", Pacific J. Math. 21(2), 1967 |
+| Transformer (Causal Mask) | HOKO 시퀀스 인코더 | A. Vaswani et al., "Attention Is All You Need", NeurIPS 2017 |
+| Welch PSD | 진동 ProtoNet 입력 | P. D. Welch, "The Use of Fast Fourier Transform for the Estimation of Power Spectra", IEEE Trans. Audio Electroacoust. 15(2), 1967 |
+| ISO 20816-3 | 진동 물리 기준 (AI와 함께 쓰는 알람) | ISO 20816-3:2022, Mechanical vibration — Measurement and evaluation of machine vibration — Part 3 |

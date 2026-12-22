@@ -1,5 +1,5 @@
 /**
- * 통계 제외(Phase F, 통합-설계-보완사항 6장) 공용 UI.
+ * 통계 제외(통합-DB-DDL-설계서 3.5) 공용 UI.
  * 원본 패킷은 그대로 두고 `stat_exclusion` 규칙만 등록·삭제한다. 규칙이 바뀌면 서버가 영향받는 시간 버킷만 다시 계산한다.
  * - {@link ExclusionManageModal}: /stats 제외 관리(기간 등록 · 목록 · 복원)
  * - {@link PacketExclusionToggle}: /analysis 패킷·ADXL 세트 단위 "통계에서 제외" 토글

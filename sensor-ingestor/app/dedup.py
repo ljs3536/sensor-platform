@@ -1,4 +1,4 @@
-"""MariaDB `packet.dedup_key` 생성 규칙 모듈 (통합-DB-DDL-설계서 규칙 10 · 보완사항 2.3/2.4).
+"""MariaDB `packet.dedup_key` 생성 규칙 모듈 (통합-DB-DDL-설계서 규칙 10).
 
 역할 및 책임:
 - 실시간 MQTT 수신, 디스크 스풀 재적재, CSV 일괄 가져오기 경로에서 동일 패킷에 대해

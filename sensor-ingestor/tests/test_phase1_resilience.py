@@ -208,5 +208,79 @@ class TestAsyncSetting(unittest.TestCase):
             self.assertIn("app_setting", ops)
 
 
+class TestTxConflictRetry(unittest.TestCase):
+    """MariaDB 1020(ER_CHECKREAD) 동시 경합 시 연결을 끊지 않고 트랜잭션 재시도·한도 초과 시 스풀 폴백 검증."""
+
+    def test_error_1020_retries_in_place_without_disconnect_or_spool(self) -> None:
+        from unittest.mock import MagicMock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _make_settings(Path(tmp))
+            fake_db = FakeMariaDBState()
+            with patch("app.db_writer._connect_mariadb", return_value=FakeConnection(fake_db)):
+                writer = DbWriter(cfg, SpoolStore(cfg.spool_dir))
+                self.addCleanup(writer.shutdown)
+                self.assertTrue(writer.flush(timeout=5.0))
+
+            conn = MagicMock()
+            cur_cm = MagicMock()
+            cur_cm.__enter__.return_value = MagicMock()
+            cur_cm.__exit__.return_value = False
+            conn.cursor.return_value = cur_cm
+            writer._conn = conn
+            writer._ensure_writer_conn = MagicMock(return_value=True)
+            calls = {"n": 0}
+
+            def flaky_insert(_cur: Any, _rec: dict[str, Any]) -> bool:
+                calls["n"] += 1
+                if calls["n"] <= 2:
+                    raise pymysql.err.OperationalError(1020, "Record has changed since last read in table 'device'")
+                return True
+
+            writer._insert_packet_tx = flaky_insert  # type: ignore[method-assign]
+            writer._handle_packet({"mac": "EE0000000001", "sensor_type": "ULTRASONIC"})
+
+            self.assertEqual(calls["n"], 3)
+            self.assertEqual(conn.rollback.call_count, 2)
+            self.assertEqual(conn.commit.call_count, 1)
+            self.assertEqual(conn.close.call_count, 0)
+            self.assertIsNotNone(writer._conn)
+            self.assertEqual(writer.spool.pending_count(), 0)
+            self.assertEqual(writer._packets_saved, 1)
+            self.assertEqual(writer._packets_spooled, 0)
+
+    def test_persistent_error_1020_falls_back_to_spool_after_max_retries(self) -> None:
+        from unittest.mock import MagicMock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _make_settings(Path(tmp))
+            fake_db = FakeMariaDBState()
+            with patch("app.db_writer._connect_mariadb", return_value=FakeConnection(fake_db)):
+                writer = DbWriter(cfg, SpoolStore(cfg.spool_dir))
+                self.addCleanup(writer.shutdown)
+                self.assertTrue(writer.flush(timeout=5.0))
+
+            conn = MagicMock()
+            cur_cm = MagicMock()
+            cur_cm.__enter__.return_value = MagicMock()
+            cur_cm.__exit__.return_value = False
+            conn.cursor.return_value = cur_cm
+            writer._conn = conn
+            writer._ensure_writer_conn = MagicMock(return_value=True)
+            calls = {"n": 0}
+
+            def always_conflict(_cur: Any, _rec: dict[str, Any]) -> bool:
+                calls["n"] += 1
+                raise pymysql.err.OperationalError(1020, "Record has changed since last read in table 'device'")
+
+            writer._insert_packet_tx = always_conflict  # type: ignore[method-assign]
+            writer._handle_packet({"mac": "EE0000000001", "sensor_type": "ULTRASONIC"})
+
+            self.assertEqual(calls["n"], 4)
+            self.assertEqual(conn.rollback.call_count, 3)
+            self.assertEqual(writer.spool.pending_count(), 1)
+            self.assertEqual(writer._packets_spooled, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-# 통합 센서 플랫폼 — 현장 운영용 compose (통합-설계-보완사항 6장 · Phase A)
+# 통합 센서 플랫폼 — 현장 운영용 compose (docs/운영-배포-가이드.md)
 #
 # 개발용 docker-compose.yml과 다른 점
 #   - 소스에서 빌드하지 않고 미리 만든 이미지(make_bundle.sh로 납품한 tar)를 쓴다: image 태그 = APP_TAG

@@ -15,7 +15,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 백그라운드 작업 전용 DB 접근(통합-설계-보완사항 3.3 "작업별 커넥션 분리").
+ * 백그라운드 작업 전용 DB 접근(작업별 커넥션 분리, 통합-아키텍처-설계안 3장 · 개발자-구현-가이드 1.6).
  * <p>
  * 웹 요청이 쓰는 기본 커넥션 풀과 별도인 작은 Hikari 풀(기본 4개)을 만든다. 작업이 몰리거나 느려져도
  * 화면 API의 커넥션을 빼앗지 않는다. 이 풀은 스프링 빈으로 노출하지 않으므로 Flyway·세션·MyBatis는

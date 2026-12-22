@@ -2,7 +2,7 @@
 
     cd deploy && python verify_phase_e.py          (pip: paho-mqtt, numpy)
 
-확인 항목 (통합-설계-보완사항 Phase E 검증 기준)
+확인 항목 (진동 ProtoNet AI)
 1. 정상 진동(ADXL 세트·PIEZO 패킷) 모의 발행 → `/api/models/vib-samples` 표본 단위(세트/패킷) 확인
 2. 학습 취소: 학습 시작 직후 취소 → canceled
 3. 학습: ADXL·PIEZO 각각 ready, 전처리 스냅샷(g 환산 PSD 칸·fMax)과 축별 임계치(featureMeta) 저장

@@ -38,10 +38,16 @@ public interface AlertNotifier {
         return m;
     }
 
-    /** 사유 문자열: ISO SRSS 알람과 진동 AI 판정을 구분해 표기한다(설계 5.4). */
+    /** 사유 문자열: 초음파 AI 알람, 진동 ISO SRSS 알람, 진동 AI 판정을 구분해 표기한다(설계 5.4). */
     static String reason(SiteEvent e) {
         StringBuilder sb = new StringBuilder();
-        if ("over".equals(e.alarm()) || "warn".equals(e.alarm())) sb.append("[ISO SRSS] ").append(e.alarm());
+        if ("over".equals(e.alarm()) || "warn".equals(e.alarm())) {
+            if ("ULTRASONIC".equalsIgnoreCase(e.kind())) {
+                sb.append("[초음파 AI] ").append(e.alarm());
+            } else {
+                sb.append("[ISO SRSS] ").append(e.alarm());
+            }
+        }
         if ("over".equals(e.ai())) {
             if (sb.length() > 0) sb.append(' ');
             sb.append("[AI 이상] 연속 이상 판정");

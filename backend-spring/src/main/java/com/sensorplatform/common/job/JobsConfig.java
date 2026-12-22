@@ -37,7 +37,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 /**
- * Phase B·D 백그라운드 작업 구성(통합-설계-보완사항 3.3 "작업별 전용 실행기").
+ * 백그라운드 작업 구성(작업별 전용 실행기, 개발자-구현-가이드 1.6).
  * <p>
  * 작업마다 스레드 1개짜리 전용 스케줄러({@code site_watch}, {@code retention}, {@code stats}, {@code auto_infer},
  * {@code train_sync})를 둔다. 모든 작업은 웹 요청 스레드·커넥션 풀과 분리된 {@link JobDatabase}를 사용한다.
