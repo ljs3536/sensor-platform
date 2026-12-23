@@ -106,10 +106,10 @@ export default function StatsPage() {
               className={tab === "vibration" ? "active" : ""}
               onClick={() => set({ tab: "vibration", mac: "" })}
             >
-              진동 SRSS
+              진동
             </button>
           )}
-          {canUltra && (
+          {/* {canUltra && (
             <button
               type="button"
               className={tab === "ultrasonic" ? "active" : ""}
@@ -117,7 +117,7 @@ export default function StatsPage() {
             >
               초음파 dB · ΔdB
             </button>
-          )}
+          )} */}
         </div>
         <span className="grow" />
         <div className="segmented" style={{ marginBottom: 6 }}>
@@ -425,7 +425,9 @@ function VibrationStats({
         {kpi(
           "none",
           "통계 없음",
-          <Link className="nav-btn" to="/settings?tab=stat">통계 기준 설정</Link>,
+          <Link className="nav-btn" to="/settings?tab=stat">
+            통계 기준 설정
+          </Link>,
           ZONE_COLOR.none,
         )}
       </div>
@@ -1744,7 +1746,9 @@ function UltraDetail({
         >
           <span>{baselineText(sensor)}</span>
           {canOperate && (
-            <span className="muted">기준 기간은 상단 'ΔdB 기준 기간'에서 바꿉니다.</span>
+            <span className="muted">
+              기준 기간은 상단 'ΔdB 기준 기간'에서 바꿉니다.
+            </span>
           )}
         </div>
       )}
@@ -1876,7 +1880,10 @@ function BaselineModal({
     <Modal title="ΔdB 기준 기간" onClose={onClose} wide>
       <div className="note">
         설비 정비 뒤에는 '지금부터 다시'로 기준을 새로 잡으세요.
-        <Help>ΔdB는 센서마다 정한 기준 기간(첫 수신부터 N일, 또는 수동으로 다시 시작한 시점부터 N일)의 피크·바닥 dB와 비교한 값입니다.</Help>
+        <Help>
+          ΔdB는 센서마다 정한 기준 기간(첫 수신부터 N일, 또는 수동으로 다시
+          시작한 시점부터 N일)의 피크·바닥 dB와 비교한 값입니다.
+        </Help>
       </div>
       {isAdmin && (
         <div className="row">

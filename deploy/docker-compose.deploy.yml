@@ -1,0 +1,216 @@
+# 통합 센서 플랫폼 — 사내 공용 개발서버 배포용 compose (8GB RAM · 4코어 공용 서버 기준)
+#
+# 기존 docker-compose.yml과 다른 점:
+#   - 소스에서 직접 빌드(--build)하면서도 공용 서버(GitLab 등 병행) 보호를 위해
+#     서비스별 메모리 상한(mem_limit), JVM 힙(-Xmx512m), AI 워커/스레드(1/1)를 기본 적용
+#   - 로그 크기 제한(10MB × 5개) 적용으로 디스크 누적 방지
+#   - 데이터는 ./data 디렉터리(bind mount)에 통합 보관 (서버 이관·백업 간편)
+#   - 내부 서비스(ingestor · sensor-ai)는 127.0.0.1 로컬 점검용으로만 바인딩하고
+#     외부 진입점은 spring-api(기본 0.0.0.0:18083)와 개발용 mariadb(기본 0.0.0.0:13306)만 공개
+#
+# 실행 방법:
+#   cd deploy
+#   cp .env.deploy.example .env.deploy   # 최초 1회: 비밀번호·토큰·IP 수정
+#   docker compose -f docker-compose.deploy.yml --env-file .env.deploy up -d --build
+#
+# 중지 / 상태 확인:
+#   docker compose -f docker-compose.deploy.yml --env-file .env.deploy ps
+#   docker compose -f docker-compose.deploy.yml --env-file .env.deploy down
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  mariadb:
+    image: mariadb:11
+    container_name: sensor-mariadb
+    restart: unless-stopped
+    mem_limit: ${MARIADB_MEM_LIMIT:-512m}
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?MARIADB_ROOT_PASSWORD를 .env.deploy에 지정하세요}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-sensor_platform}
+      MARIADB_USER: ${MARIADB_USER:-sensor_app}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:?MARIADB_PASSWORD를 .env.deploy에 지정하세요}
+    ports:
+      - "${MARIADB_HOST_BIND:-0.0.0.0}:${MARIADB_HOST_PORT:-13306}:3306"
+    volumes:
+      - ${DATA_DIR:-./data}/mariadb:/var/lib/mysql
+      - ./mariadb/conf.d/custom.cnf:/etc/mysql/conf.d/custom.cnf:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 25s
+    logging: *default-logging
+    networks:
+      - sensor-net
+
+  spring-api:
+    build:
+      context: ..
+      dockerfile: backend-spring/Dockerfile
+    image: sensor-spring-api:${APP_TAG:-deploy}
+    container_name: sensor-spring-api
+    restart: unless-stopped
+    mem_limit: ${SPRING_MEM_LIMIT:-768m}
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      SPRING_DATASOURCE_URL: jdbc:mariadb://mariadb:3306/${MARIADB_DATABASE:-sensor_platform}?useUnicode=true&characterEncoding=utf8mb4&timezone=+09:00&connectionTimeZone=Asia/Seoul&forceConnectionTimeZoneToSession=true
+      SPRING_DATASOURCE_USERNAME: ${MARIADB_USER:-sensor_app}
+      SPRING_DATASOURCE_PASSWORD: ${MARIADB_PASSWORD}
+      SPRING_FLYWAY_ENABLED: "true"
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN을 .env.deploy에 지정하세요}
+      INGESTOR_URL: http://ingestor:8100
+      AI_URL: http://sensor-ai:8000
+      SITE_FILES_DIR: /data/site_files
+      INIT_ADMIN_USERNAME: ${INIT_ADMIN_USERNAME:-admin}
+      INIT_ADMIN_PASSWORD: ${INIT_ADMIN_PASSWORD:?INIT_ADMIN_PASSWORD를 .env.deploy에 지정하세요}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SESSION_TIMEOUT: ${SESSION_TIMEOUT:-8h}
+      JAVA_OPTS: ${SPRING_JAVA_OPTS:--Xms192m -Xmx512m}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      JOB_DB_POOL_SIZE: ${JOB_DB_POOL_SIZE:-4}
+      # 백그라운드 작업 (spring-api 전담)
+      SITE_WATCH_ENABLED: ${SITE_WATCH_ENABLED:-true}
+      SITE_WATCH_INTERVAL_S: ${SITE_WATCH_INTERVAL_S:-60}
+      RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
+      RETENTION_RUN_HOUR: ${RETENTION_RUN_HOUR:-3}
+      RETENTION_BATCH_SIZE: ${RETENTION_BATCH_SIZE:-1000}
+      STATS_ENABLED: ${STATS_ENABLED:-true}
+      STATS_POLL_S: ${STATS_POLL_S:-60}
+      AUTO_INFER_ENABLED: ${AUTO_INFER_ENABLED:-true}
+      AUTO_INFER_POLL_S: ${AUTO_INFER_POLL_S:-2}
+      AUTO_INFER_MAX_PER_SEC: ${AUTO_INFER_MAX_PER_SEC:-10.0}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    ports:
+      - "${SPRING_HOST_BIND:-0.0.0.0}:${SPRING_HOST_PORT:-18083}:8083"
+    volumes:
+      - ${DATA_DIR:-./data}/site_files:/data/site_files
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8083/api/health/ready"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 50s
+    logging: *default-logging
+    networks:
+      - sensor-net
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: sensor-mosquitto
+    restart: unless-stopped
+    mem_limit: ${MOSQUITTO_MEM_LIMIT:-64m}
+    ports:
+      # 외부 센서·에뮬레이터가 직접 붙어야 하면 .env.deploy에서 MOSQUITTO_HOST_BIND=192.168.1.3, MOSQUITTO_HOST_PORT=1883 지정
+      - "${MOSQUITTO_HOST_BIND:-127.0.0.1}:${MOSQUITTO_HOST_PORT:-11883}:1883"
+    volumes:
+      - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ${DATA_DIR:-./data}/mosquitto:/mosquitto/data
+    logging: *default-logging
+    networks:
+      - sensor-net
+
+  ingestor:
+    build:
+      context: ../sensor-ingestor
+      dockerfile: Dockerfile
+    image: sensor-ingestor:${APP_TAG:-deploy}
+    container_name: sensor-ingestor
+    restart: unless-stopped
+    mem_limit: ${INGESTOR_MEM_LIMIT:-256m}
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      DB_HOST: mariadb
+      DB_PORT: "3306"
+      DB_NAME: ${MARIADB_DATABASE:-sensor_platform}
+      DB_USER: ${MARIADB_USER:-sensor_app}
+      DB_PASSWORD: ${MARIADB_PASSWORD}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      CSV_DIR: /data/csv
+      SPOOL_DIR: /data/spool
+      SPRING_INTERNAL_URL: http://spring-api:8083
+      DEDUP_BUCKET_MODE: ${DEDUP_BUCKET_MODE:-day}
+      SPOOL_REPLAY_INTERVAL_S: ${SPOOL_REPLAY_INTERVAL_S:-2.0}
+      QUARANTINE_RETENTION_DAYS: ${QUARANTINE_RETENTION_DAYS:-30}
+      PUBACK_DEADLINE_S: ${PUBACK_DEADLINE_S:-15.0}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-sensor-ingestor-dev}
+      MQTT_CLEAN_SESSION: ${MQTT_CLEAN_SESSION:-false}
+    ports:
+      - "127.0.0.1:${INGESTOR_HOST_PORT:-18100}:8100"
+    volumes:
+      - ${DATA_DIR:-./data}/csv:/data/csv
+      - ${DATA_DIR:-./data}/spool:/data/spool
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    stop_grace_period: 15s
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health/live', timeout=2)",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging
+    networks:
+      - sensor-net
+
+  sensor-ai:
+    build:
+      context: ../sensor-ai
+      dockerfile: Dockerfile
+    image: sensor-ai:${APP_TAG:-deploy}
+    container_name: sensor-ai
+    restart: unless-stopped
+    mem_limit: ${AI_MEM_LIMIT:-1280m}
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      MODEL_DIR: /data/models
+      FAST_INFER_WORKERS: ${FAST_INFER_WORKERS:-1}
+      FAST_TRAIN_WORKERS: ${FAST_TRAIN_WORKERS:-1}
+      OMP_NUM_THREADS: ${AI_NUM_THREADS:-1}
+      MKL_NUM_THREADS: ${AI_NUM_THREADS:-1}
+      OPENBLAS_NUM_THREADS: ${AI_NUM_THREADS:-1}
+    ports:
+      - "127.0.0.1:${AI_HOST_PORT:-18000}:8000"
+    volumes:
+      - ${DATA_DIR:-./data}/models:/data/models
+    stop_grace_period: 20s
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *default-logging
+    networks:
+      - sensor-net
+
+networks:
+  sensor-net:
+    name: sensor-platform-net
+    driver: bridge
