@@ -1,7 +1,7 @@
 """초음파·진동 AI One-Class ProtoNet 학습 서브프로세스 워커 (`--stdin` JSONL 프로토콜, POSIX `nice +10`).
 
 역할 및 책임:
-- `arch`로 모델 구조를 고른다: `ultra_cnn_protonet`(기본, 초음파 320빈) · `vib_protonet`(Phase E, 진동 채널별 모델 묶음)
+- `arch`로 모델 구조를 고른다: `ultra_cnn_protonet`(기본, 초음파 320빈) · `vib_protonet`(진동 채널별 모델 묶음)
   · `ultra_hoko`/`vib_hoko`(HOKO, `engine_hoko` — 초음파 스펙트럼·진동 g 파형 채널별 모델 묶음).
 - 정상 초음파 320빈 스펙트럼 목록을 고정 시드(`SPLIT_SEED=42`)로 학습/검증 분할한 뒤,
   `RandAugment` 가상 이상 증강 + `KAERIBatchSampler` 기반 PyTorch Lightning One-Class ProtoNet을 학습한다.

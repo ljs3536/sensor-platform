@@ -14,20 +14,34 @@ import org.apache.ibatis.annotations.Param;
 /**
  * 현장 평면도({@code floor_plan}), 센서 배치({@code sensor_placement}), 현장 상태({@code site_state}),
  * 알림 이벤트({@code site_event})를 조회·관리하는 MyBatis 매퍼.
- * <p>
+ *
  * SQL 정의는 {@code mapper/site/SiteMapper.xml}에 위치한다.
  */
 @Mapper
 public interface SiteMapper {
 
-    /** 비관리자의 평면도 접근 검증을 위해 해당 평면도에 허용 MAC이 몇 개 배치되어 있는지 조회한다. */
-    int countPlanAccess(@Param("planId") long planId, @Param("macs") Collection<String> macs);
+    /**
+     * 비관리자가 이 평면도를 볼 수 있는지(1 이상이면 가능).
+     * 범위 그룹의 평면도, 허용 MAC이 배치된 평면도, {@code includeShared}면 전사 평면도.
+     */
+    int countPlanVisible(@Param("planId") long planId, @Param("groupIds") Collection<Long> groupIds,
+                         @Param("macs") Collection<String> macs, @Param("includeShared") boolean includeShared);
+
+    /** 비관리자가 볼 수 있는 평면도 목록(조건은 {@link #countPlanVisible}과 같다). */
+    List<FloorPlanVO> selectVisiblePlans(@Param("groupIds") Collection<Long> groupIds,
+                                         @Param("macs") Collection<String> macs, @Param("includeShared") boolean includeShared);
+
+    /** 평면도 1건(없으면 NULL) */
+    FloorPlanVO selectPlanById(@Param("id") long id);
+
+    /** 센서 그룹 존재 건수(평면도 관리 그룹 검증) */
+    int countGroupById(@Param("id") long id);
+
+    /** 평면도 관리 그룹 변경(NULL = 전사) */
+    int updateFloorPlanGroup(@Param("id") long id, @Param("groupId") Long groupId);
 
     /** 관리자용 전체 평면도 목록을 정렬 순으로 조회한다. */
     List<FloorPlanVO> selectAllPlans();
-
-    /** 허용 MAC이 1개 이상 배치된 평면도 목록만 필터링해 조회한다. */
-    List<FloorPlanVO> selectPlansByMacs(@Param("macs") Collection<String> macs);
 
     /** 관리자용 전체 센서 평면도 배치 좌표를 조회한다. */
     List<SensorPlacementVO> selectAllPlacements();
@@ -85,6 +99,12 @@ public interface SiteMapper {
 
     /** 전체 평면도 센서 배치를 일괄 교체하기 전에 기존 배치를 모두 삭제한다. */
     int deleteAllPlacements();
+
+    /** 주어진 MAC의 배치만 삭제한다(비관리자 배치 저장). */
+    int deletePlacementsByMacs(@Param("macs") Collection<String> macs);
+
+    /** 평면도에 주어진 MAC 밖의 센서가 몇 대 배치되어 있는지(MAC이 비면 전체 배치 수). */
+    int countPlacementsOutside(@Param("planId") long planId, @Param("macs") Collection<String> macs);
 
     /** 단일 센서의 평면도 정규화 좌표(x, y)를 등록한다. */
     int insertPlacement(

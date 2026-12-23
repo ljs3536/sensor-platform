@@ -19,8 +19,8 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 
 /**
- * 진동 AI(Phase E, PIEZO 1축 · ADXL 3축 One-Class ProtoNet) 학습·수동 추론 서비스.
- * <p>
+ * 진동 AI(PIEZO 1축 · ADXL 3축 One-Class ProtoNet) 학습·수동 추론 서비스.
+ *
  * - 표본 단위: PIEZO는 패킷 1건, ADXL은 X·Y·Z가 모두 모인 {@code set_key} 1개.
  * - 특징은 Spring이 {@link VibFeatures}로 만든다(g 환산 Welch PSD log10, 학습 시점 설정을 {@code preprocess_config}에 고정).
  * - 설비 정지(유휴) 표본은 3축 합성 속도 SRSS가 {@code auto_infer_vib.minSrssMmS} 미만이면 학습·자동 추론에서 뺀다.
@@ -73,7 +73,7 @@ public interface VibModelService {
     void saveVibSettings(VibSettings s);
 
 
-    /** 활성 통계 기준(id, settings). 없으면 공장 기본 통계 설정. */
+    /** 활성 통계 기준(id, settings). 없으면 기본 통계 설정. */
     @SuppressWarnings("unchecked")
     Map<String, Object> activeStatSettings();
 

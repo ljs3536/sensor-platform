@@ -71,7 +71,7 @@ public class SpaWebConfig implements WebMvcConfigurer {
 
         /**
          * 등록된 SPA 프론트엔드 경로 요청에 {@code index.html}을 반환한다.
-         * <p>
+         *
          * 배포 직후 브라우저가 구버전 해시 번들을 참조하지 않도록 {@code Cache-Control: no-cache}를 부여한다.
          *
          * @return {@code index.html} 본문 또는 빌드 파일 부재 시 404 텍스트 응답

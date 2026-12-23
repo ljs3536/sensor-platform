@@ -69,11 +69,9 @@ public class StatExclusionServiceImpl implements StatExclusionService {
 
     /**
      * 규칙 등록(운영자 이상).
-     * <ul>
-     *   <li>{@code range}: {@code mac}, {@code startAt}·{@code endAt} 중 하나 이상(구간 [start, end), 비우면 처음부터/이후 계속)</li>
-     *   <li>{@code packet}: {@code packetId}(MAC은 패킷에서)</li>
-     *   <li>{@code set}: {@code mac}, {@code setKey}(ADXL X·Y·Z 세트)</li>
-     * </ul>
+     * - {@code range}: {@code mac}, {@code startAt}·{@code endAt} 중 하나 이상(구간 [start, end), 비우면 처음부터/이후 계속)
+     * - {@code packet}: {@code packetId}(MAC은 패킷에서)
+     * - {@code set}: {@code mac}, {@code setKey}(ADXL X·Y·Z 세트)
      */
     @Override
     public OkResponse create(AppUserPrincipal user, StatExclusionRequest body, String ip) {

@@ -4,7 +4,7 @@ import org.springframework.http.HttpStatus;
 
 /**
  * 플랫폼 REST API 전역에서 일관된 HTTP 상태 코드와 오류 코드를 전달하기 위한 도메인 런타임 예외.
- * <p>
+ *
  * {@link GlobalExceptionHandler}가 이 예외를 가로채 RFC 7807 형식의 {@code ProblemDetail} 응답으로 변환한다.
  */
 public class ApiException extends RuntimeException {

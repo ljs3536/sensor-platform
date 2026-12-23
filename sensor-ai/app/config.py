@@ -1,9 +1,9 @@
-"""`sensor-ai` (구 `sensor-compute-ai`) 순수 AI 엔진 환경 설정(DB 미접근, Phase D4).
+"""`sensor-ai` (구 `sensor-compute-ai`) 순수 AI 엔진 환경 설정(DB 미접근).
 
 역할 및 책임:
 - 내부 인증 토큰, 모델 저장 디렉터리, 기본 모델 시드 디렉터리, 추론/학습 서브프로세스 풀 크기·타임아웃을
   환경 변수에서 로드해 불변 `Settings` 데이터클래스로 제공한다.
-- Phase D4부터 이 서비스는 MariaDB에 접속하지 않으며 DB 관련 환경 변수를 갖지 않는다.
+- 이 서비스는 MariaDB에 접속하지 않으며 DB 관련 환경 변수를 갖지 않는다.
 """
 
 from __future__ import annotations

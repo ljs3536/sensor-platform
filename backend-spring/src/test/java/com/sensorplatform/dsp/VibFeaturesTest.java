@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Random;
 import org.junit.jupiter.api.Test;
 
-/** 진동 AI 특징(Phase E): 격자 크기·결정성·g 환산·주파수 위치·Fs 불일치 거부·스냅샷 고정. */
+/** 진동 AI 특징: 격자 크기·결정성·g 환산·주파수 위치·Fs 불일치 거부·스냅샷 고정. */
 class VibFeaturesTest {
 
     static final double FS_ADXL = 3200.0;

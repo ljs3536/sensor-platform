@@ -6,6 +6,7 @@
  * - AxisBar: 그래프 아래 "축 고정" 줄(대상 그래프 선택, X/Y 고정, 최소·최대 입력, 적용, 자동).
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Help } from "./ui";
 import {
   applyRange,
   createChart,
@@ -278,7 +279,10 @@ export function AxisBar({ charts }: { charts: Record<string, GraphChart | null> 
         전체 보기
       </button>
       {error && <span className="error-text">{error}</span>}
-      <span className="hint">휠: 확대 · 왼쪽 버튼+휠: X만 · 오른쪽 버튼+휠: Y만 · 드래그: 이동 · 클릭: 커서 고정(← →)</span>
+      <Help label="그래프 조작법">
+        <p>휠: 확대 · 왼쪽 버튼+휠: X만 · 오른쪽 버튼+휠: Y만</p>
+        <p>드래그: 이동 · 클릭: 커서 고정(← →)</p>
+      </Help>
     </div>
   );
 }

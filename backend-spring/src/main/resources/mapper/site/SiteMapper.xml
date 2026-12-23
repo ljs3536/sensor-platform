@@ -12,35 +12,59 @@
         WHERE name = #{name}
     </select>
 
-    <!-- 비관리자 평면도 이미지 접근 검증: 해당 평면도에 허용 MAC이 1개 이상 배치되어 있는지 확인 -->
-    <select id="countPlanAccess" resultType="int">
-        SELECT COUNT(*)
-        FROM sensor_placement
-        WHERE plan_id = #{planId}
-          AND mac IN
-        <foreach collection="macs" item="m" open="(" separator="," close=")">
-            #{m}
-        </foreach>
+    <!-- 비관리자가 볼 수 있는 평면도 조건: 범위 그룹의 평면도, 허용 MAC이 배치된 평면도, (평면도 배치 화면이면) 전사 평면도 -->
+    <sql id="planVisibleCond">
+        (1 = 0
+        <if test="includeShared">
+            OR fp.group_id IS NULL
+        </if>
+        <if test="groupIds != null and groupIds.size() > 0">
+            OR fp.group_id IN
+            <foreach collection="groupIds" item="g" open="(" separator="," close=")">#{g}</foreach>
+        </if>
+        <if test="macs != null and macs.size() > 0">
+            OR EXISTS (SELECT 1 FROM sensor_placement sp WHERE sp.plan_id = fp.id AND sp.mac IN
+            <foreach collection="macs" item="m" open="(" separator="," close=")">#{m}</foreach>)
+        </if>
+        )
+    </sql>
+
+    <!-- 비관리자 평면도 이미지 접근 검증 -->
+    <select id="countPlanVisible" resultType="int">
+        SELECT COUNT(*) FROM floor_plan fp
+        WHERE fp.id = #{planId} AND <include refid="planVisibleCond"/>
     </select>
+
+    <!-- 비관리자가 볼 수 있는 평면도 목록 -->
+    <select id="selectVisiblePlans" resultType="com.sensorplatform.site.vo.FloorPlanVO">
+        SELECT fp.id, fp.name, fp.file, fp.width, fp.height, fp.sort_order AS sortOrder,
+               fp.group_id AS groupId, fp.created_at AS createdAt
+        FROM floor_plan fp
+        WHERE <include refid="planVisibleCond"/>
+        ORDER BY fp.sort_order ASC, fp.id ASC
+    </select>
+
+    <!-- 평면도 1건 (관리 그룹 확인용) -->
+    <select id="selectPlanById" resultType="com.sensorplatform.site.vo.FloorPlanVO">
+        SELECT id, name, file, width, height, sort_order AS sortOrder, group_id AS groupId, created_at AS createdAt
+        FROM floor_plan WHERE id = #{id}
+    </select>
+
+    <!-- 센서 그룹 존재 건수 -->
+    <select id="countGroupById" resultType="int">
+        SELECT COUNT(*) FROM sensor_group WHERE id = #{id}
+    </select>
+
+    <!-- 평면도 관리 그룹 변경 -->
+    <update id="updateFloorPlanGroup">
+        UPDATE floor_plan SET group_id = #{groupId} WHERE id = #{id}
+    </update>
 
     <!-- 관리자용 전체 평면도 목록 조회 -->
     <select id="selectAllPlans" resultType="com.sensorplatform.site.vo.FloorPlanVO">
-        SELECT id, name, file, width, height, sort_order AS sortOrder, created_at AS createdAt
+        SELECT id, name, file, width, height, sort_order AS sortOrder, group_id AS groupId, created_at AS createdAt
         FROM floor_plan
         ORDER BY sort_order ASC, id ASC
-    </select>
-
-    <!-- 비관리자용 평면도 목록 조회: 허용 MAC이 배치된 평면도만 DISTINCT 필터링 -->
-    <select id="selectPlansByMacs" resultType="com.sensorplatform.site.vo.FloorPlanVO">
-        SELECT DISTINCT fp.id, fp.name, fp.file, fp.width, fp.height,
-               fp.sort_order AS sortOrder, fp.created_at AS createdAt
-        FROM floor_plan fp
-        JOIN sensor_placement sp ON sp.plan_id = fp.id
-        WHERE sp.mac IN
-        <foreach collection="macs" item="m" open="(" separator="," close=")">
-            #{m}
-        </foreach>
-        ORDER BY fp.sort_order ASC, fp.id ASC
     </select>
 
     <!-- 관리자용 전체 센서 평면도 배치 좌표 조회 -->
@@ -144,8 +168,8 @@
 
     <!-- 신규 평면도 메타데이터 등록 (이미지 파일 저장 전 ID 발급용, file 초기값 빈 문자열) -->
     <insert id="insertFloorPlan" parameterType="com.sensorplatform.site.vo.FloorPlanVO" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
-        INSERT INTO floor_plan (name, file, width, height, sort_order)
-        VALUES (#{name}, '', #{width}, #{height}, #{sortOrder})
+        INSERT INTO floor_plan (name, file, width, height, sort_order, group_id)
+        VALUES (#{name}, '', #{width}, #{height}, #{sortOrder}, #{groupId})
     </insert>
 
     <!-- 평면도 저장 파일명 및 선택적 픽셀 해상도(width, height) 갱신 -->
@@ -187,6 +211,27 @@
     <delete id="deleteAllPlacements">
         DELETE FROM sensor_placement
     </delete>
+
+    <!-- 주어진 MAC의 배치만 삭제 (비관리자 배치 저장) -->
+    <delete id="deletePlacementsByMacs">
+        DELETE FROM sensor_placement
+        WHERE mac IN
+        <foreach collection="macs" item="m" open="(" separator="," close=")">
+            #{m}
+        </foreach>
+    </delete>
+
+    <!-- 평면도에 주어진 MAC 밖의 센서가 배치된 수 (MAC이 비면 전체 배치 수) -->
+    <select id="countPlacementsOutside" resultType="int">
+        SELECT COUNT(*) FROM sensor_placement
+        WHERE plan_id = #{planId}
+        <if test="macs != null and macs.size() > 0">
+            AND mac NOT IN
+            <foreach collection="macs" item="m" open="(" separator="," close=")">
+                #{m}
+            </foreach>
+        </if>
+    </select>
 
     <!-- 센서 1대의 평면도 정규화 좌표(x, y) 삽입 -->
     <insert id="insertPlacement">

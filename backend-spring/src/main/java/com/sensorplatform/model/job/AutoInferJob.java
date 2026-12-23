@@ -17,8 +17,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 
 /**
- * Phase D3 초음파 자동 추론 스케줄러(Python {@code auto_infer_worker.py} 이식).
- * <p>
+ * 초음파 자동 추론 스케줄러(Python {@code auto_infer_worker.py} 이식).
+ *
  * - {@code worker_cursor('auto_infer')} + {@code inserted_at} 3초 안정구간 조건으로 패킷을 순차 조회한다.
  * - Java {@link ModelService#decodeUltraFeatures}로 320빈 특징 배열을 산출해 DB 미접근 {@code sensor-ai}에
  *   전달하고, 반환된 점수로 {@code ai_infer} 및 {@code device.last_auto_infer_id}를 기록한다.

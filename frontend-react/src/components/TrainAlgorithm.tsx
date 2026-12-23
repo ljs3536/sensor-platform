@@ -7,6 +7,7 @@
 import type { AiModel } from "../api/types";
 import { num } from "../lib/format";
 import { useState } from "react";
+import { Help } from "./ui";
 
 export type Algorithm = "protonet" | "hoko";
 
@@ -77,9 +78,21 @@ export function TrainAlgorithmFields({
         </div>
       </div>
       <div className="hint small">
-        {algorithm === "hoko"
-          ? `HOKO: 정상 데이터의 대역 포락선 흐름(다음 구간 예측)을 학습하고, 학습된 상태가 정상 분포에서 벗어난 정도로 판정합니다. ${hokoHint} 점수는 임계치 대비 배율(1.0 이상 = 이상)입니다.`
-          : "ProtoNet: 1D CNN 임베딩이 정상 데이터의 중심(prototype)에서 떨어진 거리로 판정합니다."}
+        {algorithm === "hoko" ? (
+          <>
+            HOKO: 정상 흐름 예측 기반 판정
+            <Help>
+              <p>정상 데이터의 대역 포락선 흐름(다음 구간 예측)을 학습하고, 학습된 상태가 정상 분포에서 벗어난 정도로 판정합니다.</p>
+              {hokoHint && <p>{hokoHint}</p>}
+              <p>점수는 임계치 대비 배율(1.0 이상 = 이상)입니다.</p>
+            </Help>
+          </>
+        ) : (
+          <>
+            ProtoNet: 정상 중심과의 거리로 판정
+            <Help>1D CNN 임베딩이 정상 데이터의 중심(prototype)에서 떨어진 거리로 판정합니다.</Help>
+          </>
+        )}
       </div>
       <details>
         <summary>학습 설정</summary>

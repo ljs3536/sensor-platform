@@ -232,7 +232,7 @@
     </select>
 
     <!-- 초음파 패킷과 최신 자동 추론 결과·모델명 조인 공통 FROM 절 -->
-    <!-- Phase F: 패킷 p가 통계 제외 규칙(기간·단건·ADXL 세트)에 걸리는지. StatsStore.NOT_EXCLUDED_SQL과 같은 조건 -->
+    <!-- 패킷 p가 통계 제외 규칙(기간·단건·ADXL 세트)에 걸리는지. StatsStore.NOT_EXCLUDED_SQL과 같은 조건 -->
     <sql id="excludedExists">
         EXISTS (SELECT 1 FROM stat_exclusion se WHERE se.mac = p.mac AND (
               (se.scope = 'range' AND (se.start_at IS NULL OR p.received_at &gt;= se.start_at)
@@ -467,7 +467,7 @@
         </if>
     </delete>
 
-    <!-- ================= Phase E 진동 AI: 학습·추론 대상 목록 (PIEZO 패킷 / ADXL 완성 세트) ================= -->
+    <!-- ================= 진동 AI: 학습·추론 대상 목록 (PIEZO 패킷 / ADXL 완성 세트) ================= -->
 
     <!-- 진동 표본 공통 FROM: PIEZO는 패킷 1건, ADXL은 X·Y·Z가 모두 있는 set_key 1개가 표본 1건 -->
     <sql id="vibSampleBase">

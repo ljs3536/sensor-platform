@@ -1,5 +1,5 @@
 /**
- * 진동 AI 진단모델 패널 (`/models?domain=vib`, Phase E).
+ * 진동 AI 진단모델 패널 (`/models?domain=vib`).
  * - 표본 단위: PIEZO는 패킷 1건, ADXL은 X·Y·Z가 모두 모인 세트 1개.
  * - 특징은 서버(Spring)가 g 환산 Welch PSD(log10)로 만들고, 학습 시점 전처리 설정을 모델에 고정한다.
  * - 점수는 축(채널)별 `거리 / 축 임계치`의 최댓값(배율)이다. 1.0 이상이면 어느 한 축이 정상 범위를 벗어났다는 뜻.
@@ -21,7 +21,7 @@ import { LayoutBar, useModelLayout, type ModelLayout } from "../components/Model
 import { VibAutoInferCard } from "../components/ModelGlobalSettings";
 import { AutoInferNote, SensorModelTable } from "../components/SensorModelTable";
 import { ALGORITHM_LABEL, ThresholdText, TrainAlgorithmFields, useTrainAlgorithm } from "../components/TrainAlgorithm";
-import { Empty, ErrorBox, Modal, Pager, useAction, useLoad, useToast } from "../components/ui";
+import { Empty, ErrorBox, Help, Modal, Pager, useAction, useLoad, useToast } from "../components/ui";
 import { buildOptions, optsFromDefaults, vibFftSeries, vibRawSeries, VibResultInfo, type AnalysisDefaults } from "../components/VibOptions";
 import { deviceLabel, fmtTime, num, today } from "../lib/format";
 import { isUltra, sensorKind, useDevices } from "../lib/devices";
@@ -188,7 +188,7 @@ interface SampleFilter {
   end: string;
   analyzed: string;
   anomaly: string;
-  /** Phase F: 통계 제외 규칙에 걸린 표본 숨기기(기본 켬). */
+  /** 통계 제외 규칙에 걸린 표본 숨기기(기본 켬). */
   hideExcluded: boolean;
   page: number;
   size: number;
@@ -824,8 +824,11 @@ function VibTrainModal({ mac, type, keys, onClose, onStarted }: { mac: string; t
       }
     >
       <div className="note">
-        {mac} · 정상 {type === "ADXL" ? "세트" : "패킷"} {keys.length}개로 학습합니다. 지금 활성 통계 기준의 필터·창·g 환산 설정이 이 모델에 고정됩니다.
-        {type === "ADXL" ? " X·Y·Z 축마다 모델을 따로 학습해 하나로 묶습니다." : ""}
+        {mac} · 정상 {type === "ADXL" ? "세트" : "패킷"} {keys.length}개로 학습합니다.
+        <Help>
+          <p>지금 활성 통계 기준의 필터·창·g 환산 설정이 이 모델에 고정됩니다.</p>
+          {type === "ADXL" && <p>X·Y·Z 축마다 모델을 따로 학습해 하나로 묶습니다.</p>}
+        </Help>
       </div>
       <label className="field">
         <span>모델 이름 (1~60자)</span>
@@ -865,8 +868,10 @@ function VibModelsTable({
   return (
     <section className="card">
       <header className="card-head">
-        <h2>{type} 진동 모델</h2>
-        <span className="muted small">이 센서 전용 모델 · 적용한 모델이 실시간 자동 추론과 현장 이중 알람(ISO + AI)에 쓰입니다. 진동은 공용 기본 모델이 없습니다.</span>
+        <h2>
+          {type} 진동 모델
+          <Help>이 센서 전용 모델입니다. 적용한 모델이 실시간 자동 추론과 현장 이중 알람(ISO + AI)에 쓰입니다. 진동은 공용 기본 모델이 없습니다.</Help>
+        </h2>
         <span className="grow" />
         {canOperate && activeId && (
           <button type="button" className="ghost small" disabled={busy} onClick={() => void apply(null)}>
@@ -1022,7 +1027,10 @@ function VibModelDetail({ id, onClose, onChanged }: { id: number; onClose: () =>
             <dd>{m.appliedDevices.length ? m.appliedDevices.map((d) => d.displayName || d.mac).join(", ") : "없음"}</dd>
           </dl>
           {scores.length > 0 && <GraphCard title="검증 정상 표본 배율" series={scores} xLabel="표본" yLabel="배율" height={220} />}
-          <div className="muted small">특징은 학습 때의 필터·창·g 환산 설정으로 고정되어, 통계 설정을 바꿔도 이 모델의 판정 기준은 바뀌지 않습니다.</div>
+          <div className="muted small">
+            판정 기준은 학습 때 설정으로 고정됩니다.
+            <Help>특징은 학습 때의 필터·창·g 환산 설정으로 고정되어, 통계 설정을 바꿔도 이 모델의 판정 기준은 바뀌지 않습니다.</Help>
+          </div>
           <div className="row">
             {hasPage("models.data") && (
               <button type="button" className="ghost small" onClick={() => (onClose(), navigate(vibUrl({ mac: m.mac, type: m.sensorType, tab: "data", trainOf: m.id })))}>

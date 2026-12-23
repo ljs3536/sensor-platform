@@ -18,13 +18,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 현장 상태 감시 작업({@code SiteWatchScheduler}, Phase B). Python {@code SiteWatchWorker}를 옮겼다.
- * <ol>
- *   <li>수신기(ingestor MQTT)가 끊겼으면 점검을 보류한다. 끊긴 동안 모든 센서가 {@code lost}로 바뀌는 오탐 폭주를 막는다.</li>
- *   <li>센서 전체를 {@link SiteStateEvaluator}로 판정해 {@code site_state}/{@code site_state_history}에 기록한다.</li>
- *   <li>{@code alarm}·{@code lost}·{@code ai_warn}(진동 AI 연속 이상)으로의 전이만 {@link AlertNotifier}로 통지한다.</li>
- *   <li>결과와 무관하게 매 주기 {@code worker_heartbeat('site_watch')}를 남긴다(3.2 감시 중단 판정).</li>
- * </ol>
+ * 현장 상태 감시 작업({@code SiteWatchScheduler}). Python {@code SiteWatchWorker}를 옮겼다.
+ * 1. 수신기(ingestor MQTT)가 끊겼으면 점검을 보류한다. 끊긴 동안 모든 센서가 {@code lost}로 바뀌는 오탐 폭주를 막는다.
+ * 2. 센서 전체를 {@link SiteStateEvaluator}로 판정해 {@code site_state}/{@code site_state_history}에 기록한다.
+ * 3. {@code alarm}·{@code lost}·{@code ai_warn}(진동 AI 연속 이상)으로의 전이만 {@link AlertNotifier}로 통지한다.
+ * 4. 결과와 무관하게 매 주기 {@code worker_heartbeat('site_watch')}를 남긴다(3.2 감시 중단 판정).
+ *
  * 1회 실행은 MariaDB 이름 잠금({@value #LOCK_NAME}) 안에서만 돈다. 같은 작업이 다른 프로세스에서 돌고 있으면 건너뛴다.
  */
 public class SiteWatchJob {
@@ -96,11 +95,9 @@ public class SiteWatchJob {
 
     /**
      * 변경 이벤트에 따른 즉시 재판정을 요청한다.
-     * <ul>
-     *   <li>{@code SITE_WATCH_ENABLED=false} 등으로 스케줄러가 연결되지 않았으면 무시한다.</li>
-     *   <li>직전 점검 완료 후 {@value #RECHECK_MIN_GAP_MS}ms 이내 요청은 남은 시간 뒤 1회로 합친다.</li>
-     *   <li>이미 점검 중이면 끝난 뒤 1회 더 실행한다.</li>
-     * </ul>
+     * - {@code SITE_WATCH_ENABLED=false} 등으로 스케줄러가 연결되지 않았으면 무시한다.
+     * - 직전 점검 완료 후 {@value #RECHECK_MIN_GAP_MS}ms 이내 요청은 남은 시간 뒤 1회로 합친다.
+     * - 이미 점검 중이면 끝난 뒤 1회 더 실행한다.
      */
     public void requestRecheck() {
         requestRecheck(0L);

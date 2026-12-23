@@ -1,4 +1,4 @@
-"""Phase 1 통합 검증 및 장애 주입(Fault Injection) 자동화 스크립트.
+"""수신·저장 경로 통합 검증 및 장애 주입(Fault Injection) 자동화 스크립트.
 
 검증 항목 (수신·저장 경로 + DDL 규칙):
   0. MariaDB 11 스키마(Flyway V1 31개 테이블), KST 타임존(+09:00), STRICT_TRANS_TABLES,
@@ -227,7 +227,7 @@ def verify_ingestion_commands_and_dedup() -> None:
         print("  OK: PIEZO/ADXL 3축 세트 묶기(set_no=1, sample_rate=15) 및 초음파 수집 확인")
 
         # 소문자 MAC으로 들어온 초음파 패킷이 대문자 MAC으로 정규화돼 최신 원본 HEX가 보관되는지 확인
-        # (Phase D4부터 dB SPL 환산·다운샘플링은 Spring Java DSP가 하고, ingestor는 원본 HEX만 넘긴다)
+        # (dB SPL 환산·다운샘플링은 Spring Java DSP가 하고, ingestor는 원본 HEX만 넘긴다)
         _, st_ultra = http_json("GET", "/internal/ingestor/state?device=TESTP1ULTRA01")
         lu = st_ultra.get("latest_ultrasonic")
         assert lu and lu.get("kind") == "ultrasonic" and lu.get("sensor_data_hex"), f"초음파 최신 원본 HEX 누락: {lu}"

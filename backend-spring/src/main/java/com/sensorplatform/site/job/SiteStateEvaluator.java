@@ -12,18 +12,16 @@ import java.util.Map;
 
 /**
  * 센서 1대의 연결 상태({@code link}), 알람 등급({@code alarm}), 종합 상태({@code state}) 판정.
- * <p>
+ *
  * Python {@code sensor-compute-ai/app/workers/site_watch_worker.py}의 {@code evaluate_sensor_state}를
  * 그대로 옮긴 순수 함수다(DB·시계 접근 없음). 같은 입력에 같은 결과가 나오는지는
  * {@code SiteStateEvaluatorTest}의 Python 정답 파일 교차 테스트로 확인한다.
- * <ul>
- *   <li>link: {@code ok · lost · stopped}(사용자가 정지) {@code · none}(수신 이력 없음) {@code · offline}(수신기 끊김)</li>
- *   <li>state는 link가 {@code ok}가 아니면 모두 {@code lost}(미수신)이고, 이유는 link로 구분한다.</li>
- *   <li>진동 state 우선순위: {@code alarm > lost > warn > ai_warn > caution > good > ok}</li>
- *   <li>진동 AI({@code ai}, Phase E 이중 알람): ISO SRSS 알람({@code alarm})과 별도 지표. 최근 진동 자동 추론이 연속
- *       {@code vibAiStreakLimit}회 이상이면 {@code over} → ISO가 위험·경고가 아니어도 state를 {@code ai_warn}으로 올린다.</li>
- *   <li>초음파 state 우선순위: {@code alarm > lost > good > ok}</li>
- * </ul>
+ * - link: {@code ok · lost · stopped}(사용자가 정지) {@code · none}(수신 이력 없음) {@code · offline}(수신기 끊김)
+ * - state는 link가 {@code ok}가 아니면 모두 {@code lost}(미수신)이고, 이유는 link로 구분한다.
+ * - 진동 state 우선순위: {@code alarm > lost > warn > ai_warn > caution > good > ok}
+ * - 진동 AI({@code ai}, 이중 알람): ISO SRSS 알람({@code alarm})과 별도 지표. 최근 진동 자동 추론이 연속
+ *   {@code vibAiStreakLimit}회 이상이면 {@code over} → ISO가 위험·경고가 아니어도 state를 {@code ai_warn}으로 올린다.
+ * - 초음파 state 우선순위: {@code alarm > lost > good > ok}
  */
 public final class SiteStateEvaluator {
 

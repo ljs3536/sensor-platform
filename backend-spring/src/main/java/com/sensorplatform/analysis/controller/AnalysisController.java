@@ -65,7 +65,7 @@ public class AnalysisController {
     // ---------------- 수신 세트·패킷 목록 ----------------
     /**
      * 데이터 분석 화면용 수신 세트(ADXL 3축 묶음) 또는 개별 패킷(PIEZO/ULTRASONIC) 목록을 조회한다.
-     * <p>
+     *
      * MAC 접근 권한을 검증한 뒤, {@code sensorType}이 생략되면 장치의 최근 센서 종류({@code last_sensor})로 추론한다.
      */
     @GetMapping("/sets")
@@ -138,7 +138,7 @@ public class AnalysisController {
     // ---------------- 초음파 dB SPL 보정 ----------------
     /**
      * 초음파 dB SPL 환산 보정 설정과 계산 공식을 조회한다.
-     * <p>
+     *
      * 계산 엔진이 장애 상태여도 {@code app_setting}에 저장된 설정을 대신 돌려주어 설정 화면이 깨지지 않게 한다.
      * 응답은 계산 엔진 스키마를 그대로 합친 것이라 Map이다.
      */

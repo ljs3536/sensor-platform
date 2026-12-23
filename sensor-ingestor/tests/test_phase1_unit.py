@@ -1,4 +1,4 @@
-"""Phase 1 sensor-ingestor 단위 테스트 (표준 unittest 기반)."""
+"""sensor-ingestor 단위 테스트 (표준 unittest 기반)."""
 
 from __future__ import annotations
 

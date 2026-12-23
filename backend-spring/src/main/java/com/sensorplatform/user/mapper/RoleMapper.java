@@ -8,7 +8,7 @@ import org.apache.ibatis.annotations.Param;
 
 /**
  * 동적 역할({@code app_role})·허용 페이지({@code app_role_page}) CRUD 및 역할별 사용자 배정 수 조회를 위한 MyBatis 매퍼.
- * <p>
+ *
  * SQL 정의는 {@code mapper/user/RoleMapper.xml}에 위치한다.
  */
 @Mapper

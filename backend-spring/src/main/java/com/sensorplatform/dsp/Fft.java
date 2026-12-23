@@ -6,7 +6,7 @@ import pl.edu.icm.jlargearrays.ConcurrencyUtils;
 
 /**
  * NumPy {@code np.fft}(rfft·irfft·fft·ifft)와 같은 정의의 이산 푸리에 변환 (JTransforms).
- * <p>
+ *
  * - 정규화는 NumPy 기본값과 같다: 정변환 무정규화, 역변환 1/N.
  * - JTransforms 내부 다중 스레드는 끈다(요청 스레드 하나에서 계산; 서버 동시 요청과 스레드 경합 방지).
  */

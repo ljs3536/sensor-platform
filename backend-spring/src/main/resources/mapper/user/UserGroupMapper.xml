@@ -240,4 +240,47 @@
         ORDER BY gd.mac ASC
     </select>
 
+    <!-- 사용자의 소속 그룹과 모든 하위 그룹 ID (관리자 메뉴 범위) -->
+    <select id="selectGroupSubtreeIds" resultType="java.lang.Long">
+        WITH RECURSIVE my_groups AS (
+            SELECT group_id FROM user_group WHERE user_id = #{userId}
+            UNION
+            SELECT sg.id FROM sensor_group sg JOIN my_groups mg ON sg.parent_id = mg.group_id
+        )
+        SELECT DISTINCT group_id FROM my_groups
+    </select>
+
+    <!-- 주어진 MAC 중 어느 그룹에든 배정된 MAC -->
+    <select id="selectGroupedMacs" resultType="java.lang.String">
+        SELECT DISTINCT mac FROM group_device
+        WHERE mac IN
+        <foreach collection="macs" item="m" open="(" separator="," close=")">
+            #{m}
+        </foreach>
+    </select>
+
+    <!-- 그룹과 모든 하위 그룹에 배정된 MAC -->
+    <select id="selectSubtreeMacs" resultType="java.lang.String">
+        WITH RECURSIVE sub AS (
+            SELECT id FROM sensor_group WHERE id = #{groupId}
+            UNION
+            SELECT sg.id FROM sensor_group sg JOIN sub ON sg.parent_id = sub.id
+        )
+        SELECT DISTINCT gd.mac FROM group_device gd JOIN sub ON sub.id = gd.group_id
+    </select>
+
+    <!-- 주어진 그룹들에서 주어진 MAC 배정 삭제 -->
+    <delete id="deleteGroupDevicesIn">
+        DELETE FROM group_device
+        WHERE group_id IN
+        <foreach collection="groupIds" item="g" open="(" separator="," close=")">#{g}</foreach>
+        AND mac IN
+        <foreach collection="macs" item="m" open="(" separator="," close=")">#{m}</foreach>
+    </delete>
+
+    <!-- 바로 아래 하위 그룹 수 -->
+    <select id="countChildGroups" resultType="int">
+        SELECT COUNT(*) FROM sensor_group WHERE parent_id = #{id}
+    </select>
+
 </mapper>

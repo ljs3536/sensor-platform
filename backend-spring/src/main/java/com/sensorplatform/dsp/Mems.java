@@ -17,7 +17,7 @@ public final class Mems {
     private static final List<String> NUMERIC = List.of(
         "frequency_divisor", "low_hz", "high_hz", "low_sensitivity", "mid_intercept", "mid_slope", "high_sensitivity");
 
-    /** 공장 기본 보정값 (새 사본). */
+    /** 기본 보정값 (새 사본). */
     public static Map<String, Object> defaults() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("frequency_enabled", true);

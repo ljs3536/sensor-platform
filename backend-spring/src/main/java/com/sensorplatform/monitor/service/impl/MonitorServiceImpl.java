@@ -158,7 +158,7 @@ public class MonitorServiceImpl implements MonitorService {
     }
 
     /**
-     * Phase D3/D4: ingestor가 원시 초음파 HEX({@code sensor_data_hex})만 넘긴 경우 Java DSP({@link Decode}·{@link UltrasonicDb}·{@link ViewPack})로
+     * ingestor가 원시 초음파 HEX({@code sensor_data_hex})만 넘긴 경우 Java DSP({@link Decode}·{@link UltrasonicDb}·{@link ViewPack})로
      * 모니터 그래프({@code x}, {@code y}, {@code db_y}, {@code db_formula})를 구성한다.
      * 이미 {@code x}/{@code y}/{@code db_y}가 계산되어 있으면 그대로 유지하되, {@code sensor_data_hex}가 있으면 최신 DB dB 보정을 항상 적용한다.
      */

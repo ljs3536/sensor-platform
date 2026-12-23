@@ -5,7 +5,7 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * {@code application.properties}의 {@code app.*} 외부 설정을 바인딩하는 설정 프로퍼티 클래스.
- * <p>
+ *
  * 내부 마이크로서비스(Ingestor, sensor-ai) 접속 주소와 공유 토큰, 현장 도면 저장 디렉터리,
  * 초기 관리자 계정 시딩 정보, 로그인 실패 계정 잠금 정책을 관리한다.
  */

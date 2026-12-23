@@ -1,4 +1,4 @@
-"""진동(PIEZO·ADXL 축별) One-Class ProtoNet 1D CNN 백본 (`ai_server/model_vibe_cnn.py` 그대로 이식, Phase E).
+"""진동(PIEZO·ADXL 축별) One-Class ProtoNet 1D CNN 백본 (`ai_server/model_vibe_cnn.py` 그대로 이식).
 
 역할 및 책임:
 - 초음파 백본(`model_ultrasonic_cnn.Classifier`)과 같은 5단 Conv1d 구조 앞에 `SpatialAttention1D`(주파수 위치 가중)를 둔다.
@@ -7,7 +7,7 @@
   (사용하지 않던 `ProtoNet` 클래스만 뺐다).
 
 입력은 Spring이 만든 진동 특징(고정 주파수 격자의 log10 가속도 PSD, g²/Hz)이다. 원본 LDMS는 화면을 거치지 않은
-원시 Count 파형을 그대로 넣었으나, 장치마다 감도(g/LSB)·Fs가 달라 Phase E부터는 g 환산 스펙트럼을 쓴다.
+원시 Count 파형을 그대로 넣었으나, 장치마다 감도(g/LSB)·Fs가 달라 여기서는 g 환산 스펙트럼을 쓴다.
 """
 
 import torch

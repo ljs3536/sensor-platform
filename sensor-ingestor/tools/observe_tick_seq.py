@@ -1,4 +1,4 @@
-"""실센서 재부팅 시 tick/seq 초기화 동작 실측 도구 (Phase 1 완료 기준 ① 지원).
+"""실센서 재부팅 시 tick/seq 초기화 동작 실측 도구.
 
 사용법:
     python tools/observe_tick_seq.py --host 127.0.0.1 --port 1883 --topic "V/#,D/#" --mac AA586F312070

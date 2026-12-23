@@ -11,7 +11,7 @@ import org.springframework.web.servlet.HandlerInterceptor;
 
 /**
  * 역할의 허용 페이지/탭({@code app_role_page})을 백엔드 {@code /api/**} 경로에 강제하는 MVC 인터셉터.
- * <p>
+ *
  * 프론트엔드 메뉴를 숨기는 것만으로 끝내지 않고, URL·API 직접 호출로 권한 없는 기능에 접근하려는 우회를
  * 컨트롤러 실행 전에 403({@code FORBIDDEN_ROLE})으로 차단한다.
  */
@@ -92,11 +92,37 @@ public class PagePermissionInterceptor implements HandlerInterceptor {
             requireAny(user, "stats.ultrasonic");
         } else if (uri.startsWith("/api/stats")) {
             requireAny(user, "stats.vibration", "stats.ultrasonic", "settings.stat");
+        } else if (uri.startsWith("/api/admin/roles")) {
+            // 사용자 화면의 역할 선택도 역할 목록을 읽는다.
+            if (isGet(req)) requireAny(user, "admin.roles", "admin.users");
+            else requireAny(user, "admin.roles");
+        } else if (uri.startsWith("/api/admin/users")) {
+            requireAny(user, "admin.users");
+        } else if (uri.equals("/api/admin/groups") && isGet(req)) {
+            // 사용자 소속 그룹, 센서 등록 그룹, 평면도 관리 그룹 선택도 그룹 목록(범위 안)을 읽는다.
+            requireAny(user, "admin.groups", "admin.users", "admin.plan", "settings.devices");
+        } else if (uri.startsWith("/api/admin/groups")) {
+            requireAny(user, "admin.groups");
+        } else if (uri.startsWith("/api/admin/audit-logs")) {
+            requireAny(user, "admin.audit");
+        } else if (uri.startsWith("/api/admin/quarantine") || uri.startsWith("/api/settings")
+                || uri.startsWith("/api/import")) {
+            requireAny(user, "admin.data");
+        } else if (uri.startsWith("/api/admin")) {
+            // 위에서 매핑하지 않은 관리자 API는 관리자 역할만 쓴다.
+            throw ApiException.forbidden("FORBIDDEN_ROLE", "관리자(ADMIN) 권한이 필요합니다.");
+        } else if (uri.startsWith("/api/site/placements") || (uri.startsWith("/api/site/plans") && !isGet(req))) {
+            requireAny(user, "admin.plan");
+        } else if (uri.startsWith("/api/site/plans")) {
+            requireAny(user, "site", "admin.plan");
         } else if (uri.startsWith("/api/site")) {
-            // 평면도·배치 변경 API는 SiteController에서 ADMIN만 허용한다.
             requireAny(user, "site");
         }
         return true;
+    }
+
+    private static boolean isGet(HttpServletRequest req) {
+        return "GET".equalsIgnoreCase(req.getMethod());
     }
 
     /**

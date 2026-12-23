@@ -1,4 +1,4 @@
-"""Phase 1 sensor-ingestor 서비스·단일쓰기큐·스풀·CSV왕복·HTTP API 통합 단위 테스트."""
+"""sensor-ingestor 서비스·단일쓰기큐·스풀·CSV왕복·HTTP API 통합 단위 테스트."""
 
 from __future__ import annotations
 
@@ -330,7 +330,7 @@ class TestDbWriterSpoolAndCsvRoundTrip(unittest.TestCase):
                     self.assertEqual({r["set_no"] for r in adxl_rows}, {1})
                     self.assertEqual({r["sample_rate"] for r in adxl_rows}, {15})
 
-                    # Phase D4: 초음파 실시간 state에 원시 sensor_data_hex가 포함되어야 함(dB 환산은 Spring Java DSP가 수행)
+                    # 초음파 실시간 state에 원시 sensor_data_hex가 포함되어야 함(dB 환산은 Spring Java DSP가 수행)
                     st_u = service.state("TESTMAC01")
                     self.assertTrue(len(st_u["latest_ultrasonic"]["sensor_data_hex"]) > 100)
                     st_v = service.state("TESTMAC02")

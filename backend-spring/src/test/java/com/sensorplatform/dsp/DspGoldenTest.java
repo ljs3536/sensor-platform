@@ -31,8 +31,8 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
 /**
- * Python compute DSP ↔ Java {@code com.sensorplatform.dsp} 골든 교차 검증 (Phase D1).
- * <p>
+ * Python compute DSP ↔ Java {@code com.sensorplatform.dsp} 골든 교차 검증.
+ *
  * 골든: {@code sensor-compute-ai/tests/make_dsp_golden.py} 가 만든 {@code golden/dsp_*.json.gz}.
  * 허용오차: 수치 배열은 |a−b| ≤ 1e-9·max|배열| (+ 6자리 반올림·12유효숫자 양자 1칸),
  * 정수(판정·빈·개수·인덱스)와 문자열의 숫자 아닌 부분은 정확히 같아야 한다.

@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { CsvStatus, QuarantineSummary } from "../api/types";
 import { fmtTime } from "../lib/format";
-import { Empty, ErrorBox, useAction, useLoad, usePolling } from "./ui";
+import { Empty, ErrorBox, Help, useAction, useLoad, usePolling } from "./ui";
 
 /** 데이터 관리 탭: 원본 패킷 보관 일수(0=영구)와 누적 CSV 가져오기(ADMIN 전용). */
 export default function DataManagement() {
@@ -31,10 +31,16 @@ export default function DataManagement() {
     <div className="grid two">
       <section className="card">
         <header className="card-head">
-          <h2>원본 패킷 보관 기간</h2>
+          <h2>
+            원본 패킷 보관 기간
+            <Help>
+              <p>기간이 지난 원본 packet은 매일 새벽 배치로 지웁니다. 통계와 추론 이력은 남습니다.</p>
+              <p>다만 설정에서 보정 기준을 바꿔 통계를 다시 계산하면 <b>원본이 없는 기간의 통계는 사라지거나 보이지 않게 됩니다.</b></p>
+            </Help>
+          </h2>
         </header>
         <ErrorBox error={retention.error} onRetry={retention.reload} />
-        <p className="hint">기간이 지난 원본 packet은 매일 새벽 배치로 지웁니다. 0이면 지우지 않습니다. 통계와 추론 이력은 남지만, 설정에서 보정 기준을 바꿔 통계를 다시 계산하면 <b>원본이 없는 기간의 통계는 사라지거나 화면에 보이지 않게 됩니다.</b></p>
+        <p className="hint">기간이 지난 원본은 매일 새벽에 지웁니다.</p>
         <div className="row">
           <label className="field">
             <span>일수 (0 = 영구)</span>
@@ -81,19 +87,19 @@ function QuarantineCard() {
   return (
     <section className="card" style={{ marginTop: 16 }}>
       <header className="card-head">
-        <h2>격리 파일 (DB 저장 실패 레코드)</h2>
+        <h2>
+          격리 파일 (DB 저장 실패 레코드)
+          <Help>
+            <p>DB가 거부한 패킷·설정과 그 오류 메시지를 ingestor 서버의 격리 폴더에 날짜별 파일로 남긴 기록입니다.{s?.retentionDays ? ` ${s.retentionDays}일이 지난 파일은 자동으로 지워집니다.` : ""}</p>
+            <p>센서 설정·전역 설정 오류는 해당 화면에서 다시 저장하면 됩니다.</p>
+          </Help>
+        </h2>
         <button type="button" className="ghost small" onClick={q.reload}>
           새로고침
         </button>
       </header>
       <ErrorBox error={q.error} onRetry={q.reload} />
-      <p className="hint">
-        DB가 거부한 패킷·설정과 그 오류 메시지를 ingestor 서버의 격리 폴더에 날짜별 파일로 남긴 기록입니다.
-        {s?.retentionDays ? ` ${s.retentionDays}일이 지난 파일은 자동으로 지워집니다.` : ""}
-        <br />
-        <b>패킷은 실시간 CSV에도 저장돼 있으므로, 위의 "누적 CSV 가져오기"를 실행하면 DB에 다시 들어갑니다</b>(이미 있는 패킷은 건너뜀).
-        센서 설정·전역 설정 오류는 해당 화면에서 다시 저장하면 됩니다.
-      </p>
+      <p className="hint">패킷은 위의 "누적 CSV 가져오기"로 다시 넣을 수 있습니다.</p>
       {s && (
         <>
           <dl className="kv">
@@ -191,10 +197,15 @@ function CsvCard() {
   return (
     <section className="card">
       <header className="card-head">
-        <h2>누적 CSV 가져오기</h2>
+        <h2>
+          누적 CSV 가져오기
+          <Help>
+            <p>ingestor의 CSV 폴더에 쌓인 수신 기록을 DB로 가져옵니다(source=csv). 이미 있는 패킷은 중복으로 건너뜁니다.</p>
+            <p>보관 기간보다 오래된 기록은 가져와도 다음 새벽에 원본이 지워집니다.</p>
+          </Help>
+        </h2>
       </header>
       <ErrorBox error={status.error} onRetry={status.reload} />
-      <p className="hint">ingestor의 CSV 폴더에 쌓인 수신 기록을 DB로 가져옵니다(source=csv). 이미 있는 패킷은 중복으로 건너뜁니다. 보관 기간보다 오래된 기록은 가져와도 다음 새벽에 원본이 지워집니다.</p>
       {s && (
         <>
           <dl className="kv">

@@ -16,6 +16,7 @@ import com.sensorplatform.device.vo.DeviceVO;
 import com.sensorplatform.device.vo.VibActiveModelVO;
 import com.sensorplatform.system.service.AuditService;
 import com.sensorplatform.user.service.AccessControlService;
+import com.sensorplatform.user.service.GroupAdminService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -46,14 +47,32 @@ public class DeviceController {
     private final DeviceService deviceService;
     private final AccessControlService access;
     private final AuditService audit;
+    private final GroupAdminService groupAdminService;
 
-    public DeviceController(DeviceService deviceService, AccessControlService access, AuditService audit) {
+    public DeviceController(DeviceService deviceService, AccessControlService access, AuditService audit,
+                            GroupAdminService groupAdminService) {
         this.deviceService = deviceService;
         this.access = access;
         this.audit = audit;
+        this.groupAdminService = groupAdminService;
     }
 
-    /** 장치 목록(이름 유무·센서 종류·미배정 필터, 사용자 MAC 권한 범위). {@code unassigned=true}는 관리자 전용. */
+    /** 장치 관리 화면 + 조작 기능 허용(센서 등록·정보 수정·평가 구간) */
+    private void requireDeviceOperate(AppUserPrincipal user) {
+        access.requirePage(user, "settings.devices");
+        access.requireOperatorOrAdmin(user);
+    }
+
+    /** 센서 정보 수정 권한 + 그 센서를 볼 수 있는지 */
+    private void requireDeviceEdit(AppUserPrincipal user, String mac) {
+        requireDeviceOperate(user);
+        access.requireMacAccess(user, mac);
+    }
+
+    /**
+     * 장치 목록(이름 유무·센서 종류·미배정 필터, 사용자 MAC 권한 범위).
+     * {@code unassigned=true}는 어느 그룹에도 없는 센서(등록 대상)로, 장치 관리 + 조작 기능 허용이 필요하다.
+     */
     @GetMapping
     public ItemsResponse<DeviceVO> listDevices(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -61,7 +80,14 @@ public class DeviceController {
             @RequestParam(required = false) String sensorType,
             @RequestParam(defaultValue = "false") boolean unassigned) {
         if (unassigned) {
-            access.requireAdmin(user);
+            requireDeviceOperate(user);
+            DeviceSearchVO search = new DeviceSearchVO();
+            search.setNamed(named);
+            search.setSensorType(sensorType == null || sensorType.isBlank() ? null : sensorType.trim().toUpperCase());
+            search.setUnassigned(true);
+            search.setIsAdmin(true); // 미배정 센서는 어느 부서 것도 아니므로 MAC 범위로 거르지 않는다
+            search.setMacs(Set.of());
+            return ItemsResponse.of(deviceService.listDevices(search));
         }
         Set<String> allowed = user.isAdmin() ? Set.of() : access.allowedMacs(user);
         if (!user.isAdmin() && allowed.isEmpty()) {
@@ -84,61 +110,68 @@ public class DeviceController {
         return deviceService.getDevice(norm);
     }
 
-    /** 장치 표시 이름·설치 위치·메타데이터 수정(관리자, 없는 MAC은 등록). */
+    /**
+     * 장치 표시 이름·설치 위치·메타데이터 수정(장치 관리 + 조작 기능 허용, 없는 MAC은 등록).
+     * ADMIN이 아니면 볼 수 있는 센서만 고치고, 어느 그룹에도 없는 센서는 범위 안 그룹({@code groupId})에 넣으며 등록한다.
+     */
     @PatchMapping("/{mac}")
     public DeviceDetailVO patchDevice(@AuthenticationPrincipal AppUserPrincipal user, @PathVariable String mac,
                                       @RequestBody DeviceUpdateRequest body, HttpServletRequest req) {
-        access.requireAdmin(user);
+        requireDeviceOperate(user);
         String norm = Values.requireMac(mac);
+        groupAdminService.claimDevice(user, norm, body.getGroupId());
         deviceService.patchDevice(norm, body);
-        audit.record(user, "DEVICE_UPDATE", norm, Map.of("displayName", body.getDisplayName() == null ? "" : body.getDisplayName()), req);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("displayName", body.getDisplayName() == null ? "" : body.getDisplayName());
+        if (body.getGroupId() != null) detail.put("groupId", body.getGroupId());
+        audit.record(user, "DEVICE_UPDATE", norm, detail, req);
         return getDevice(user, norm);
     }
 
     /**
-     * 장치 이름 삭제(관리자). 패킷이 없으면 배치·상태·구간·그룹·사진까지 완전히 지우고,
+     * 장치 이름 삭제(장치 관리 + 조작 기능 허용). 패킷이 없으면 배치·상태·구간·그룹·사진까지 완전히 지우고,
      * 있으면 데이터 보존을 위해 표시 이름만 비운다.
      */
     @DeleteMapping("/{mac}/name")
     public OkResponse deleteDeviceName(@AuthenticationPrincipal AppUserPrincipal user, @PathVariable String mac,
                                                      HttpServletRequest req) {
-        access.requireAdmin(user);
         String norm = AccessControlService.normalizeMac(mac);
+        requireDeviceEdit(user, norm);
         boolean purged = deviceService.deleteDeviceName(norm);
         audit.record(user, "DEVICE_NAME_DELETE", norm, Map.of("purged", purged), req);
         return OkResponse.success().with("mac", norm).with("purged", purged);
     }
 
-    /** 현황·통계 표시 여부(관리자). */
+    /** 현황·통계 표시 여부(장치 관리 + 조작 기능 허용). */
     @PatchMapping("/{mac}/visible")
     public OkResponse patchVisible(@AuthenticationPrincipal AppUserPrincipal user, @PathVariable String mac,
                                         @RequestBody DeviceUpdateRequest body, HttpServletRequest req) {
-        access.requireAdmin(user);
         String norm = AccessControlService.normalizeMac(mac);
+        requireDeviceEdit(user, norm);
         boolean visible = Boolean.TRUE.equals(body.getVisible());
         deviceService.setVisible(norm, visible);
         audit.record(user, "DEVICE_VISIBLE", norm, Map.of("visible", visible), req);
         return OkResponse.success().with("mac", norm).with("visible", visible);
     }
 
-    /** 센서 종류별 표시 설정(관리자). */
+    /** 센서 종류별 표시 설정(장치 관리 + 조작 기능 허용). */
     @PatchMapping("/{mac}/kind-view")
     public OkResponse patchKindView(@AuthenticationPrincipal AppUserPrincipal user, @PathVariable String mac,
                                      @RequestBody DeviceUpdateRequest body, HttpServletRequest req) {
-        access.requireAdmin(user);
         String norm = AccessControlService.normalizeMac(mac);
+        requireDeviceEdit(user, norm);
         Map<String, Object> kindView = body.getKindView() == null ? Map.of() : body.getKindView();
         deviceService.setKindView(norm, kindView);
         audit.record(user, "DEVICE_KIND_VIEW", norm, Map.of("kindView", kindView), req);
         return OkResponse.success().with("mac", norm);
     }
 
-    /** 진동 SRSS 평가 구간({@code good < caution < limit}) 저장(관리자). */
+    /** 진동 SRSS 평가 구간({@code good < caution < limit}) 저장(장치 관리 + 조작 기능 허용). */
     @PutMapping("/{mac}/srss-limit")
     public OkResponse putSrssLimit(@AuthenticationPrincipal AppUserPrincipal user, @PathVariable String mac,
                                           @RequestBody SrssLimitRequest body, HttpServletRequest req) {
-        access.requireAdmin(user);
         String norm = Values.requireMac(mac);
+        requireDeviceEdit(user, norm);
         deviceService.saveSrssLimit(norm, body);
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("limitMmS", body.getLimitMmS());
@@ -163,7 +196,7 @@ public class DeviceController {
         return OkResponse.success().with("mac", norm).with("autoInferEnabled", enabled).with("activeModelId", body.getModelId() == null ? 0L : body.getModelId());
     }
 
-    /** Phase E: 센서 종류(PIEZO/ADXL)별 진동 모델 지정 목록. */
+    /** 센서 종류(PIEZO/ADXL)별 진동 모델 지정 목록. */
     @GetMapping("/{mac}/vib-models")
     public ItemsResponse<VibActiveModelVO> getVibModels(@AuthenticationPrincipal AppUserPrincipal user, @PathVariable String mac) {
         String norm = Values.requireMac(mac);
@@ -201,24 +234,24 @@ public class DeviceController {
         return new ResponseEntity<>(sf.bytes(), headers, HttpStatus.OK);
     }
 
-    /** 설치 사진 업로드(관리자, 멀티파트). */
+    /** 설치 사진 업로드(장치 관리 + 조작 기능 허용, 멀티파트). */
     @PutMapping(value = "/{mac}/photo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public OkResponse uploadPhoto(@AuthenticationPrincipal AppUserPrincipal user, @PathVariable String mac,
                                            @RequestParam("file") MultipartFile file, HttpServletRequest req) throws IOException {
-        access.requireAdmin(user);
         String norm = Values.requireMac(mac);
+        requireDeviceEdit(user, norm);
         if (file == null || file.isEmpty()) throw ApiException.badRequest("사진 파일이 필요합니다.");
         String stored = deviceService.savePhoto(norm, file.getOriginalFilename(), file.getBytes());
         audit.record(user, "DEVICE_PHOTO_UPLOAD", norm, Map.of("file", stored), req);
         return OkResponse.success().with("mac", norm).with("photoFile", stored);
     }
 
-    /** 설치 사진 파일과 DB 참조 삭제(관리자). */
+    /** 설치 사진 파일과 DB 참조 삭제(장치 관리 + 조작 기능 허용). */
     @DeleteMapping("/{mac}/photo")
     public OkResponse deletePhoto(@AuthenticationPrincipal AppUserPrincipal user, @PathVariable String mac,
                                    HttpServletRequest req) {
-        access.requireAdmin(user);
         String norm = AccessControlService.normalizeMac(mac);
+        requireDeviceEdit(user, norm);
         deviceService.deletePhoto(norm);
         audit.record(user, "DEVICE_PHOTO_DELETE", norm, Map.of(), req);
         return OkResponse.success().with("mac", norm);

@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 
 /**
  * 요청 본문({@link Map}) 및 쿼리 파라미터의 값 변환·정규화·검증을 담당하는 공통 유틸리티 클래스.
- * <p>
+ *
  * 형식 오류나 범위 위반이 발생하면 {@link ApiException#badRequest(String)}를 발생시켜
  * 일관된 400 {@code ProblemDetail} 응답으로 변환한다.
  */

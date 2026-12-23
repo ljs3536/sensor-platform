@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 
 /**
  * Python 숫자 서식·변환 규칙을 그대로 옮긴 도우미.
- * <p>
+ *
  * 화면 문구(계산식·정보 칩)와 반올림 값이 기존 compute(Python)와 글자 하나까지 같아야 하므로
  * {@code format(x, "g")}, {@code round(x, n)}, {@code float(str)} 의미를 그대로 구현한다.
  * 반올림은 모두 "이진 실수의 정확한 값" 기준 HALF_EVEN(파이썬과 동일)이다.

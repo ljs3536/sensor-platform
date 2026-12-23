@@ -7,7 +7,7 @@ import java.util.Map;
 
 /**
  * 계산 단위 패킷: 축 이름({@code PIEZO} 또는 {@code X/Y/Z}) → 파형, 그리고 메타(수신 시각·순번·packet id).
- * <p>
+ *
  * 목록 순서(0 = 최신)를 유지하며, ADXL은 X/Y/Z 세 패킷이 한 묶음이다.
  */
 public final class Packet {

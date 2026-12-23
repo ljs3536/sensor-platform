@@ -5,7 +5,7 @@
  * - 주요 연동 모듈: `auth/AuthContext.tsx`(`useAuth`), `lib/theme.tsx`(`useTheme`, `THEMES`).
  */
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
-import { useAuth } from "../auth/AuthContext";
+import { ADMIN_PAGES, useAuth } from "../auth/AuthContext";
 import { ROLE_LABEL } from "../lib/format";
 import { THEMES, useTheme } from "../lib/theme";
 
@@ -38,7 +38,7 @@ export const NAV: NavItem[] = [
       "settings.mems",
     ],
   },
-  { to: "/admin", label: "관리자", adminOnly: true },
+  { to: "/admin", label: "관리자", pages: ADMIN_PAGES },
 ];
 
 /**

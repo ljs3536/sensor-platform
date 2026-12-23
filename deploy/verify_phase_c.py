@@ -1,4 +1,4 @@
-"""Phase C 검증: 실시간 모니터 WebSocket(`/ws/monitor`) — 개발 Compose 스택 대상.
+"""실시간 모니터 검증: WebSocket(`/ws/monitor`) — 개발 Compose 스택 대상.
 
     cd deploy && python verify_phase_c.py          (pip: websockets, paho-mqtt)
 

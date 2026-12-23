@@ -7,6 +7,7 @@
  * - 주요 사용처: `pages/AnalysisPage.tsx`(데이터 분석 서랍), `pages/MonitorPage.tsx`(실시간 그래프 설정).
  */
 import type { ReactNode } from "react";
+import { Help } from "./ui";
 import type { VibrationResult } from "../api/types";
 import { toPoints, type SeriesSpec } from "../lib/graph";
 
@@ -423,8 +424,11 @@ export function VibSettingsFields({
             </label>
           </div>
           <p className="field-note">
-            지금 패킷부터 목록 아래쪽(더 오래된 쪽)으로 개수만큼 모아 주파수 칸별로 평균합니다. 목록 끝이면 최근 쪽으로 채웁니다. Fs·N이 다른 패킷은 빼고
-            사유를 표시합니다. PSD가 켜져 있으면 이 범위를 PSD 누적 범위로 씁니다.
+            지금 패킷부터 이전 패킷까지 개수만큼 평균합니다.
+            <Help>
+              <p>목록 아래쪽(더 오래된 쪽)으로 개수만큼 모아 주파수 칸별로 평균합니다. 목록 끝이면 최근 쪽으로 채웁니다.</p>
+              <p>Fs·N이 다른 패킷은 빼고 사유를 표시합니다. PSD가 켜져 있으면 이 범위를 PSD 누적 범위로 씁니다.</p>
+            </Help>
           </p>
         </fieldset>
       )}
@@ -636,7 +640,7 @@ export function VibSettingsFields({
           {onFactoryCorrection && (
             <div className="row" style={{ gap: 6 }}>
               <button type="button" className="ghost small" disabled={busy} onClick={onFactoryCorrection}>
-                공장 기본값 넣어 보기
+                기본값 넣어 보기
               </button>
             </div>
           )}

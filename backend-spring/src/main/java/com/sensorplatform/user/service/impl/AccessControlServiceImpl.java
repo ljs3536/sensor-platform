@@ -5,6 +5,8 @@ import com.sensorplatform.common.security.AppUserPrincipal;
 import com.sensorplatform.site.mapper.SiteMapper;
 import com.sensorplatform.user.mapper.UserGroupMapper;
 import com.sensorplatform.user.service.AccessControlService;
+import com.sensorplatform.user.service.AdminScope;
+import com.sensorplatform.user.vo.SensorGroupVO;
 import com.sensorplatform.user.service.RoleService;
 import java.util.Collection;
 import java.util.Collections;
@@ -52,7 +54,7 @@ public class AccessControlServiceImpl implements AccessControlService {
 
     /**
      * 비관리자 사용자에게 계층형 그룹을 통해 허용된 MAC 주소 집합을 조회한다.
-     * <p>
+     *
      * {@code ADMIN}은 호출 측에서 {@code allMacs=true}로 전체 허용 처리하므로 빈 집합을 반환한다.
      *
      * @param user 인증 사용자
@@ -102,19 +104,42 @@ public class AccessControlServiceImpl implements AccessControlService {
         }
     }
 
-    /** 평면도 이미지 접근 권한 검증: 비관리자는 할당 MAC이 1개 이상 배치된 평면도만 접근 허용. */
+    /**
+     * 평면도 이미지 접근 권한 검증. 비관리자는 소속 그룹(하위 포함)의 평면도와 할당 MAC이 배치된 평면도만,
+     * 평면도 배치 권한이 있으면 전사 평면도도 볼 수 있다.
+     */
     @Override
     public void requirePlanAccess(AppUserPrincipal user, long planId) {
         if (user.isAdmin()) {
             return;
         }
-        Set<String> allowed = allowedMacs(user);
-        if (allowed.isEmpty()) {
-            throw ApiException.forbidden("FORBIDDEN_PLAN", "해당 평면도에 대한 접근 권한이 없습니다.");
-        }
-        int cnt = siteMapper.countPlanAccess(planId, allowed);
+        int cnt = siteMapper.countPlanVisible(planId, adminScope(user).groupIds(), allowedMacs(user),
+            roleService.hasAnyPage(user, "admin.plan"));
         if (cnt == 0) {
             throw ApiException.forbidden("FORBIDDEN_PLAN", "해당 평면도에 대한 접근 권한이 없습니다.");
         }
+    }
+
+    @Override
+    public void requirePage(AppUserPrincipal user, String... keys) {
+        if (user == null || !roleService.hasAnyPage(user, keys)) {
+            throw ApiException.forbidden("FORBIDDEN_ROLE", "해당 화면 또는 기능에 대한 접근 권한이 없습니다.");
+        }
+    }
+
+    @Override
+    public AdminScope adminScope(AppUserPrincipal user) {
+        if (user != null && user.isAdmin()) {
+            return new AdminScope(true, Set.of(), Set.of());
+        }
+        if (user == null) {
+            return new AdminScope(false, Set.of(), Set.of());
+        }
+        Set<Long> own = new LinkedHashSet<>();
+        for (SensorGroupVO g : userGroupMapper.selectUserGroups(user.getId())) {
+            own.add(g.getId());
+        }
+        Set<Long> subtree = new LinkedHashSet<>(userGroupMapper.selectGroupSubtreeIds(user.getId()));
+        return new AdminScope(false, Collections.unmodifiableSet(subtree), Collections.unmodifiableSet(own));
     }
 }

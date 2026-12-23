@@ -45,7 +45,7 @@ public class DspServiceImpl implements DspService {
     // ---------------------------------------------------------------- 저장 설정
     /**
      * 요청 1건 동안 쓰는 저장 설정. MEMS·PIEZO 보정의 단일 출처는 활성 진동 통계 기준({@code stat_profile})이고,
-     * 기준이 아직 없을 때만 예전 {@code app_setting} 값(없으면 공장 기본값)을 쓴다.
+     * 기준이 아직 없을 때만 예전 {@code app_setting} 값(없으면 기본값)을 쓴다.
      */
     @Override
     public DspSettings settings() {

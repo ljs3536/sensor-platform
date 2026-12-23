@@ -11,7 +11,7 @@ import org.apache.ibatis.annotations.Param;
 
 /**
  * 장치({@code device}), 진동 임계값({@code srss_limit}), 진단모델 적용 설정에 대한 MyBatis 매퍼 인터페이스.
- * <p>
+ *
  * SQL 정의는 {@code mapper/device/DeviceMapper.xml}에 위치한다.
  */
 @Mapper
@@ -90,7 +90,7 @@ public interface DeviceMapper {
     /** 장치에 현재 적용된 진단모델 ID({@code active_model_id})를 조회한다. */
     Long findActiveModelIdByMac(@Param("mac") String mac);
 
-    // ---------------- Phase E 진동 모델 지정 ----------------
+    // ---------------- 진동 모델 지정 ----------------
 
     /** 장치의 센서 종류(PIEZO/ADXL)별 진동 모델 지정 목록. */
     List<VibActiveModelVO> selectVibActiveModels(@Param("mac") String mac);

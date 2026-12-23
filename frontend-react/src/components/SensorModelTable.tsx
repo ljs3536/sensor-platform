@@ -9,7 +9,7 @@ import type { AiModel, Device, ModelStatus } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { deviceLabel } from "../lib/format";
 import { isUltra, sensorKind } from "../lib/devices";
-import { Empty, ErrorBox, useAction, useLoad } from "./ui";
+import { Empty, ErrorBox, Help, useAction, useLoad } from "./ui";
 
 type VibType = "PIEZO" | "ADXL";
 type SensorType = VibType | "ULTRASONIC";
@@ -44,8 +44,12 @@ export function AutoInferNote({ device, type, status }: { device: Device; type: 
   const idle = type === "ULTRASONIC" ? 0 : status?.vibAutoInfer?.minSrssMmS || 0;
   return (
     <div className="muted small">
-      새로 들어오는 데이터를 모델 &apos;{model}&apos;(으)로 자동 판정합니다.
-      {idle > 0 && ` 진동이 약한 데이터(SRSS ${idle} mm/s 미만)는 설비 정지로 보고 판정하지 않습니다.`} 모델을 적용하기 전에 받은 데이터는 추론 테스트 탭에서 판정하세요.
+      자동 판정 모델: &apos;{model}&apos;
+      <Help>
+        <p>새로 들어오는 데이터를 이 모델로 자동 판정합니다.</p>
+        {idle > 0 && <p>진동이 약한 데이터(SRSS {idle} mm/s 미만)는 설비 정지로 보고 판정하지 않습니다.</p>}
+        <p>모델을 적용하기 전에 받은 데이터는 추론 테스트 탭에서 판정하세요.</p>
+      </Help>
     </div>
   );
 }
@@ -93,8 +97,13 @@ export function SensorModelTable({ domain, devices, onChanged }: { domain: "vibr
   return (
     <section className="card">
       <header className="card-head">
-        <h2>센서별 적용 모델</h2>
-        <span className="muted small">센서(MAC)마다 자동 판정에 쓸 모델을 따로 고릅니다. 바꾸면 바로 저장되고, 그 뒤에 들어온 데이터부터 적용됩니다. 그 센서의 데이터로 만든 모델만 고를 수 있습니다.</span>
+        <h2>
+          센서별 적용 모델
+          <Help>
+            <p>센서(MAC)마다 자동 판정에 쓸 모델을 따로 고릅니다. 바꾸면 바로 저장되고, 그 뒤에 들어온 데이터부터 적용됩니다.</p>
+            <p>그 센서의 데이터로 만든 모델만 고를 수 있습니다.</p>
+          </Help>
+        </h2>
       </header>
       <ErrorBox error={models.error} onRetry={models.reload} />
       <div className="table-wrap" style={{ maxHeight: 420 }}>

@@ -3,11 +3,13 @@
  * - 담당 기능: 시스템 기본 역할과 사용자 정의 역할 관리, 조작 권한(`canOperate`) 토글,
  *   그룹별 메뉴·탭 권한 체크박스 매트릭스 편집, 즉시 권한 반영 저장.
  * - 주요 연동 API: `POST /api/admin/roles`, `PATCH /api/admin/roles/{code}`, `DELETE /api/admin/roles/{code}`.
+ * - ADMIN이 아닌 사용자는 자기에게 있는 권한만 줄 수 있고, 기본 역할·자기 역할·자기보다 큰 역할은 볼 수만 있다(서버도 403).
  */
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { PageCatalogItem, RoleDef } from "../api/types";
-import { Empty, ErrorBox, useAction } from "./ui";
+import { useAuth } from "../auth/AuthContext";
+import { Empty, ErrorBox, Help, useAction } from "./ui";
 
 /**
  * 역할 목록과 권한 편집기를 2단 분할 레이아웃으로 제공하는 컴포넌트.
@@ -37,8 +39,23 @@ export default function RoleManager({
     allowedPages: new Set<string>(["site"]),
   });
   const { busy, run } = useAction();
+  const { me, isAdmin, canOperate, hasPage } = useAuth();
 
   const current = roles.find((r) => r.code === selected) || null;
+
+  // 자기에게 있는 권한만 줄 수 있다(ADMIN은 전부).
+  const grantable = (key: string) => isAdmin || hasPage(key);
+  const canGrantOperate = isAdmin || canOperate;
+  // 기본 역할·자기 역할·자기보다 큰 역할은 ADMIN만 고친다.
+  const readOnly =
+    !isAdmin &&
+    !creating &&
+    !!current &&
+    (current.isSystem ||
+      current.code === me?.role ||
+      current.isAdmin ||
+      !current.allowedPages.every((k) => hasPage(k)) ||
+      (current.canOperate && !canOperate));
 
   // 선택된 역할이 목록에서 사라지면 첫 번째 역할을 기본 선택한다.
   useEffect(() => {
@@ -75,7 +92,7 @@ export default function RoleManager({
 
   // 개별 페이지/탭 권한 키 체크 토글
   const toggleKey = (key: string) => {
-    if (isLockedAdmin) return;
+    if (isLockedAdmin || readOnly || !grantable(key)) return;
     setForm((f) => {
       const next = new Set(f.allowedPages);
       if (next.has(key)) next.delete(key);
@@ -86,8 +103,8 @@ export default function RoleManager({
 
   // 특정 메뉴 그룹 내 편집 가능한(adminOnly 제외) 모든 탭 권한을 일괄 선택/해제한다.
   const toggleGroup = (items: PageCatalogItem[]) => {
-    if (isLockedAdmin) return;
-    const editable = items.filter((i) => !i.adminOnly);
+    if (isLockedAdmin || readOnly) return;
+    const editable = items.filter((i) => !i.adminOnly && grantable(i.key));
     if (!editable.length) return;
     setForm((f) => {
       const allOn = editable.every((i) => f.allowedPages.has(i.key));
@@ -153,7 +170,7 @@ export default function RoleManager({
     });
   };
 
-  const nonAdminKeys = catalog.filter((c) => !c.adminOnly).map((c) => c.key);
+  const nonAdminKeys = catalog.filter((c) => !c.adminOnly && grantable(c.key)).map((c) => c.key);
 
   return (
     <div className="page">
@@ -203,7 +220,7 @@ export default function RoleManager({
         <section className="card">
           <header className="card-head">
             <h2>{creating ? "새 역할 생성" : current ? `역할 설정 · ${current.name} (${current.code})` : "역할 선택"}</h2>
-            {!creating && current && !current.isSystem && (
+            {!creating && current && !current.isSystem && !readOnly && (
               <span className="card-actions">
                 <button type="button" className="danger small" disabled={busy || (current.userCount ?? 0) > 0} onClick={remove}>
                   역할 삭제
@@ -244,14 +261,15 @@ export default function RoleManager({
                   <input
                     type="checkbox"
                     checked={isLockedAdmin ? true : form.canOperate}
-                    disabled={isLockedAdmin}
+                    disabled={isLockedAdmin || readOnly || (!canGrantOperate && !form.canOperate)}
                     onChange={(e) => setForm({ ...form, canOperate: e.target.checked })}
                   />
                   <span>
-                    <b>조작 기능 허용</b> <span className="muted small">(센서 명령 전송 · AI 학습/추론/삭제 · 알림 확인 · 기준 초기화)</span>
+                    <b>조작 기능 허용</b>
+                    <Help>센서 명령 전송 · AI 학습/추론/삭제 · 알림 확인 · 기준 초기화 · 센서 등록/정보 수정/평가 구간(장치 관리). 대상은 소속 그룹 센서입니다.</Help>
                   </span>
                 </label>
-                {!isLockedAdmin && (
+                {!isLockedAdmin && !readOnly && (
                   <div className="row" style={{ gap: 6 }}>
                     <button
                       type="button"
@@ -272,19 +290,30 @@ export default function RoleManager({
               </div>
 
               {isLockedAdmin && (
-                <div className="note">최고 관리자(ADMIN)는 모든 메뉴·탭 및 사용자/역할 관리 권한이 항상 유지됩니다(이름·설명만 변경 가능).</div>
+                <div className="note">ADMIN은 항상 전체 권한입니다. 이름·설명만 바꿀 수 있습니다.</div>
+              )}
+              {readOnly && !isLockedAdmin && (
+                <div className="note">기본 역할, 자신의 역할, 자신보다 권한이 큰 역할은 볼 수만 있습니다.</div>
               )}
 
               {/* 메뉴·하위 탭 매트릭스 */}
               <div className="grid two">
                 {groups.map((g) => {
-                  const editable = g.items.filter((i) => !i.adminOnly);
+                  const editable = g.items.filter((i) => !i.adminOnly && grantable(i.key));
                   const allChecked = editable.length > 0 && editable.every((i) => form.allowedPages.has(i.key));
                   return (
                     <div key={g.group} className="card" style={{ background: "var(--input-bg)" }}>
                       <div className="row center" style={{ justifyContent: "space-between", marginBottom: 8, paddingBottom: 6, borderBottom: "1px solid var(--card-border)" }}>
-                        <strong style={{ fontSize: 13 }}>{g.label}</strong>
-                        {!isLockedAdmin && editable.length > 1 && (
+                        <strong style={{ fontSize: 13 }}>
+                          {g.label}
+                          {g.group === "admin" && (
+                            <Help>
+                              ADMIN이 아닌 사용자는 자기 소속 그룹(하위 그룹 포함) 안의 사용자·그룹·센서만 다룹니다. 자기보다 큰 역할은 줄 수 없습니다.
+                              데이터 관리(보관 기간·CSV 가져오기)는 전체에 적용됩니다.
+                            </Help>
+                          )}
+                        </strong>
+                        {!isLockedAdmin && !readOnly && editable.length > 1 && (
                           <label className="check small">
                             <input type="checkbox" checked={allChecked} onChange={() => toggleGroup(g.items)} />
                             <span>전체</span>
@@ -293,10 +322,14 @@ export default function RoleManager({
                       </div>
                       <div className="page" style={{ gap: 6 }}>
                         {g.items.map((item) => {
-                          const disabled = isLockedAdmin || item.adminOnly;
+                          const disabled = isLockedAdmin || readOnly || item.adminOnly || !grantable(item.key);
                           const checked = isLockedAdmin ? true : form.allowedPages.has(item.key);
                           return (
-                            <label key={item.key} className="check" style={{ opacity: item.adminOnly && !isLockedAdmin ? 0.55 : 1 }}>
+                            <label
+                              key={item.key}
+                              className="check"
+                              style={{ opacity: disabled && !isLockedAdmin && !readOnly ? 0.55 : 1 }}
+                            >
                               <input type="checkbox" checked={checked} disabled={disabled} onChange={() => toggleKey(item.key)} />
                               <span>{item.label}</span>
                             </label>
@@ -317,7 +350,7 @@ export default function RoleManager({
                 <button
                   type="button"
                   className="go"
-                  disabled={busy || !form.name.trim() || (creating && !form.code.trim())}
+                  disabled={busy || readOnly || !form.name.trim() || (creating && !form.code.trim())}
                   onClick={() => void save()}
                 >
                   {creating ? "역할 생성" : "권한 저장"}

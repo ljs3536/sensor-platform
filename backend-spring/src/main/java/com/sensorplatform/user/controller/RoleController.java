@@ -46,7 +46,7 @@ public class RoleController {
     @PostMapping
     public RoleSaveResponse createRole(@AuthenticationPrincipal AppUserPrincipal admin,
                                        @RequestBody RoleSaveRequest body, HttpServletRequest req) {
-        RoleSaveResponse created = roleService.createRole(body);
+        RoleSaveResponse created = roleService.createRole(admin, body);
         auditService.record(admin, "ROLE_CREATE", "", auditDetail(created), req);
         return created;
     }
@@ -55,7 +55,7 @@ public class RoleController {
     @PatchMapping("/{code}")
     public RoleSaveResponse updateRole(@AuthenticationPrincipal AppUserPrincipal admin, @PathVariable("code") String code,
                                        @RequestBody RoleSaveRequest body, HttpServletRequest req) {
-        RoleSaveResponse updated = roleService.updateRole(code, body);
+        RoleSaveResponse updated = roleService.updateRole(admin, code, body);
         auditService.record(admin, "ROLE_UPDATE", "", auditDetail(updated), req);
         return updated;
     }
@@ -64,7 +64,7 @@ public class RoleController {
     @DeleteMapping("/{code}")
     public OkResponse deleteRole(@AuthenticationPrincipal AppUserPrincipal admin, @PathVariable("code") String code,
                                          HttpServletRequest req) {
-        String norm = roleService.deleteRole(code);
+        String norm = roleService.deleteRole(admin, code);
         auditService.record(admin, "ROLE_DELETE", "", Map.of("code", norm), req);
         return OkResponse.success().with("code", norm);
     }

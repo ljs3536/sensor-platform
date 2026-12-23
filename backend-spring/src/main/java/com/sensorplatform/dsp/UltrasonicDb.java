@@ -7,7 +7,7 @@ import java.util.TreeMap;
 
 /**
  * 초음파 스펙트럼 크기(M) → 추정 dB SPL 환산 (compute {@code app/ultrasonic_db.py} 이식).
- * <p>
+ *
  * {@code dB SPL = 20·log10(M) + offset_db + 주파수별 직선 보간 보정(dB)}.
  */
 public final class UltrasonicDb {

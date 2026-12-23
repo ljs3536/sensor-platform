@@ -9,7 +9,7 @@ import java.util.Map;
 
 /**
  * 데이터 분석 화면 업무: 수신 세트·패킷 목록, 진동 계산 요청 검증, 초음파 dB·MEMS 보정 설정.
- * <p>
+ *
  * 신호 계산 자체와 계산 결과(중첩이 깊은 계산 엔진 출력)는 {@link DspService}가 맡고 Map으로 돌려준다.
  */
 public interface AnalysisService {

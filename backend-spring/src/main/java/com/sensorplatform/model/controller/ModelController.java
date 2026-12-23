@@ -106,7 +106,7 @@ public class ModelController {
     // ---------------- 초음파 패킷 목록 · 단건 ----------------
     /**
      * 학습·수동 추론 대상 초음파 패킷 목록을 조건 필터(기간·분석 여부·이상 여부·점수 범위·학습셋)로 조회한다.
-     * <p>
+     *
      * {@code ids != 0}이면 페이지네이션 대신 일괄 선택용 {@code [id, receivedAt]} 목록(최대 5,000건)을 반환한다.
      */
     @GetMapping("/packets")
@@ -127,7 +127,7 @@ public class ModelController {
             @RequestParam(defaultValue = "1") int hideExcluded) {
         String norm = Values.requireMac(mac);
         access.requireMacAccess(user, norm);
-        boolean hide = hideExcluded != 0 && trainOf <= 0;  // Phase F: 통계 제외 패킷 숨김(기본, 학습셋 보기는 그대로)
+        boolean hide = hideExcluded != 0 && trainOf <= 0;  // 통계 제외 패킷 숨김(기본, 학습셋 보기는 그대로)
         // trainOf: 그 모델 학습에 쓰인 패킷만(레거시 train_of · model-goto). 모델 접근 권한도 확인한다.
         Long trainFilter = null;
         if (trainOf > 0) {
@@ -200,7 +200,7 @@ public class ModelController {
     // ---------------- 학습 ----------------
     /**
      * 선택된 초음파 패킷(5~500건, 단일 MAC)으로 새 CNN 진단모델 비동기 학습을 시작한다(운영자 이상).
-     * <p>
+     *
      * 패킷 존재·초음파 종류·MAC 권한·하이퍼파라미터 범위를 검증한 뒤 {@link ModelService#startTraining}으로 직렬화 시작한다.
      */
     @PostMapping("/train")
@@ -530,7 +530,7 @@ public class ModelController {
         return OkResponse.success().with("deleted", deleted);
     }
 
-    // ---------------- Phase E 진동 AI ----------------
+    // ---------------- 진동 AI ----------------
     /**
      * 진동 학습·추론 대상 표본 목록. PIEZO는 패킷 1건, ADXL은 X·Y·Z가 모두 모인 세트 1개가 1행이다.
      * {@code ids != 0}이면 일괄 선택용 {@code [key, receivedAt]} 목록(최대 5,000건)을 돌려준다.
@@ -552,7 +552,7 @@ public class ModelController {
             @RequestParam(defaultValue = "1") int hideExcluded) {
         String norm = Values.requireMac(mac);
         access.requireMacAccess(user, norm);
-        boolean hide = hideExcluded != 0 && trainOf <= 0;  // Phase F: 통계 제외 표본 숨김(기본, 학습셋 보기는 그대로)
+        boolean hide = hideExcluded != 0 && trainOf <= 0;  // 통계 제외 표본 숨김(기본, 학습셋 보기는 그대로)
         String type = VibModelService.normType(sensorType);
         Long trainFilter = null;
         if (trainOf > 0) {

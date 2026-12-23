@@ -95,6 +95,40 @@ public class RoleServiceImpl implements RoleService {
     }
 
     @Override
+    public boolean roleWithin(String code, AppUserPrincipal user) {
+        if (user == null) return false;
+        RoleInfo target = getRole(code);
+        if (target == null) return false;
+        if (isAdmin(user)) return true;
+        RoleInfo mine = getRole(user.getRole());
+        return mine != null && grantWithin(mine, target.isAdmin(), target.canOperate(), target.allowedPages());
+    }
+
+    /** 관리자 역할이 아니고, 조작 허용·허용 페이지가 모두 {@code mine} 안에 있는지 */
+    private static boolean grantWithin(RoleInfo mine, boolean admin, boolean canOperate, Collection<String> pages) {
+        if (admin) return false;
+        if (canOperate && !mine.canOperate()) return false;
+        return mine.allowedPages().containsAll(pages);
+    }
+
+    /** 관리자가 아닌 요청자가 자기 권한 밖의 페이지나 조작 허용을 주려 하면 403. */
+    private void requireGrantWithin(AppUserPrincipal actor, boolean canOperate, Collection<String> pages) {
+        if (isAdmin(actor)) return;
+        RoleInfo mine = getRole(actor.getRole());
+        if (mine == null || !grantWithin(mine, false, canOperate, pages)) {
+            throw ApiException.forbidden("FORBIDDEN_SCOPE", "자신에게 없는 권한은 역할에 줄 수 없습니다.");
+        }
+    }
+
+    /** 관리자가 아닌 요청자가 기본 역할·자기 역할·자기보다 큰 역할을 고치거나 지우려 하면 403. */
+    private void requireRoleEditable(AppUserPrincipal actor, RoleInfo target) {
+        if (isAdmin(actor)) return;
+        if (target.isSystem() || target.code().equals(actor.getRole()) || !roleWithin(target.code(), actor)) {
+            throw ApiException.forbidden("FORBIDDEN_SCOPE", "기본 역할, 자신의 역할, 자신보다 권한이 큰 역할은 바꿀 수 없습니다.");
+        }
+    }
+
+    @Override
     public RoleListResponse listRoles() {
         List<RoleVO> rows = roleMapper.selectAllRoles();
         Map<String, Set<String>> pagesByRole = new HashMap<>();
@@ -116,7 +150,7 @@ public class RoleServiceImpl implements RoleService {
 
     @Override
     @Transactional
-    public RoleSaveResponse createRole(RoleSaveRequest req) {
+    public RoleSaveResponse createRole(AppUserPrincipal actor, RoleSaveRequest req) {
         String code = Values.str(req.getCode()).toUpperCase();
         if (!CODE_PATTERN.matcher(code).matches()) {
             throw ApiException.badRequest("역할 코드는 영문 대문자로 시작하는 2~32자 영문·숫자·밑줄(_)이어야 합니다.");
@@ -128,6 +162,7 @@ public class RoleServiceImpl implements RoleService {
         String desc = validateDesc(req.getDescription());
         boolean canOperate = Boolean.TRUE.equals(req.getCanOperate());
         List<String> pages = validatePages(req.getAllowedPages() == null ? DEFAULT_PAGES : req.getAllowedPages());
+        requireGrantWithin(actor, canOperate, pages);
         roleMapper.insertRole(toRow(code, name, desc, canOperate));
         replacePages(code, pages);
         evictNowAndAfterCommit();
@@ -136,10 +171,11 @@ public class RoleServiceImpl implements RoleService {
 
     @Override
     @Transactional
-    public RoleSaveResponse updateRole(String rawCode, RoleSaveRequest req) {
+    public RoleSaveResponse updateRole(AppUserPrincipal actor, String rawCode, RoleSaveRequest req) {
         String code = Values.str(rawCode).toUpperCase();
         RoleInfo cur = getRole(code);
         if (cur == null) throw ApiException.notFound("역할을 찾을 수 없습니다: " + code);
+        requireRoleEditable(actor, cur);
 
         String name = req.has("name") ? validateName(req.getName()) : cur.name();
         String desc = req.has("description") ? validateDesc(req.getDescription()) : cur.description();
@@ -152,6 +188,7 @@ public class RoleServiceImpl implements RoleService {
         } else {
             pages = new ArrayList<>(cur.allowedPages());
         }
+        requireGrantWithin(actor, op, pages);
         roleMapper.updateRole(toRow(code, name, desc, op));
         replacePages(code, pages);
         evictNowAndAfterCommit();
@@ -161,10 +198,11 @@ public class RoleServiceImpl implements RoleService {
 
     @Override
     @Transactional
-    public String deleteRole(String rawCode) {
+    public String deleteRole(AppUserPrincipal actor, String rawCode) {
         String code = Values.str(rawCode).toUpperCase();
         RoleInfo cur = getRole(code);
         if (cur == null) throw ApiException.notFound("역할을 찾을 수 없습니다: " + code);
+        requireRoleEditable(actor, cur);
         if (cur.isSystem()) {
             throw ApiException.badRequest("기본 역할(" + code + ")은 삭제할 수 없습니다.");
         }

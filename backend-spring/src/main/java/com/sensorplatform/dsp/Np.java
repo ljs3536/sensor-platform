@@ -4,7 +4,7 @@ import java.util.Arrays;
 
 /**
  * NumPy 배열 연산 중 계산 결과에 영향을 주는 것만 같은 방식으로 옮긴 도우미.
- * <p>
+ *
  * 합계는 NumPy와 같은 pairwise summation(8개 누산기, 128개 블록 분할)으로 더해
  * Python 결과와의 반올림 오차 차이를 최소화한다.
  */

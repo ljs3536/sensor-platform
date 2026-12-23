@@ -16,7 +16,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 백그라운드 작업 전용 DB 접근(작업별 커넥션 분리, 통합-아키텍처-설계안 3장 · 개발자-구현-가이드 1.6).
- * <p>
+ *
  * 웹 요청이 쓰는 기본 커넥션 풀과 별도인 작은 Hikari 풀(기본 4개)을 만든다. 작업이 몰리거나 느려져도
  * 화면 API의 커넥션을 빼앗지 않는다. 이 풀은 스프링 빈으로 노출하지 않으므로 Flyway·세션·MyBatis는
  * 계속 기본 풀을 쓴다(DataSource 자동 설정에 영향 없음).
@@ -52,7 +52,7 @@ public class JobDatabase implements DisposableBean {
 
     /**
      * MariaDB 이름 잠금({@code GET_LOCK})을 잡은 동안만 {@code work}를 실행한다.
-     * <p>
+     *
      * 잠금 이름은 Python {@code Database._lock_name}과 같은 {@code DB이름.name}(최대 64자)이라,
      * 과도기에 compute 워커가 같은 작업을 켜 두어도 동시에 실행되지 않는다. 잠금은 이 메서드가
      * 붙잡은 커넥션 1개에 묶이고, 작업 본문은 풀의 다른 커넥션을 쓴다. 커넥션이 끊기면 잠금도 풀린다.

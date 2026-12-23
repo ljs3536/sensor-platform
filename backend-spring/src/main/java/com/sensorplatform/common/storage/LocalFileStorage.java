@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * 로컬 디스크({@code app.site-files-dir})에 현장 평면도 및 센서 사진을 안전하게 저장·조회하는 {@link FileStorage} 구현체.
- * <p>
+ *
  * 파일 크기 상한(15MB), 허용 확장자, 래스터 이미지 매직 바이트 시그니처 검증, 경로 순회(Path Traversal) 차단,
  * 임시 파일 기반 원자적 쓰기({@code ATOMIC_MOVE})를 제공한다.
  */

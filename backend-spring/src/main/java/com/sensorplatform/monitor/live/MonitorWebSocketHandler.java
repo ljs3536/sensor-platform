@@ -14,13 +14,11 @@ import org.springframework.web.socket.server.support.HttpSessionHandshakeInterce
 
 /**
  * {@code /ws/monitor} 메시지 처리. 인증·권한은 핸드셰이크에서 끝났다({@link MonitorHandshakeInterceptor}).
- * <p>
+ *
  * 클라이언트 → 서버:
- * <ul>
- *   <li>{@code {"type":"subscribe","mac":"AA:.."}}: 그래프를 볼 MAC(빈 값이면 최근 수신 장비 따라가기)</li>
- *   <li>{@code {"type":"view"}}: 보기 옵션을 저장했으니 그래프를 다시 계산해 달라</li>
- *   <li>{@code {"type":"ping"}}: 30초 하트비트 → {@code pong}</li>
- * </ul>
+ * - {@code {"type":"subscribe","mac":"AA:.."}}: 그래프를 볼 MAC(빈 값이면 최근 수신 장비 따라가기)
+ * - {@code {"type":"view"}}: 보기 옵션을 저장했으니 그래프를 다시 계산해 달라
+ * - {@code {"type":"ping"}}: 30초 하트비트 → {@code pong}
  */
 @Component
 public class MonitorWebSocketHandler extends TextWebSocketHandler {

@@ -4,7 +4,7 @@ import java.util.Map;
 
 /**
  * {@code sensor-ingestor}가 디스크({@code /data/spool/quarantine})에 격리한 불량 레코드 현황을 읽기 전용으로 조회한다.
- * <p>
+ *
  * 격리 파일은 DB가 거부한 레코드라 DB에 넣을 수 없으므로 파일로 두고, ingestor 내부 API로 요약만 가져온다.
  */
 public interface QuarantineService {

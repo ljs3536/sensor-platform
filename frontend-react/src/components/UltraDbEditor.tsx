@@ -1,6 +1,6 @@
 /**
  * 초음파 추정 dB SPL 환산 보정 편집기 컴포넌트.
- * - 담당 기능: dB 오프셋 및 주파수(kHz)별 직선 보간 보정표 조회·편집, 공장 기본값 불러오기, 관리자 저장.
+ * - 담당 기능: dB 오프셋 및 주파수(kHz)별 직선 보간 보정표 조회·편집, 기본값 불러오기, 관리자 저장.
  * - 주요 연동 API: `GET /api/analysis/ultrasonic-db`, `PUT /api/analysis/ultrasonic-db`.
  * - 주요 사용처: `pages/SettingsPage.tsx`(초음파 dB 보정 탭). 입력 칸(`UltraDbFields`)은 데이터 분석 서랍의 임시 보정에서도 쓴다.
  * 저장(ADMIN)하면 Spring 백엔드에 즉시 반영되고 초음파 통계를 다시 집계한다.
@@ -9,9 +9,9 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import type { StatsStatus } from "../api/types";
-import { ErrorBox, useAction, useLoad, usePolling, useToast } from "./ui";
+import { ErrorBox, Help, useAction, useLoad, usePolling, useToast } from "./ui";
 
-/** `GET /api/analysis/ultrasonic-db` 응답 타입(현재 설정·공장 기본값·환산 수식·검증 가용성). */
+/** `GET /api/analysis/ultrasonic-db` 응답 타입(현재 설정·기본값·환산 수식·검증 가용성). */
 export interface UltraDb {
   config: { offset_db: number; corrections: [number, number][] };
   factory: { offset_db: number; corrections: [number, number][] };
@@ -109,7 +109,7 @@ export default function UltraDbEditor() {
   usePolling(async () => status.setData(await api.get<StatsStatus>("/api/stats/status")), 4000, !!status.data?.rebuilding);
   const rebuilding = !!status.data?.rebuilding;
 
-  // 서버 설정 또는 공장 기본값을 입력 폼 상태로 복사한다.
+  // 서버 설정 또는 기본값을 입력 폼 상태로 복사한다.
   const load = (cfg: UltraDb["config"]) => {
     setOffset(String(cfg.offset_db));
     setRows(cfg.corrections.map(([k, d]) => [String(k), String(d)]));
@@ -149,7 +149,7 @@ export default function UltraDbEditor() {
                 점 추가
               </button>
               <button type="button" className="ghost" onClick={() => load(data.data!.factory)}>
-                공장 기본값 불러오기
+                기본값 불러오기
               </button>
               <span className="spacer grow" />
               <button type="button" disabled={busy || rebuilding} title={rebuilding ? "통계를 다시 계산하는 중입니다. 끝난 뒤 저장하세요." : undefined} onClick={save}>
@@ -159,7 +159,10 @@ export default function UltraDbEditor() {
           ) : (
             <p className="hint">보정 값 저장은 관리자만 할 수 있습니다.</p>
           )}
-          <p className="hint">주파수 사이 보정값은 직선 보간합니다. 저장하면 데이터 분석·수신 모니터·통계에 모두 적용되고 초음파 통계를 다시 집계합니다.</p>
+          <p className="hint">
+            저장하면 초음파 통계를 다시 집계합니다.
+            <Help>주파수 사이 보정값은 직선 보간합니다. 저장한 값은 데이터 분석·수신 모니터·통계에 모두 적용됩니다.</Help>
+          </p>
         </>
       )}
     </div>

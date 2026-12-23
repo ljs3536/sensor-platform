@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<!-- 통계 제외 규칙(stat_exclusion) · 부분 재집계 대기열(stat_recompute) — Phase F -->
+<!-- 통계 제외 규칙(stat_exclusion) · 부분 재집계 대기열(stat_recompute) -->
 <mapper namespace="com.sensorplatform.stats.mapper.StatExclusionMapper">
 
     <sql id="ruleColumns">

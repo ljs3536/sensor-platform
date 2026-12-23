@@ -13,8 +13,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 진단모델 학습·추론·삭제·상태 동기화 서비스 (Phase D3/D4: DB 미접근 순수 {@code sensor-ai} 연동).
- * <p>
+ * 진단모델 학습·추론·삭제·상태 동기화 서비스 (DB 미접근 순수 {@code sensor-ai} 연동).
+ *
  * - Spring이 패킷을 DB에서 읽어 Java {@link Decode#decodeUltrasonicHex}로 320빈 특징 배열을 추출해 {@code sensor-ai}에 전달한다.
  * - {@code sensor-ai}는 DB에 접근하지 않고 모델 파일·추론 점수만 반환하며, 모든 DB 기록({@code ai_model}, {@code ai_infer})은 Spring이 담당한다.
  */

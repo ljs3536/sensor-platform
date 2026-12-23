@@ -51,10 +51,15 @@ public class SiteController {
         this.audit = audit;
     }
 
-    /** 사용자가 열람 가능한 평면도 목록과 센서 배치 좌표를 조회한다. */
+    /**
+     * 사용자가 열람 가능한 평면도 목록과 센서 배치 좌표를 조회한다.
+     * {@code edit=true}는 평면도 배치 화면용(평면도 배치 권한 필요): 평면도는 전부, 배치는 볼 수 있는 센서만.
+     */
     @GetMapping("/plans")
-    public PlanListResponse listPlans(@AuthenticationPrincipal AppUserPrincipal user) {
-        return siteService.listPlansAndPlacements(user);
+    public PlanListResponse listPlans(@AuthenticationPrincipal AppUserPrincipal user,
+                                      @RequestParam(defaultValue = "false") boolean edit) {
+        if (edit) access.requirePage(user, "admin.plan");
+        return siteService.listPlansAndPlacements(user, edit);
     }
 
     /** 현장 현황 화면의 수신기 연결 배지, 센서별 실시간 상태, 상태별 카운트를 조회한다. */
@@ -89,8 +94,8 @@ public class SiteController {
     }
 
     /**
-     * 멀티파트 이미지 업로드로 새 평면도를 등록한다(ADMIN 전용).
-     * <p>
+     * 멀티파트 이미지 업로드로 새 평면도를 등록한다(평면도 배치 권한).
+     *
      * DB 행을 먼저 삽입해 ID를 발급받은 뒤 파일을 저장하며, 파일 검증·저장 실패 시 DB 행을 보상 삭제한다.
      */
     @PostMapping(value = "/plans", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -100,19 +105,20 @@ public class SiteController {
             @RequestParam(defaultValue = "1000") int width,
             @RequestParam(defaultValue = "700") int height,
             @RequestParam(defaultValue = "0") int sortOrder,
+            @RequestParam(required = false) Long groupId,
             @RequestParam("file") MultipartFile file,
             HttpServletRequest req) throws IOException {
-        access.requireAdmin(user);
-        PlanCreateResponse out = siteService.createPlan(name, width, height, sortOrder,
+        access.requirePage(user, "admin.plan");
+        PlanCreateResponse out = siteService.createPlan(user, groupId, name, width, height, sortOrder,
             file == null ? null : file.getOriginalFilename(), bytesOrNull(file));
         audit.record(user, "FLOOR_PLAN_CREATE", "",
-            Map.of("planId", out.getId(), "name", out.getName(), "file", out.getFile()), req);
+            Map.of("planId", out.getId(), "name", out.getName(), "file", out.getFile(), "groupId", groupId == null ? 0L : groupId), req);
         return ResponseEntity.status(HttpStatus.CREATED).body(out);
     }
 
     /**
      * 평면도 이미지 바이너리를 접근 권한 검증 후 반환한다.
-     * <p>
+     *
      * SVG 업로드 시 XSS 스크립트 실행을 막기 위해 {@code Content-Security-Policy: default-src 'none'; sandbox}를 강제한다.
      */
     @GetMapping("/plans/{id}/image")
@@ -130,7 +136,7 @@ public class SiteController {
         return new ResponseEntity<>(sf.bytes(), headers, HttpStatus.OK);
     }
 
-    /** 기존 평면도의 이미지 파일과 해상도(width/height)를 교체한다(ADMIN 전용, 이전 확장자 파일 정리). */
+    /** 기존 평면도의 이미지 파일과 해상도(width/height)를 교체한다(평면도 배치 권한, 이전 확장자 파일 정리). */
     @PutMapping(value = "/plans/{id}/image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public OkResponse replacePlanImage(
             @AuthenticationPrincipal AppUserPrincipal user,
@@ -139,46 +145,49 @@ public class SiteController {
             @RequestParam(required = false) Integer height,
             @RequestParam("file") MultipartFile file,
             HttpServletRequest req) throws IOException {
-        access.requireAdmin(user);
+        access.requirePage(user, "admin.plan");
+        siteService.requirePlanEditable(user, id, false);
         String stored = siteService.replacePlanImage(id, width, height,
             file == null ? null : file.getOriginalFilename(), bytesOrNull(file));
         audit.record(user, "FLOOR_PLAN_IMAGE_UPDATE", "", Map.of("planId", id, "file", stored), req);
         return OkResponse.success().with("id", id).with("file", stored);
     }
 
-    /** 평면도 이름 또는 정렬 순서를 수정한다(ADMIN 전용). */
+    /** 평면도 이름·정렬 순서·관리 그룹을 수정한다(평면도 배치 권한, ADMIN이 아니면 자기 그룹 평면도만). */
     @PatchMapping("/plans/{id}")
     public IdResponse patchPlan(
             @AuthenticationPrincipal AppUserPrincipal user,
             @PathVariable long id,
             @RequestBody PlanPatchRequest body,
             HttpServletRequest req) {
-        access.requireAdmin(user);
-        siteService.patchPlan(id, body);
+        access.requirePage(user, "admin.plan");
+        siteService.requirePlanEditable(user, id, false);
+        siteService.patchPlan(user, id, body);
         audit.record(user, "FLOOR_PLAN_UPDATE", "", Map.of("planId", id), req);
         return new IdResponse(id);
     }
 
-    /** 평면도 메타데이터와 로컬 스토리지 이미지 파일을 삭제한다(ADMIN 전용). */
+    /** 평면도 메타데이터와 로컬 스토리지 이미지 파일을 삭제한다(평면도 배치 권한). */
     @DeleteMapping("/plans/{id}")
     public OkResponse deletePlan(
             @AuthenticationPrincipal AppUserPrincipal user,
             @PathVariable long id,
             HttpServletRequest req) {
-        access.requireAdmin(user);
+        access.requirePage(user, "admin.plan");
+        siteService.requirePlanEditable(user, id, true);
         siteService.deletePlan(id);
         audit.record(user, "FLOOR_PLAN_DELETE", "", Map.of("planId", id), req);
         return OkResponse.success();
     }
 
-    /** 전체 평면도의 센서 배치 좌표를 중복·범위(0~1) 검증 후 트랜잭션으로 일괄 교체한다(ADMIN 전용). */
+    /** 센서 배치 좌표를 중복·범위(0~1) 검증 후 트랜잭션으로 일괄 교체한다(평면도 배치 권한, 비관리자는 볼 수 있는 센서만). */
     @PutMapping("/placements")
     public OkResponse savePlacements(
             @AuthenticationPrincipal AppUserPrincipal user,
             @RequestBody PlacementsRequest body,
             HttpServletRequest req) {
-        access.requireAdmin(user);
-        int count = siteService.savePlacements(body == null ? null : body.getPlacements());
+        access.requirePage(user, "admin.plan");
+        int count = siteService.savePlacements(user, body == null ? null : body.getPlacements());
         audit.record(user, "PLACEMENTS_SAVE", "", Map.of("count", count), req);
         return OkResponse.success().with("count", count);
     }

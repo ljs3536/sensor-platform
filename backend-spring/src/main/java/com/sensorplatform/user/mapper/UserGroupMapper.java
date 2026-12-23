@@ -3,13 +3,14 @@ package com.sensorplatform.user.mapper;
 import com.sensorplatform.user.vo.SensorGroupVO;
 import com.sensorplatform.user.vo.UserVO;
 import java.sql.Timestamp;
+import java.util.Collection;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
 /**
  * 사용자({@code app_user}), 계층형 센서 그룹({@code sensor_group}), 사용자-그룹 및 그룹-장치 매핑 MyBatis 매퍼.
- * <p>
+ *
  * SQL 정의는 {@code mapper/user/UserGroupMapper.xml}에 위치한다.
  */
 @Mapper
@@ -119,4 +120,19 @@ public interface UserGroupMapper {
 
     /** 재귀 CTE로 사용자에게 배정된 그룹 및 모든 하위 그룹의 허용 MAC 목록을 조회한다. */
     List<String> selectAllowedMacsByUserId(@Param("userId") long userId);
+
+    /** 사용자의 소속 그룹과 그 모든 하위 그룹 ID(재귀 CTE). 관리자 메뉴 범위 계산용. */
+    List<Long> selectGroupSubtreeIds(@Param("userId") long userId);
+
+    /** 주어진 MAC 중 어느 그룹에든 배정된 MAC. */
+    List<String> selectGroupedMacs(@Param("macs") Collection<String> macs);
+
+    /** 그룹과 모든 하위 그룹에 배정된 MAC(재귀 CTE) */
+    List<String> selectSubtreeMacs(@Param("groupId") long groupId);
+
+    /** 주어진 그룹들에서 주어진 MAC의 배정을 지운다(하위 그룹으로 옮길 때 조상 그룹의 직접 배정 정리). */
+    int deleteGroupDevicesIn(@Param("groupIds") Collection<Long> groupIds, @Param("macs") Collection<String> macs);
+
+    /** 바로 아래 하위 그룹 수 */
+    int countChildGroups(@Param("id") long id);
 }

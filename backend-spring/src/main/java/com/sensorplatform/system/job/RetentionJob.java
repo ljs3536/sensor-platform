@@ -13,12 +13,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 원본 {@code packet} 보관 기한 초과분 일일 삭제({@code RetentionScheduler}, Phase B). Python {@code RetentionWorker}를 옮겼다.
- * <ul>
- *   <li>60초마다 {@link #tick()}이 불리고, KST {@code runHour}시에 하루 1회만 {@link #runOnce()}를 실행한다.</li>
- *   <li>보관 일수는 {@code app_setting.retention_days.days}(기본 180, 0이면 삭제 안 함).</li>
- *   <li>AI 학습에 쓰인 패킷({@code ai_model_packet})은 지우지 않는다. 한 번에 {@code batchSize}건씩, 50ms 쉬며 반복.</li>
- * </ul>
+ * 원본 {@code packet} 보관 기한 초과분 일일 삭제({@code RetentionScheduler}). Python {@code RetentionWorker}를 옮겼다.
+ * - 60초마다 {@link #tick()}이 불리고, KST {@code runHour}시에 하루 1회만 {@link #runOnce()}를 실행한다.
+ * - 보관 일수는 {@code app_setting.retention_days.days}(기본 180, 0이면 삭제 안 함).
+ * - AI 학습에 쓰인 패킷({@code ai_model_packet})은 지우지 않는다. 한 번에 {@code batchSize}건씩, 50ms 쉬며 반복.
+ *
  * 실행은 MariaDB 이름 잠금({@value #LOCK_NAME}) 안에서만 한다.
  */
 public class RetentionJob {

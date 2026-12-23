@@ -8,7 +8,7 @@
 - 초음파 `MODE 1`(데이터 수집) retain 명령을 센서 데이터 2건 수신 확인 후 자동 삭제하고,
   진동 STOP 3단계(`STOP retain -> retain 삭제 -> normal retain`) 및 최대 100대 다중 MAC 병렬 PUBACK 명령을 실행한다.
 - 내부 HTTP API(`/internal/ingestor/state`, `/health/ready`)용 스냅샷(초음파 원시 HEX·진동 최신 프레임)을 만든다.
-  dB 환산·다운샘플링은 Phase D4부터 Spring(Java DSP)이 한다.
+  dB 환산·다운샘플링은 Spring(Java DSP)이 한다.
 
 주요 연동 대상:
 - MQTT 브로커(`paho.mqtt.client`), `app.db_writer`, `app.csv_writer`, `app.commands`, `app.decode`,
@@ -125,7 +125,7 @@ class IngestorService:
         self.settings = settings
         self.db = db_writer
         self.csv = csv_writer
-        # Phase C: 실시간 모니터 이벤트를 Spring으로 밀어 보내는 비동기 브리지(없으면 아무 것도 안 함)
+        # 실시간 모니터 이벤트를 Spring으로 밀어 보내는 비동기 브리지(없으면 아무 것도 안 함)
         self.live = live or LivePusher("", "")
 
         self.lock = threading.Lock()
@@ -211,7 +211,7 @@ class IngestorService:
         self.log("로그를 지웠습니다", level="INFO")
 
     def _emit_broker(self) -> None:
-        """브로커 연결 상태 변경 이벤트(Phase C). 화면은 이 이벤트를 받으면 전체 스냅샷을 다시 받는다."""
+        """브로커 연결 상태 변경 이벤트. 화면은 이 이벤트를 받으면 전체 스냅샷을 다시 받는다."""
         self.live.emit(
             {
                 "type": "broker",
@@ -1103,7 +1103,7 @@ class IngestorService:
 
     # ---------------- 상태 스냅샷 (초음파 원시 HEX + 진동 최신 프레임 HEX) ----------------
     def _build_ultrasonic_view(self, record: dict[str, Any]) -> dict[str, Any]:
-        """최신 초음파 원시 HEX 프레임을 반환한다(Phase D4: dB 환산·다운샘플링은 Spring Java DSP가 수행)."""
+        """최신 초음파 원시 HEX 프레임을 반환한다(dB 환산·다운샘플링은 Spring Java DSP가 수행)."""
         return {
             "kind": "ultrasonic",
             "sensor_data_hex": record["sensor_data_hex"],

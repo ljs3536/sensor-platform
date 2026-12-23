@@ -1,4 +1,4 @@
-"""DB 미접근 순수 AI 내부 HTTP API 서버 (FastAPI, 포트 8000, Phase D4).
+"""DB 미접근 순수 AI 내부 HTTP API 서버 (FastAPI, 포트 8000).
 
 역할 및 책임:
 - DSP 계산, 통계 집계, 현장 감시, 보관 삭제, 자동 추론 스케줄링은 모두 `backend-spring`(Java)으로 이전되었으며,

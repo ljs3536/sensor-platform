@@ -25,7 +25,7 @@
 | :---: | --- |
 | `400` | 입력값 검증 실패 (임계치 `<= 0`, 잘못된 포트/기간/파라미터/제외 규칙/전처리 옵션 등) |
 | `401` | 미로그인 또는 세션 만료 → React가 `/login`으로 이동 |
-| `403` | 역할·페이지 권한 부족(`FORBIDDEN_ROLE`), CSRF 실패(`CSRF_INVALID`), 할당되지 않은 MAC 접근(`FORBIDDEN_MAC`, 다중 MAC 중 1대라도 비허용 시 전체 거절) |
+| `403` | 역할·페이지 권한 부족(`FORBIDDEN_ROLE`), 관리 범위 밖 사용자·그룹·평면도 또는 내 권한보다 큰 역할 지정(`FORBIDDEN_SCOPE`), CSRF 실패(`CSRF_INVALID`), 할당되지 않은 MAC 접근(`FORBIDDEN_MAC`, 다중 MAC 중 1대라도 비허용 시 전체 거절) |
 | `404` | 리소스 없음 |
 | `409` | 이름 중복, 동시 학습 충돌, 학습 중(`training`) 모델 삭제 시도, 통계 재집계 충돌(`STATS_REBUILDING`) |
 | `502` / `503` | 내부 `sensor-ai` 또는 `sensor-ingestor` 장애·타임아웃 |
@@ -33,7 +33,8 @@
 ### 0.2 HTTP 메서드 · 보안 · WebSocket 규약
 - **메서드 규칙:** 부분 수정 `PATCH`, 전체 교체 `PUT`, 생성/액션 `POST`, 삭제 `DELETE`.
 - **세션·CSRF:** `JSESSIONID` (`HttpOnly; SameSite=Lax`, HTTPS 시 `Secure`) + `XSRF-TOKEN` 쿠키 / `X-XSRF-TOKEN` 헤더.
-- **동적 역할·세부 탭 권한 강제:** `app_role_page`(역할별 허용 키, 12개 메뉴·세부 탭)에 따라 React가 메뉴/탭을 필터링하고, 백엔드 `PagePermissionInterceptor`가 미허용 API 호출을 `403 FORBIDDEN_ROLE`로 차단한다.
+- **동적 역할·세부 탭 권한 강제:** `app_role_page`(역할별 허용 키: 메뉴·세부 탭 12개 + 관리자 탭 6개)에 따라 React가 메뉴/탭을 필터링하고, 백엔드 `PagePermissionInterceptor`가 미허용 API 호출을 `403 FORBIDDEN_ROLE`로 차단한다.
+- **두 축의 권한:** 화면(메뉴·탭)과 조작 허용(`can_operate`)은 역할이 정하고, 어떤 센서를 다루는지는 센서 그룹이 정한다(소속 그룹 + 하위 그룹의 MAC). 장치·현황·수신 모니터·데이터 분석·진단모델·통계는 모두 이 허용 MAC으로 거른다. `ADMIN`만 전체 센서를 본다.
 - **실시간 WebSocket (`/ws/monitor`):** 핸드셰이크 시 `JSESSIONID` 세션, `monitor` 페이지 권한, `AccessControlService.allowedMacs`를 바인딩해 허용된 MAC의 이벤트만 전송한다.
 - **헬스체크 분리(K8s Probe 호환):** 모든 서비스는 `/health/live`(생존)와 `/health/ready`(준비)를 제공한다.
 
@@ -52,61 +53,76 @@
 | `POST /api/auth/logout` | 로그인 | 세션 무효화 + `audit_log` + 이 세션의 수신 모니터 WebSocket 즉시 종료(`4401`, 같은 사용자의 다른 로그인 세션은 유지) |
 | `GET /api/auth/me` | 로그인 | `{id, username, displayName, role, roleName, isAdmin, canOperate, allowedPages[], groups[], allMacs}` |
 | `POST /api/auth/password` | 로그인 | `{currentPassword, newPassword}` 본인 비밀번호 변경(현재 세션 외 타 세션 즉시 만료). 화면: 내 계정(`/account`, 로그인 사용자 누구나) |
-| `GET /api/settings/retention` | `ADMIN` | 원본 `packet` 보관 기간(`days`, 기본 180, 0=영구) 조회 |
-| `PUT /api/settings/retention` | `ADMIN` | `{days}` 보관 기간 저장 + `audit_log` |
+| `GET /api/settings/retention` | `admin.data` | 원본 `packet` 보관 기간(`days`, 기본 180, 0=영구) 조회 |
+| `PUT /api/settings/retention` | `admin.data` | `{days}` 보관 기간 저장 + `audit_log` |
 
-### 1.2 사용자 · 그룹 · 권한 · 감사 로그 (`/api/admin`) — `ADMIN` 전용
+### 1.2 사용자 · 그룹 · 권한 · 감사 로그 (`/api/admin`)
 
-| 메서드 · 경로 | 설명 |
-| --- | --- |
-| `GET /api/admin/users` | 사용자 목록 (소속 그룹·잠금 여부·마지막 로그인 포함) |
-| `POST /api/admin/users` | 사용자 생성 `{username, password, displayName, role, groupIds[]}` |
-| `PATCH /api/admin/users/{id}` | 이름·역할·활성·잠금 해제·소속 그룹 변경 + `audit_log` (마지막 활성 `ADMIN` 보호 `409 LAST_ADMIN`, 역할·활성 변경 시 기존 세션 즉시 종료) |
-| `POST /api/admin/users/{id}/reset-password` | 비밀번호 초기화 + 기존 세션 즉시 종료 + `audit_log` |
-| `GET /api/admin/groups` | 계층형 센서 그룹 목록 (`parentId`, `deviceCount`, `userCount`) |
-| `POST /api/admin/groups` | 그룹 생성 `{parentId?, name, description}` |
-| `PATCH /api/admin/groups/{id}` | 그룹 이름·설명·상위 그룹 수정 (순환 참조 차단) |
-| `DELETE /api/admin/groups/{id}` | 그룹 삭제(장치·패킷은 유지, 매핑만 해제) |
-| `GET /api/admin/groups/{id}/devices` | `{assignedMacs[], unassignedMacs[]}` |
-| `PUT /api/admin/groups/{id}/devices` | 그룹 소속 MAC 일괄 교체 `{macs[]}` + `audit_log` |
-| `GET /api/admin/roles` | 동적 역할 목록(`items`) 및 12개 메뉴·세부 탭 권한 카탈로그(`catalog`) 조회 |
-| `POST /api/admin/roles` | 커스텀 역할 생성 `{code, name, description, canOperate, allowedPages[]}` + `audit_log` |
-| `PATCH /api/admin/roles/{code}` | 역할 수정 + 캐시 즉시 무효화 + `audit_log` |
-| `DELETE /api/admin/roles/{code}` | 커스텀 역할 삭제 (시스템 역할·할당 사용자 보유 시 거절) + `audit_log` |
-| `GET /api/admin/audit-logs` | 감사 로그 페이지 조회 (`?userId=&mac=&action=&start=&end=&page=&size=`) |
-| `GET /api/admin/quarantine` | ingestor 격리 파일 현황 읽기 전용 조회 (`?limit=` 최근 레코드 수, 기본 20·최대 100) → `{total, bytes, byOp, files[], recent[], sinceStart, dir, retentionDays}`. ingestor 응답 없음 `503 UPSTREAM_ERROR` |
+관리자 메뉴의 탭마다 권한 키가 있다. `ADMIN`은 전체를 다루고, 그 외 사용자는 **관리 범위**(소속 그룹 + 하위 그룹) 안에서만 동작한다. 범위 밖이면 `403 FORBIDDEN_SCOPE`.
+
+- **역할 상승 방지:** 내 권한보다 큰 역할(허용 키가 내 키의 부분집합이 아니거나, 내게 없는 조작 허용이 있거나, `ADMIN`)은 만들거나 줄 수 없고, 그런 역할의 사용자는 고칠 수 없다.
+- **자기 자신:** 표시 이름만 바꿀 수 있다(역할·활성·소속 그룹 변경은 `403`).
+
+| 메서드 · 경로 | 권한 키 | 설명 |
+| --- | :---: | --- |
+| `GET /api/admin/users` | `admin.users` | 사용자 목록 (소속 그룹·잠금 여부·마지막 로그인 포함). 비관리자: 자신 + 관리할 수 있는 사용자(소속 그룹이 모두 범위 안이고 역할이 내 권한 안) |
+| `POST /api/admin/users` | `admin.users` | 사용자 생성 `{username, password, displayName, role, groupIds[]}`. 비관리자: 그룹은 범위 안, 역할은 내 권한 안 |
+| `PATCH /api/admin/users/{id}` | `admin.users` | 이름·역할·활성·잠금 해제·소속 그룹 변경 + `audit_log` (마지막 활성 `ADMIN` 보호 `409 LAST_ADMIN`, 역할·활성 변경 시 기존 세션 즉시 종료) |
+| `POST /api/admin/users/{id}/reset-password` | `admin.users` | 비밀번호 초기화 + 기존 세션 즉시 종료 + `audit_log` |
+| `GET /api/admin/groups` | `admin.groups`, `admin.users`, `admin.plan`, `settings.devices` 중 하나 | 계층형 센서 그룹 목록 (`parentId`, `deviceCount`, `userCount`). 비관리자: 범위 안 그룹만 |
+| `POST /api/admin/groups` | `admin.groups` | 그룹 생성 `{parentId?, name, description}`. 비관리자: 범위 안 그룹 아래에만(최상위 불가) |
+| `PATCH /api/admin/groups/{id}` | `admin.groups` | 그룹 이름·설명·상위 그룹 수정 (순환 참조 차단). 비관리자: 소속 그룹 자체는 수정 불가, 하위 그룹만 |
+| `DELETE /api/admin/groups/{id}` | `admin.groups` | 그룹 삭제(장치·패킷은 유지, 매핑만 해제). 비관리자: 하위 그룹만, 하위 그룹이 있으면 `409 GROUP_HAS_CHILDREN` |
+| `GET /api/admin/groups/{id}/devices` | `admin.groups` | `{parentId, assignedMacs[], candidateMacs[], unassignedMacs[]}`. 하위 그룹의 배정 후보(`candidateMacs`)는 상위 그룹에 직접 배정된 MAC |
+| `PUT /api/admin/groups/{id}/devices` | `admin.groups` | 그룹 소속 MAC 일괄 교체 `{macs[]}` + `audit_log`. 트리 규칙은 아래 |
+| `GET /api/admin/roles` | `admin.roles` 또는 `admin.users` | 동적 역할 목록(`items`) 및 권한 카탈로그(`catalog`, 메뉴·탭 12개 + 관리자 탭 6개) 조회 |
+| `POST /api/admin/roles` | `admin.roles` | 커스텀 역할 생성 `{code, name, description, canOperate, allowedPages[]}` + `audit_log`. 비관리자: 내 권한 안에서만 |
+| `PATCH /api/admin/roles/{code}` | `admin.roles` | 역할 수정 + 캐시 즉시 무효화 + `audit_log`. 비관리자: 기본 역할·자기 역할·나보다 큰 역할은 수정 불가 |
+| `DELETE /api/admin/roles/{code}` | `admin.roles` | 커스텀 역할 삭제 (시스템 역할·할당 사용자 보유 시 거절) + `audit_log` |
+| `GET /api/admin/audit-logs` | `admin.audit` | 감사 로그 페이지 조회 (`?userId=&mac=&action=&start=&end=&page=&size=`). 비관리자: 범위 안 사용자의 기록 + 볼 수 있는 센서가 대상인 기록 |
+| `GET /api/admin/quarantine` | `admin.data` | ingestor 격리 파일 현황 읽기 전용 조회 (`?limit=` 최근 레코드 수, 기본 20·최대 100) → `{total, bytes, byOp, files[], recent[], sinceStart, dir, retentionDays}`. ingestor 응답 없음 `503 UPSTREAM_ERROR` |
+
+**센서 그룹 트리 배정 규칙** (`PUT /api/admin/groups/{id}/devices`)
+- 최상위 그룹은 전체 센서(비관리자는 볼 수 있는 센서 + 어느 그룹에도 없는 센서)에서 고른다.
+- 하위 그룹은 상위 그룹에 직접 배정된 센서나 미배정 센서만 넣을 수 있다. 다른 그룹(형제 그룹 등)의 센서는 `400`이다. 그 그룹에서 먼저 빼서 상위로 돌린 뒤 넣는다.
+- 하위 그룹에 넣은 센서는 조상 그룹들의 직접 배정에서 빠진다. 조상 그룹 사용자는 하위 그룹을 통해 계속 본다. 트리 한 갈래에서 센서는 한 곳에만 있다.
+- 하위 그룹에서 뺀 센서는 바로 위 그룹으로 돌아간다(조상 그룹 범위에서 사라지지 않게).
 
 ### 1.3 센서 현황 · 평면도 · 알림 (`/api/site`)
 
 | 메서드 · 경로 | 권한 | 설명 |
 | --- | :---: | --- |
-| `GET /api/site/plans` | 전체 | `ADMIN`: 전체. 그 외: **할당 MAC이 1개 이상 배치된 평면도** + 할당 MAC 배치만 반환 |
+| `GET /api/site/plans` | `site` 또는 `admin.plan` | `ADMIN`: 전체. 그 외: **관리 그룹이 내 범위 안인 평면도 + 할당 MAC이 1개 이상 배치된 평면도** + 할당 MAC 배치만 반환. 각 평면도에 `groupId`(관리 그룹, `null`=전사)와 `editable` 포함. `?edit=true`(평면도 배치 화면, `admin.plan` 필요)는 전사 평면도도 포함 |
 | `GET /api/site/status` | 전체 | 진동(ISO 20816-3 SRSS + **진동 AI 이중 알람**) + 초음파(AI 추론) 통합 상태, 요약 카운트, 수신 연결 배지(`receiver`), **감시 작업 생존 상태(`watcherHealth: {alive, lastCheckedAt, staleSeconds, status}`)** 포함 |
 | `GET /api/site/events` | 전체 | 최근 상태 변화 알림 목록 (할당 MAC만, `?includeAcked=false&limit=100&mac=`, 비허용 MAC은 빈 목록) |
 | `POST /api/site/events/ack` | `ADMIN`, `OPERATOR` | `{ids[], note?}` 또는 `{all: true, note?}` — 할당 MAC 알림 확인 및 조치 메모(`ack_note`) 저장 |
-| `POST /api/site/plans` | `ADMIN` | 평면도 추가 (multipart 15MB 제한, 매직 바이트 검증) |
+| `POST /api/site/plans` | `admin.plan` | 평면도 추가 (multipart 15MB 제한, 매직 바이트 검증, `groupId` 관리 그룹). 비관리자는 범위 안 그룹 필수, 전사 평면도는 `ADMIN`만 |
 | `GET /api/site/plans/{id}/image` | 전체 | ID 기반 평면도 이미지 서빙 (권한 검증, SVG는 `nosniff` + `CSP: default-src 'none'; sandbox`) |
-| `PUT /api/site/plans/{id}/image` | `ADMIN` | 평면도 이미지 교체 (15MB 제한) |
-| `PATCH /api/site/plans/{id}` | `ADMIN` | 평면도 이름·순서 변경 |
-| `DELETE /api/site/plans/{id}` | `ADMIN` | 평면도 삭제 |
-| `PUT /api/site/placements` | `ADMIN` | 평면도 센서 배치 일괄 저장(단일 트랜잭션) |
+| `PUT /api/site/plans/{id}/image` | `admin.plan` + 편집 가능 | 평면도 이미지 교체 (15MB 제한) |
+| `PATCH /api/site/plans/{id}` | `admin.plan` + 편집 가능 | 평면도 이름·순서·관리 그룹(`groupId`, `0`=전사) 변경 |
+| `DELETE /api/site/plans/{id}` | `admin.plan` + 편집 가능 | 평면도 삭제. 비관리자는 다른 그룹 센서가 놓여 있으면 거절 |
+| `PUT /api/site/placements` | `admin.plan` | 평면도 센서 배치 일괄 저장(단일 트랜잭션). 비관리자는 볼 수 있는 센서만, 배치 화면에 보이는 평면도에만 저장하고 다른 그룹 센서 배치는 그대로 둔다 |
+
+**평면도 편집 가능 여부:** 전사 평면도(관리 그룹 없음)는 `ADMIN`만, 그룹 평면도는 그 그룹을 관리 범위에 둔 `admin.plan` 권한자가 이름·이미지·관리 그룹 변경·삭제를 할 수 있다. 처음부터 있던 평면도는 모두 전사 평면도이며, 부서에 맡기려면 `ADMIN`이 관리 그룹을 지정한다.
 
 ### 1.4 장치 · 표시 · 사진 · 진동 평가 구간 · 센서 이동 초기화 (`/api/devices`)
+
+**장치 수정** = `settings.devices`(장치 관리) + 조작 허용(`can_operate`) + 대상 MAC이 내 허용 MAC. 기능별 키는 따로 없다. `ADMIN`은 전체 센서. `GET /api/devices?unassigned=true`(미배정 센서 목록)는 장치 관리 + 조작 허용이 필요하다.
 
 | 메서드 · 경로 | 권한 | 설명 |
 | --- | :---: | --- |
 | `GET /api/devices` | 전체 | 장치 목록 (`?named=true&sensorType=&unassigned=false`). 도메인별 활성 모델(`activeModels: {ultrasonic, vibration}`) 및 제외 규칙 수(`exclusionCount`) 포함 |
 | `GET /api/devices/{mac}` | 전체 | 장치 상세 프로필 (MAC 권한 검증) |
-| `PATCH /api/devices/{mac}` | `ADMIN` | 표시 이름·설치 위치·메타(`meta`) 수정 |
-| `DELETE /api/devices/{mac}/name` | `ADMIN` | 표시 이름 삭제 (0-패킷 MAC은 배치·상태 포함 정리) |
-| `PATCH /api/devices/{mac}/visible` | `ADMIN` | 화면 표시 ON/OFF |
-| `PATCH /api/devices/{mac}/kind-view` | `ADMIN` | 진동/초음파 종류별 표시 설정(`kind_view`) 저장 |
-| `PUT /api/devices/{mac}/srss-limit` | `ADMIN` | MAC별 진동 평가 구간(양호·주의·위험 mm/s RMS) 저장 |
+| `PATCH /api/devices/{mac}` | 장치 수정 | 센서 등록·표시 이름·설치 위치·메타(`meta`) 수정. `groupId`: 어느 그룹에도 없는 센서를 등록할 때 넣을 그룹(비관리자 필수, 범위 안). 다른 그룹에 배정된 센서는 `403` |
+| `DELETE /api/devices/{mac}/name` | 장치 수정 | 표시 이름 삭제 (0-패킷 MAC은 배치·상태 포함 정리) |
+| `PATCH /api/devices/{mac}/visible` | 장치 수정 | 화면 표시 ON/OFF |
+| `PATCH /api/devices/{mac}/kind-view` | 장치 수정 | 진동/초음파 종류별 표시 설정(`kind_view`) 저장 |
+| `PUT /api/devices/{mac}/srss-limit` | 장치 수정 | MAC별 진동 평가 구간(양호·주의·위험 mm/s RMS) 저장 |
 | `PUT /api/devices/{mac}/active-model` | `ADMIN`, `OPERATOR`(할당 MAC) | `{sensorDomain?: "ultrasonic" \| "vibration", autoInferEnabled?, activeModelId}` — `device_active_model` 갱신 (`activeModelId=null` 시 해당 도메인 기본 모델 복귀) |
 | `POST /api/devices/{mac}/stats-reset` | `ADMIN`, `OPERATOR`(할당 MAC, `settings.devices` 권한) | **센서 이동 초기화:** `{endAt?, memo?}` → `stat_exclusion(scope='range', start_at=NULL, end_at=기준시각, reason='relocated')` 등록 + 해당 MAC 영향 버킷 부분 재집계 + `audit_log` |
 | `GET /api/devices/{mac}/photo` | 전체 | MAC 권한 검증 후 센서 사진 서빙 (미허용 시 `403`) |
-| `PUT /api/devices/{mac}/photo` | `ADMIN` | 센서 사진 업로드 (15MB 제한) |
-| `DELETE /api/devices/{mac}/photo` | `ADMIN` | 센서 사진 삭제 |
+| `PUT /api/devices/{mac}/photo` | 장치 수정 | 센서 사진 업로드 (15MB 제한) |
+| `DELETE /api/devices/{mac}/photo` | 장치 수정 | 센서 사진 삭제 |
 
 ### 1.5 실시간 수신 모니터 · WebSocket · 다중 MAC 명령 (`/api/monitor`, `/ws/monitor`)
 
@@ -175,8 +191,8 @@
 | `GET /api/stats/exclusions/packet/{packetId}` | 전체 | **패킷 제외 상태:** 그 패킷을 통계에서 빼고 있는 규칙(기간·단건·세트) → `{packetId, excluded, items}` |
 | `POST /api/stats/exclusions` | `ADMIN`, `OPERATOR`(할당 MAC, `stats.*`·`analysis`·`settings.devices` 중 하나) | **통계 제외 규칙 등록:** `{mac, scope: "range"\|"packet"\|"set", startAt?, endAt?, packetId?, setKey?, reason, memo?}` (range는 [startAt, endAt), 하나 이상 필수 · packet은 MAC을 패킷에서 · 대상 없음 400 · 같은 단건/세트 중복 409) → `201 {id, rule, targetPackets, buckets}`, 저장 즉시 영향 `(mac, hour)` 버킷 부분 재계산 트리거 + `audit_log` |
 | `DELETE /api/stats/exclusions/{id}` | `ADMIN`, `OPERATOR`(할당 MAC, `stats.*`·`analysis`·`settings.devices` 중 하나) | **통계 제외 규칙 복원·삭제:** 규칙 삭제 후 영향 `(mac, hour)` 버킷 부분 재계산(원본 통계 즉시 복원) + `audit_log` |
-| `GET /api/import/csv/status` | `ADMIN` | CSV 일괄 가져오기 진행 상태 |
-| `POST /api/import/csv` | `ADMIN` | 누적 CSV(`source='csv'`) DB 가져오기 시작 (`ingestor` 단일 쓰기 큐 경유) |
+| `GET /api/import/csv/status` | `admin.data` | CSV 일괄 가져오기 진행 상태 |
+| `POST /api/import/csv` | `admin.data` | 누적 CSV(`source='csv'`) DB 가져오기 시작 (`ingestor` 단일 쓰기 큐 경유) |
 
 ---
 

@@ -2,7 +2,7 @@ package com.sensorplatform.site.event;
 
 /**
  * 현장 상태({@code site_state}) 즉시 재판정 요청 이벤트.
- * <p>
+ *
  * 진동 통계 갱신·부분 재집계, 초음파/진동 자동 추론 완료, SRSS 한계·장치 설정 변경,
  * 비정상 연결 센서 패킷·설정·브로커 이벤트 수신 시 발행한다.
  */

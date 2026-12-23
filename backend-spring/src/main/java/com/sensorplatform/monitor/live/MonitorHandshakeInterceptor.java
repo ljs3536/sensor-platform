@@ -14,11 +14,10 @@ import org.springframework.web.socket.server.HandshakeInterceptor;
 
 /**
  * {@code /ws/monitor} 핸드셰이크 인증·권한(REST {@code GET /api/monitor/state}와 같은 기준).
- * <ul>
- *   <li>로그인 세션(JSESSIONID) 필수 — 핸드셰이크 요청도 Spring Security 필터를 거치므로 세션의 인증 정보를 그대로 쓴다.</li>
- *   <li>운영자 이상({@code can_operate}) + 페이지 권한 {@code monitor}(관리자는 통과).</li>
- *   <li>허용 MAC 필터는 세션마다 {@link MonitorHub}가 적용한다.</li>
- * </ul>
+ * - 로그인 세션(JSESSIONID) 필수 — 핸드셰이크 요청도 Spring Security 필터를 거치므로 세션의 인증 정보를 그대로 쓴다.
+ * - 운영자 이상({@code can_operate}) + 페이지 권한 {@code monitor}(관리자는 통과).
+ * - 허용 MAC 필터는 세션마다 {@link MonitorHub}가 적용한다.
+ *
  * 다른 사이트에서 여는 연결(Origin 불일치)은 Spring 기본 동일 출처 검사로 거절된다.
  */
 @Component

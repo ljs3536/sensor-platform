@@ -9,11 +9,9 @@ import org.slf4j.LoggerFactory;
 
 /**
  * 작업 1개의 생존 신호({@code worker_heartbeat} 1행). Python {@code app/workers/heartbeat.py}와 같은 규칙이다.
- * <ul>
- *   <li>시각은 DB 시계 {@code NOW(3)}로 쓴다. 경과 판정({@code SiteService.watcherHealth})도 DB 시계라 시계 차이에 안전.</li>
- *   <li>{@code minGapMillis} 안에 같은 상태로 다시 부르면 건너뛴다(잦은 루프용). {@code force}면 항상 쓴다.</li>
- *   <li>신호 기록 실패는 작업을 멈추지 않도록 경고 로그만 남긴다.</li>
- * </ul>
+ * - 시각은 DB 시계 {@code NOW(3)}로 쓴다. 경과 판정({@code SiteService.watcherHealth})도 DB 시계라 시계 차이에 안전.
+ * - {@code minGapMillis} 안에 같은 상태로 다시 부르면 건너뛴다(잦은 루프용). {@code force}면 항상 쓴다.
+ * - 신호 기록 실패는 작업을 멈추지 않도록 경고 로그만 남긴다.
  */
 public class WorkerHeartbeat {
 

@@ -1,7 +1,7 @@
-"""Phase 4 (React 화면 · 단일 오리진 서빙) 통합 검증 스크립트.
+"""React 화면 · 단일 오리진 서빙 통합 검증 스크립트.
 
 실제 Docker 스택(spring-api 이미지에 frontend-react 빌드 결과 포함)에 HTTP로 요청해
-아키텍처 7장 Phase 4 완료 기준을 확인한다.
+화면 서빙·로그인·주요 API 동작을 확인한다.
 
   1. 단일 오리진 서빙: 화면 경로(/, /site, /models/... 새로고침) → index.html(no-cache),
      /assets/* 해시 파일 1년 immutable 캐시, 없는 asset 404, 없는 /api 경로는 HTML이 아니라 ProblemDetail

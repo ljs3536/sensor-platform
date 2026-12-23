@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * 최초 기동 시 기본 관리자({@code ADMIN}) 계정을 자동 생성하는 애플리케이션 러너.
- * <p>
+ *
  * DDL 설계서 3장 정책에 따라 {@code app_user} 테이블이 완전히 비어 있을 때만
  * {@link AppProperties} 환경변수 설정값으로 초기 {@code ADMIN} 계정 1건을 BCrypt 해시로 시딩한다.
  */

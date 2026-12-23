@@ -23,7 +23,7 @@ import org.apache.ibatis.annotations.Param;
 
 /**
  * 초음파 AI 진단모델({@code ai_model}), 학습 패킷 매핑({@code ai_model_packet}), 추론 결과({@code ai_infer}) MyBatis 매퍼.
- * <p>
+ *
  * SQL 정의는 {@code mapper/model/ModelMapper.xml}에 위치한다.
  */
 @Mapper
@@ -146,7 +146,7 @@ public interface ModelMapper {
             @Param("isAdmin") boolean isAdmin,
             @Param("allowedMacs") Collection<String> allowedMacs);
 
-    // ---------------- Phase E 진동 AI ----------------
+    // ---------------- 진동 AI ----------------
 
     /** 진동 표본(PIEZO 패킷 / ADXL 완성 세트) 건수. */
     long countVibSamples(SampleSearchVO search);

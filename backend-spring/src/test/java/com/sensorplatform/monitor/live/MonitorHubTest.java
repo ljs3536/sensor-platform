@@ -35,7 +35,7 @@ import org.springframework.web.socket.WebSocketSession;
 
 /**
  * {@link MonitorHub}: 세션별 MAC 필터(IDOR 차단), 그래프는 보는 MAC에만, 메시지 간격 제한, 만료 세션 정리.
- * 설계 4장 Phase C 검증 기준 "권한이 다른 사용자 동시 접속 시 타 그룹 MAC 미노출".
+ * 실시간 모니터 검증 기준 "권한이 다른 사용자 동시 접속 시 타 그룹 MAC 미노출".
  */
 class MonitorHubTest {
 

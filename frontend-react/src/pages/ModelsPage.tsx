@@ -30,6 +30,7 @@ import { AxisBar, GraphCard } from "../components/Graph";
 import {
   Empty,
   ErrorBox,
+  Help,
   Modal,
   Pager,
   useAction,
@@ -405,7 +406,7 @@ interface PacketFilter {
   anomaly: string;
   scoreMin: string;
   scoreMax: string;
-  /** Phase F: 통계 제외 규칙에 걸린 패킷 숨기기(기본 켬). */
+  /** 통계 제외 규칙에 걸린 패킷 숨기기(기본 켬). */
   hideExcluded: boolean;
   page: number;
   size: number;
@@ -928,8 +929,8 @@ function TrainModal({
       }
     >
       <div className="note">
-        {mac} · 정상 데이터 {ids.length}건으로 학습합니다. 학습은 서버 전체에서
-        한 번에 1개만 진행됩니다.
+        {mac} · 정상 데이터 {ids.length}건으로 학습합니다.
+        <Help>학습은 서버 전체에서 한 번에 1개만 진행됩니다.</Help>
       </div>
       <label className="field">
         <span>모델 이름 (1~60자)</span>
@@ -1327,11 +1328,10 @@ function ModelsTab({
   return (
     <section className="card">
       <header className="card-head">
-        <h2>모델 목록</h2>
-        <span className="muted small">
-          공용 기본 모델 + 이 센서 전용 모델 · 적용 모델이 실시간 자동 추론에
-          쓰입니다.
-        </span>
+        <h2>
+          모델 목록
+          <Help>공용 기본 모델 + 이 센서 전용 모델입니다. 적용한 모델이 실시간 자동 추론에 쓰입니다.</Help>
+        </h2>
       </header>
       <div className="table-wrap">
         <table className="data">

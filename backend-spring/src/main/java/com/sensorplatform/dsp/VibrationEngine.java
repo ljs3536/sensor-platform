@@ -9,7 +9,7 @@ import java.util.TreeSet;
 
 /**
  * 진동·초음파 분석 계산 진입점 (compute {@code app/vibration_service.py} 이식).
- * <p>
+ *
  * DB 조회는 호출자(Spring 서비스)가 하고, 여기에는 이미 읽은 packet 행(맵)과 설정 출처만 넘긴다.
  * 행 맵 키는 DB 컬럼명 그대로(id, mac, received_at, sensor_type, axis, seq, sample_rate, sample_count,
  * sensor_data_hex, source, acq_status).

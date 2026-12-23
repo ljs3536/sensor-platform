@@ -174,7 +174,7 @@
         SELECT active_model_id FROM device WHERE mac = #{mac}
     </select>
 
-    <!-- ================= Phase E: 장치·센서 종류별 진동 모델 지정 (device_active_model) ================= -->
+    <!-- ================= 장치·센서 종류별 진동 모델 지정 (device_active_model) ================= -->
     <select id="selectVibActiveModels" resultType="com.sensorplatform.device.vo.VibActiveModelVO">
         SELECT dam.sensor_type AS sensorType, dam.model_id AS modelId, dam.auto_infer_enabled AS autoInferEnabled,
                m.name AS modelName, m.status, m.threshold, dam.updated_at AS updatedAt

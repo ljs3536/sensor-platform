@@ -12,7 +12,7 @@ import org.apache.ibatis.annotations.Param;
 
 /**
  * 원본 센서 패킷({@code packet}) 메타데이터 조회 및 데이터 분석용 패킷 목록 MyBatis 매퍼.
- * <p>
+ *
  * SQL 정의는 {@code mapper/analysis/PacketMapper.xml}에 위치한다.
  */
 @Mapper
@@ -30,6 +30,6 @@ public interface PacketMapper {
     /** 데이터 분석 화면에서 선택할 단건 패킷 목록(PIEZO·초음파·개별 ADXL)을 최신순으로 조회한다. */
     List<AnalysisPacketVO> selectPacketsForAnalysis(AnalysisSearchVO search);
 
-    /** Phase E: ADXL 세트 키 목록의 X/Y/Z 패킷 전체 열(id 오름차순). */
+    /** ADXL 세트 키 목록의 X/Y/Z 패킷 전체 열(id 오름차순). */
     List<Map<String, Object>> selectAdxlSetPacketsForDsp(@Param("mac") String mac, @Param("setKeys") Collection<String> setKeys);
 }

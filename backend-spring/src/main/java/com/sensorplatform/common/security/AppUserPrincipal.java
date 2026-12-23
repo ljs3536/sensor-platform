@@ -10,7 +10,7 @@ import org.springframework.security.core.userdetails.UserDetails;
 
 /**
  * Spring Security 세션({@code SecurityContext})에 저장되는 인증 사용자 주체(Principal) 구현체.
- * <p>
+ *
  * JDBC 세션 직렬화를 지원하기 위해 {@link Serializable}을 구현하며,
  * 사용자 ID·계정명·표시명·역할 코드({@code ADMIN}, {@code OPERATOR}, {@code VIEWER} 또는 커스텀 역할)를 보유한다.
  */

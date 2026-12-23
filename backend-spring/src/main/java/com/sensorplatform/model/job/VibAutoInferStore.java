@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 진동 자동 추론 작업({@link VibAutoInferJob})의 DB 접근 추상 인터페이스 (Phase E).
+ * 진동 자동 추론 작업({@link VibAutoInferJob})의 DB 접근 추상 인터페이스.
  */
 public interface VibAutoInferStore {
 

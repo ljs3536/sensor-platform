@@ -25,4 +25,7 @@ public class DeviceUpdateRequest {
 
     /** 종류별 표시 설정(자유 형식) */
     private Map<String, Object> kindView;
+
+    /** 등록 시 넣을 센서 그룹(어느 그룹에도 없는 센서를 등록할 때. ADMIN은 선택) */
+    private Long groupId;
 }

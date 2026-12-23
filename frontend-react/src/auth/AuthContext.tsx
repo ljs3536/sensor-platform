@@ -38,6 +38,9 @@ interface AuthValue {
 
 const AuthContext = createContext<AuthValue | null>(null);
 
+/** 관리자 메뉴 탭 권한 키. 하나라도 있으면 관리자 메뉴가 보인다(백엔드 `RoleService.ADMIN_MENU_KEYS`). */
+export const ADMIN_PAGES = ["admin.users", "admin.groups", "admin.roles", "admin.audit", "admin.data", "admin.plan"];
+
 /**
  * 전역 인증 상태를 관리하고 하위 트리에 `AuthContext`를 공급하는 Provider 컴포넌트.
  */
@@ -167,6 +170,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (hasPage("models.data", "models.infer", "models.manage")) return "/models";
       if (hasPage("stats.vibration", "stats.ultrasonic")) return "/stats";
       if (hasPage("settings.devices", "settings.stat", "settings.ultradb", "settings.mems")) return "/settings";
+      if (hasPage(...ADMIN_PAGES)) return "/admin";
       return "/account"; // 허용 화면이 없어도 내 계정은 항상 들어갈 수 있다
     };
     return {

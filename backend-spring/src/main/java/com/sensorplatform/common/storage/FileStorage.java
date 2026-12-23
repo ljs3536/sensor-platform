@@ -4,7 +4,7 @@ import java.nio.file.Path;
 
 /**
  * 현장 평면도 및 센서 설치 사진 파일의 저장·조회·삭제를 추상화한 스토리지 인터페이스.
- * <p>
+ *
  * 기본 구현은 로컬 파일시스템({@link LocalFileStorage})이며, 향후 K8s NFS PVC나 MinIO/S3 오브젝트 스토리지로
  * 교체할 수 있도록 도메인 계층과 저장소 구현을 분리한다.
  */

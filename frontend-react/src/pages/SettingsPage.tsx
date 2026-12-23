@@ -11,7 +11,7 @@ import { api } from "../api/client";
 import type { StatProfile, StatsStatus } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import UltraDbEditor from "../components/UltraDbEditor";
-import { Empty, ErrorBox, useAction, useLoad, usePolling, useToast } from "../components/ui";
+import { Empty, ErrorBox, Help, useAction, useLoad, usePolling, useToast } from "../components/ui";
 import { fmtTime } from "../lib/format";
 import DevicesPage from "./DevicesPage";
 
@@ -156,7 +156,10 @@ function MemsTab() {
       <ErrorBox error={data.error} onRetry={data.reload} />
       {data.data && (
         <>
-          <p className="hint">데이터 분석, 수신 모니터, 진동 통계, 새로 만드는 진동 AI 모델에 함께 쓰는 공식 값입니다. 저장하면 진동 통계 기준의 새 버전이 만들어지고 통계를 다시 계산합니다.</p>
+          <p className="hint">
+            저장하면 진동 통계를 다시 계산합니다.
+            <Help>데이터 분석, 수신 모니터, 진동 통계, 새로 만드는 진동 AI 모델에 함께 쓰는 공식 값입니다. 저장하면 진동 통계 기준의 새 버전이 만들어집니다.</Help>
+          </p>
           <div className="row">
             <label className="check">
               <input type="checkbox" checked={!!corr.frequency_enabled} disabled={!isAdmin} onChange={(e) => setCorr({ ...corr, frequency_enabled: e.target.checked })} />
@@ -182,7 +185,7 @@ function MemsTab() {
           {isAdmin && (
             <div className="row" style={{ marginTop: 8 }}>
               <button type="button" className="ghost" onClick={() => load(data.data!.factoryCorrection, data.data!.factoryGPerLsb)}>
-                공장 기본값 불러오기
+                기본값 불러오기
               </button>
               <span className="spacer grow" />
               <button type="button" disabled={busy || rebuilding} title={rebuilding ? "통계를 다시 계산하는 중입니다. 끝난 뒤 저장하세요." : ""} onClick={save}>
@@ -427,9 +430,10 @@ function StatProfileTab() {
               <fieldset key={g} className="profile-group">
                 <legend>{g}</legend>
                 {g === MEMS_GROUP && (
-                  <p className="hint">
-                    MEMS 값은 <Link to="/settings?tab=mems">MEMS 보정 탭</Link>에서 바꿉니다. 여기서는 지금 공식 값을 보여 줍니다.
-                  </p>
+                  <div className="link-row">
+                    <span className="hint">지금 공식 값입니다(여기서는 바꿀 수 없음).</span>
+                    <Link className="nav-btn" to="/settings?tab=mems">MEMS 보정에서 바꾸기</Link>
+                  </div>
                 )}
                 <div className="form-grid">{PROFILE_FIELDS.filter((f) => f.group === g).map(field)}</div>
               </fieldset>
@@ -446,7 +450,11 @@ function StatProfileTab() {
               </div>
             )}
             <p className="hint">
-              저장하면 새 버전을 만들고 바로 활성화한 뒤 전체 진동 통계를 다시 집계합니다. 재집계가 끝날 때까지 대시보드에 빈 구간이 보일 수 있습니다. Kaiser β는 Window가 Kaiser일 때만, 필터 값은 그 필터를 켰을 때만 쓰입니다.
+              저장하면 전체 진동 통계를 다시 집계합니다.
+              <Help>
+                <p>새 버전을 만들고 바로 활성화합니다. 재집계가 끝날 때까지 대시보드에 빈 구간이 보일 수 있습니다.</p>
+                <p>Kaiser β는 Window가 Kaiser일 때만, 필터 값은 그 필터를 켰을 때만 쓰입니다.</p>
+              </Help>
             </p>
           </>
         )}

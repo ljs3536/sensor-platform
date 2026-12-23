@@ -8,7 +8,7 @@ import org.apache.ibatis.annotations.Param;
 
 /**
  * 시스템 공통 인프라 테이블(DB 헬스 핑, {@code app_setting}, {@code audit_log}, {@code SPRING_SESSION}) MyBatis 매퍼.
- * <p>
+ *
  * SQL 정의는 {@code mapper/system/SystemMapper.xml}에 위치한다.
  */
 @Mapper

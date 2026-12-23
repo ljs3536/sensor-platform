@@ -12,7 +12,7 @@ import java.util.function.ToDoubleFunction;
 
 /**
  * 데이터 분석·수신 모니터용 진동 곡선(RAW/FFT/PSD/SRSS/gN), 속도 RMS 이력 (compute {@code app/analysis_curves.py} 이식).
- * <p>
+ *
  * 신호처리 순서·문구·자동 단위 선택·다운샘플링은 Python과 같다(골든 교차 테스트로 확인).
  * 패킷 목록은 화면 순서(0 = 최신), 평균 범위는 지금 패킷에서 과거로 채우고 모자라면 최근으로 보충한다.
  */

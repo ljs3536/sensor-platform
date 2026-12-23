@@ -7,7 +7,7 @@ import java.util.Map;
 
 /**
  * Python {@code json.dumps}와 같은 모양의 JSON 직렬화.
- * <p>
+ *
  * 통계 설정 해시({@code sort_keys}, 간결 구분자)·히스토그램 문자열·내보내기 설정 파일(indent=2)이
  * 기존 compute 결과와 같은 바이트가 되도록 실수는 Python {@code repr} 규칙으로 쓴다.
  */

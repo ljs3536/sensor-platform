@@ -101,7 +101,7 @@ function metricText(s: SiteSensor): string {
  * 10초 주기로 센서 상태와 알림 이벤트를 폴링하며, 평면도 줌·패닝과 상태 필터링을 통합 관리한다.
  */
 export default function SitePage() {
-  const { isAdmin, canOperate } = useAuth();
+  const { hasPage, canOperate } = useAuth();
   const toast = useToast();
   // 센서 현황 스냅샷, 평면도·배치 정보, 최근 알림 이벤트(확인 포함 토글) 로드
   const status = useLoad(
@@ -353,11 +353,11 @@ export default function SitePage() {
           >
             ↻
           </button>
-          {isAdmin && (
+          {hasPage("admin.plan") && (
             <Link
               className="icon-btn"
               to="/admin?tab=plan"
-              title="평면도·센서 배치 편집(관리자)"
+              title="평면도·센서 배치 편집"
               aria-label="배치 편집"
             >
               ⚙
@@ -381,7 +381,7 @@ export default function SitePage() {
           실시간 수신 연결이 꺼져 있습니다(
           {receiver.active ? "재연결 시도 중" : "연결 끊김"}).{" "}
           {canOperate && (
-            <Link to="/monitor">센서 수신 모니터에서 연결 확인 →</Link>
+            <Link className="nav-btn" to="/monitor">수신 모니터에서 연결 확인</Link>
           )}
         </div>
       )}
@@ -470,11 +470,11 @@ export default function SitePage() {
                 <strong>표시할 평면도가 없습니다.</strong>
               </p>
               <p className="hint">
-                {isAdmin ? (
-                  <>
-                    <Link to="/admin?tab=plan">관리자 → 평면도 배치</Link>에서
+                {hasPage("admin.plan") ? (
+                  <span className="link-row" style={{ justifyContent: "center" }}>
                     평면도를 올리고 센서를 배치하면 여기에 표시됩니다.
-                  </>
+                    <Link className="nav-btn" to="/admin?tab=plan">평면도 배치로 이동</Link>
+                  </span>
                 ) : (
                   "할당된 센서가 배치된 평면도가 아직 없습니다. 오른쪽 목록에서 센서 상태를 확인하세요."
                 )}
@@ -1114,16 +1114,21 @@ function FloatingSensorCard({
           자세히 보기
         </Link>
         <Link
+          className="link-btn"
           to={`/stats?tab=${ultra ? "ultrasonic" : "vibration"}&mac=${encodeURIComponent(sensor.mac)}`}
         >
           통계
         </Link>
         {ultra && (
-          <Link to={`/models?mac=${encodeURIComponent(sensor.mac)}`}>
+          <Link className="link-btn" to={`/models?mac=${encodeURIComponent(sensor.mac)}`}>
             진단모델
           </Link>
         )}
-        {canOperate && <Link to="/monitor">모니터</Link>}
+        {canOperate && (
+          <Link className="link-btn" to="/monitor">
+            모니터
+          </Link>
+        )}
       </div>
       {statOpen &&
         createPortal(

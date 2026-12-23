@@ -22,6 +22,7 @@ import com.sensorplatform.site.vo.SiteEventVO;
 import com.sensorplatform.site.vo.SiteSensorStatusVO;
 import com.sensorplatform.site.vo.WorkerHeartbeatVO;
 import com.sensorplatform.user.service.AccessControlService;
+import com.sensorplatform.user.service.AdminScope;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -53,7 +54,7 @@ public class SiteServiceImpl implements SiteService {
     }
 
     @Override
-    public PlanListResponse listPlansAndPlacements(AppUserPrincipal user) {
+    public PlanListResponse listPlansAndPlacements(AppUserPrincipal user, boolean edit) {
         PlanListResponse out = new PlanListResponse();
         if (user.isAdmin()) {
             out.setPlans(siteMapper.selectAllPlans());
@@ -61,13 +62,13 @@ public class SiteServiceImpl implements SiteService {
             return out;
         }
         Set<String> allowed = access.allowedMacs(user);
-        if (allowed.isEmpty()) {
-            out.setPlans(List.of());
-            out.setPlacements(List.of());
-            return out;
+        AdminScope scope = access.adminScope(user);
+        List<FloorPlanVO> plans = siteMapper.selectVisiblePlans(scope.groupIds(), allowed, edit);
+        if (edit) {
+            for (FloorPlanVO p : plans) p.setEditable(p.getGroupId() != null && scope.contains(p.getGroupId()));
         }
-        out.setPlans(siteMapper.selectPlansByMacs(allowed));
-        out.setPlacements(siteMapper.selectPlacementsByMacs(allowed));
+        out.setPlans(plans);
+        out.setPlacements(allowed.isEmpty() ? List.of() : siteMapper.selectPlacementsByMacs(allowed));
         return out;
     }
 
@@ -180,14 +181,16 @@ public class SiteServiceImpl implements SiteService {
     }
 
     @Override
-    public PlanCreateResponse createPlan(String name, int width, int height, int sortOrder,
-                                         String originalName, byte[] bytes) {
+    public PlanCreateResponse createPlan(AppUserPrincipal user, Long groupId, String name, int width, int height,
+                                         int sortOrder, String originalName, byte[] bytes) {
         String cleanName = name == null ? "" : name.trim();
         if (cleanName.isEmpty() || cleanName.length() > 100) throw ApiException.badRequest("평면도 이름은 1~100자여야 합니다.");
         if (width <= 0 || height <= 0) throw ApiException.badRequest("width와 height는 양수여야 합니다.");
         if (bytes == null) throw ApiException.badRequest("평면도 이미지 파일이 필요합니다.");
+        requirePlanGroup(user, groupId);
 
         FloorPlanVO plan = new FloorPlanVO();
+        plan.setGroupId(groupId);
         plan.setName(cleanName);
         plan.setWidth(width);
         plan.setHeight(height);
@@ -234,8 +237,13 @@ public class SiteServiceImpl implements SiteService {
     }
 
     @Override
-    public void patchPlan(long id, PlanPatchRequest req) {
+    public void patchPlan(AppUserPrincipal user, long id, PlanPatchRequest req) {
         if (siteMapper.countFloorPlanById(id) == 0) throw ApiException.notFound("평면도를 찾을 수 없습니다.");
+        if (req.getGroupId() != null) {
+            Long groupId = req.getGroupId() <= 0 ? null : req.getGroupId();
+            requirePlanGroup(user, groupId);
+            siteMapper.updateFloorPlanGroup(id, groupId);
+        }
         if (req.getName() != null) {
             String n = req.getName().trim();
             if (n.isEmpty() || n.length() > 100) throw ApiException.badRequest("평면도 이름은 1~100자여야 합니다.");
@@ -255,11 +263,56 @@ public class SiteServiceImpl implements SiteService {
     }
 
     @Override
+    public void requirePlanEditable(AppUserPrincipal user, long id, boolean deleting) {
+        FloorPlanVO plan = siteMapper.selectPlanById(id);
+        if (plan == null) throw ApiException.notFound("평면도를 찾을 수 없습니다.");
+        if (user.isAdmin()) return;
+        if (plan.getGroupId() == null || !access.adminScope(user).contains(plan.getGroupId())) {
+            throw ApiException.forbidden("FORBIDDEN_PLAN", "자기 그룹(하위 그룹 포함)의 평면도만 수정·삭제할 수 있습니다. 전사 평면도는 관리자만 바꿉니다.");
+        }
+        if (deleting && siteMapper.countPlacementsOutside(id, access.allowedMacs(user)) > 0) {
+            throw ApiException.forbidden("FORBIDDEN_PLAN", "다른 그룹 센서가 배치된 평면도는 삭제할 수 없습니다.");
+        }
+    }
+
+    /** 관리 그룹 지정 검사: NULL(전사)은 ADMIN만, 그룹은 존재해야 하고 ADMIN이 아니면 범위 안이어야 한다. */
+    private void requirePlanGroup(AppUserPrincipal user, Long groupId) {
+        AdminScope scope = access.adminScope(user);
+        if (groupId == null) {
+            if (!scope.all()) throw ApiException.badRequest("평면도를 관리할 그룹을 고르세요.");
+            return;
+        }
+        if (!scope.contains(groupId)) {
+            throw ApiException.forbidden("FORBIDDEN_SCOPE", "자신의 소속 그룹(하위 그룹 포함) 중에서 골라야 합니다.");
+        }
+        if (siteMapper.countGroupById(groupId) == 0) throw ApiException.badRequest("그룹을 찾을 수 없습니다.");
+    }
+
+    @Override
     @Transactional
-    public int savePlacements(List<PlacementItem> items) {
+    public int savePlacements(AppUserPrincipal user, List<PlacementItem> items) {
         List<PlacementItem> list = items == null ? new ArrayList<>() : items;
         Set<String> seen = new HashSet<>();
-        siteMapper.deleteAllPlacements();
+        if (user.isAdmin()) {
+            siteMapper.deleteAllPlacements();
+        } else {
+            // 비관리자는 자기가 볼 수 있는 센서의 배치만, 배치 화면에 보이는 평면도에만 바꾼다.
+            Set<String> allowed = access.allowedMacs(user);
+            Set<Long> plans = new HashSet<>();
+            for (FloorPlanVO p : siteMapper.selectVisiblePlans(access.adminScope(user).groupIds(), allowed, true)) {
+                plans.add(p.getId());
+            }
+            for (PlacementItem item : list) {
+                String mac = item == null ? "" : AccessControlService.normalizeMac(item.getMac());
+                if (!allowed.contains(mac)) {
+                    throw ApiException.forbidden("FORBIDDEN_MAC", "권한이 없는 센서는 배치할 수 없습니다: " + mac);
+                }
+                if (item.getPlanId() != null && !plans.contains(item.getPlanId())) {
+                    throw ApiException.forbidden("FORBIDDEN_PLAN", "이 평면도에는 배치할 수 없습니다: " + item.getPlanId());
+                }
+            }
+            if (!allowed.isEmpty()) siteMapper.deletePlacementsByMacs(allowed);
+        }
         for (PlacementItem item : list) {
             if (item == null || item.getPlanId() == null || item.getX() == null || item.getY() == null) {
                 throw ApiException.badRequest("유효하지 않은 배치 항목입니다.");

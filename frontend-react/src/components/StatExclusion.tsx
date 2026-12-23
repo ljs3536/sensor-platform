@@ -11,7 +11,7 @@ import type { ExclusionReason, StatExclusion, StatExclusionList } from "../api/t
 import { useAuth } from "../auth/AuthContext";
 import { deviceLabel, fmtTime } from "../lib/format";
 import { useDevices } from "../lib/devices";
-import { Empty, ErrorBox, Modal, useAction, useLoad } from "./ui";
+import { Empty, ErrorBox, Help, Modal, useAction, useLoad } from "./ui";
 
 export const REASON_LABEL: Record<ExclusionReason, string> = {
   anomaly: "이상 데이터",
@@ -126,8 +126,11 @@ export function ExclusionManageModal({ onClose, defaultMac = "" }: { onClose: ()
   return (
     <Modal title="통계 제외 관리" onClose={onClose} wide>
       <p className="muted small">
-        원본 데이터는 지우지 않고 통계(진동 SRSS · 초음파 dB) 계산에서만 뺍니다. 규칙을 지우면(복원) 그 시간대를 다시 계산해 원래 값으로 돌아갑니다.
-        패킷·ADXL 세트 단위 제외는 데이터 분석 화면에서 할 수 있습니다.
+        원본은 그대로 두고 통계 계산에서만 뺍니다.
+        <Help>
+          <p>통계(진동 SRSS · 초음파 dB) 계산에서만 빼고 원본 데이터는 지우지 않습니다. 규칙을 지우면(복원) 그 시간대를 다시 계산해 원래 값으로 돌아갑니다.</p>
+          <p>패킷·ADXL 세트 단위 제외는 데이터 분석 화면에서 할 수 있습니다.</p>
+        </Help>
       </p>
       {canOperate && (
         <section className="card">
@@ -301,8 +304,11 @@ export function RelocateResetButton({ mac, onDone }: { mac: string; onDone?: () 
           }
         >
           <p className="small">
-            센서를 다른 위치로 옮겼을 때 씁니다. 이동 시각 <b>이전</b>에 받은 이 센서의 데이터를 통계(진동 SRSS · 초음파 dB/기준선 비교)에서 모두 뺍니다.
-            원본 데이터는 그대로 남고, 통계 화면의 "통계 제외 관리"에서 규칙을 지우면 되돌릴 수 있습니다.
+            이동 시각 <b>이전</b> 데이터를 이 센서의 통계에서 모두 뺍니다.
+            <Help>
+              <p>센서를 다른 위치로 옮겼을 때 씁니다. 진동 SRSS · 초음파 dB/기준선 비교 통계에서 뺍니다.</p>
+              <p>원본 데이터는 그대로 남고, 통계 화면의 "통계 제외 관리"에서 규칙을 지우면 되돌릴 수 있습니다.</p>
+            </Help>
           </p>
           <label className="field">
             <span>이동 시각</span>

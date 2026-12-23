@@ -2,7 +2,7 @@
  * 전역 공통 UI 컴포넌트 및 비동기 데이터·폴링·액션 커스텀 훅 모음.
  * - 담당 기능: 토스트 알림(`ToastProvider`, `useToast`), 모달(`Modal`), 상태 배지(`StateBadge`),
  *   페이지네이션(`Pager`), 빈 상태(`Empty`), 오류 박스(`ErrorBox`), 탭(`Tabs`),
- *   비동기 로더(`useLoad`), 가시성 기반 폴링(`usePolling`), 실행 상태·에러 알림 래퍼(`useAction`).
+ *   설명 툴팁(`Help`), 비동기 로더(`useLoad`), 가시성 기반 폴링(`usePolling`), 실행 상태·에러 알림 래퍼(`useAction`).
  * - 주요 사용처: 애플리케이션 전체 페이지 및 편집 컴포넌트.
  */
 import {
@@ -14,8 +14,56 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { errorText } from "../api/client";
 import { STATE_LABEL } from "../lib/format";
+
+// ---------------------------------------------------------------- 설명 툴팁
+/**
+ * 자세한 설명을 "?" 아이콘 뒤에 숨기는 툴팁. 마우스를 올리거나 키보드로 포커스하면 보인다.
+ * 카드·표의 overflow에 잘리지 않도록 body에 고정 위치로 띄우고, 화면 가장자리를 넘지 않게 맞춘다.
+ */
+export function Help({ children, label = "설명 보기" }: { children: ReactNode; label?: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; up: boolean } | null>(null);
+  const show = () => {
+    const r = ref.current?.getBoundingClientRect();
+    if (!r) return;
+    const width = Math.min(340, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(r.left + r.width / 2 - width / 2, window.innerWidth - width - 8));
+    const up = r.bottom + 160 > window.innerHeight && r.top > 160;
+    setPos({ left, top: up ? r.top - 6 : r.bottom + 6, up });
+  };
+  const hide = () => setPos(null);
+  return (
+    <span
+      ref={ref}
+      className="help-tip"
+      tabIndex={0}
+      role="button"
+      aria-label={label}
+      onMouseEnter={show}
+      onMouseLeave={hide}
+      onFocus={show}
+      onBlur={hide}
+      onKeyDown={(e) => e.key === "Escape" && hide()}
+      onClick={(e) => e.preventDefault()}
+    >
+      ?
+      {pos &&
+        createPortal(
+          <div
+            role="tooltip"
+            className="help-pop"
+            style={{ left: pos.left, top: pos.top, transform: pos.up ? "translateY(-100%)" : undefined }}
+          >
+            {children}
+          </div>,
+          document.body,
+        )}
+    </span>
+  );
+}
 
 // ---------------------------------------------------------------- 알림(토스트)
 type ToastKind = "ok" | "error" | "info";

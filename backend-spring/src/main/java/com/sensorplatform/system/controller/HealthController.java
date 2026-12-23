@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Kubernetes/Docker 헬스체크용 라이브니스({@code /live}) 및 레디니스({@code /ready}) 프로브 컨트롤러({@code /api/health}).
- * <p>
+ *
  * {@code SecurityConfig}에서 비인증 허용으로 공개되어 있으며, {@code /ready}는 MariaDB 연결을 실제 핑으로 점검한다.
  */
 @RestController

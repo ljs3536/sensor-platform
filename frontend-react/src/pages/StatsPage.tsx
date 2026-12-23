@@ -29,6 +29,7 @@ import { MiniChart, type MiniSeries } from "../components/MiniChart";
 import {
   Empty,
   ErrorBox,
+  Help,
   Modal,
   useAction,
   useLoad,
@@ -424,7 +425,7 @@ function VibrationStats({
         {kpi(
           "none",
           "통계 없음",
-          <Link to="/settings?tab=stat">통계 기준 설정 →</Link>,
+          <Link className="nav-btn" to="/settings?tab=stat">통계 기준 설정</Link>,
           ZONE_COLOR.none,
         )}
       </div>
@@ -1138,10 +1139,12 @@ function UltrasonicStats({
       <div className="muted small">
         {d?.updated_at
           ? `마지막 집계 ${fmtTime(d.updated_at)}`
-          : "아직 집계된 통계가 없습니다."}{" "}
-        · 피크 dB는 패킷마다 가장 큰 bin의 추정 dB SPL(교정 전), 시간 묶음은
-        Leq·L10·L90 · ΔdB는 센서마다 기준 기간 대비 변화(센서끼리 비교 가능한
-        값)
+          : "아직 집계된 통계가 없습니다."}
+        <Help label="지표 설명">
+          <p>피크 dB: 패킷마다 가장 큰 bin의 추정 dB SPL(교정 전)</p>
+          <p>시간 묶음: Leq · L10 · L90</p>
+          <p>ΔdB: 센서마다 기준 기간 대비 변화(센서끼리 비교 가능한 값)</p>
+        </Help>
       </div>
 
       <div className="d2-kpis">
@@ -1872,9 +1875,8 @@ function BaselineModal({
   return (
     <Modal title="ΔdB 기준 기간" onClose={onClose} wide>
       <div className="note">
-        ΔdB는 센서마다 정한 기준 기간(첫 수신부터 N일, 또는 수동으로 다시 시작한
-        시점부터 N일)의 피크·바닥 dB와 비교한 값입니다. 설비 정비 뒤에는
-        '지금부터 다시'로 기준을 새로 잡으세요.
+        설비 정비 뒤에는 '지금부터 다시'로 기준을 새로 잡으세요.
+        <Help>ΔdB는 센서마다 정한 기준 기간(첫 수신부터 N일, 또는 수동으로 다시 시작한 시점부터 N일)의 피크·바닥 dB와 비교한 값입니다.</Help>
       </div>
       {isAdmin && (
         <div className="row">

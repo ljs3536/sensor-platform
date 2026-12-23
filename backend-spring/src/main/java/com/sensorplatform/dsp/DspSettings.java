@@ -9,31 +9,31 @@ import java.util.function.ToDoubleFunction;
 
 /**
  * 계산이 참조하는 저장 설정 출처 (compute의 {@code db} 인자 역할).
- * <p>
+ *
  * - 운영: 활성 stat_profile(MEMS·PIEZO)·app_setting(초음파 dB)·srss_limit을 읽어 구현({@code DspServiceImpl}).
- * - 테스트·DB 순단: {@link #factory()} 공장 기본값.
+ * - 테스트·DB 순단: {@link #factory()} 기본값.
  */
 public interface DspSettings {
 
     /** {@code load_mems_g_per_lsb}: 저장값(0 &lt; x ≤ 10) 또는 1/256. */
     double gPerLsb();
 
-    /** {@code load_mems_correction}: 검증된 저장값 또는 공장 기본값 (새 사본). */
+    /** {@code load_mems_correction}: 검증된 저장값 또는 기본값 (새 사본). */
     Map<String, Object> memsCorrection();
 
-    /** PIEZO 환산 계수(vmax·amax·sensitivity, 새 사본). 저장된 통계 기준이 없으면 공장 기본값. */
+    /** PIEZO 환산 계수(vmax·amax·sensitivity, 새 사본). 저장된 통계 기준이 없으면 기본값. */
     default Map<String, Object> piezo() {
         return VibrationEngine.defaultStatPiezo();
     }
 
-    /** {@code ultrasonic_db.load_config}: 검증된 저장값 또는 공장 기본값. */
+    /** {@code ultrasonic_db.load_config}: 검증된 저장값 또는 기본값. */
     UltrasonicDb.Config ultrasonicDb();
 
     /** 장치별 SRSS 한계(mm/s) 조회기 (요청 1건 동안 캐시, 실패 시 4.5). */
     ToDoubleFunction<String> limitLookup();
 
     /**
-     * 저장값 조회 함수로 만든 설정 (compute {@code load_*} 와 같은 규칙: 형식 오류·조회 실패면 공장 기본값).
+     * 저장값 조회 함수로 만든 설정 (compute {@code load_*} 와 같은 규칙: 형식 오류·조회 실패면 기본값).
      *
      * @param setting  app_setting 키 → 파싱된 JSON 값(없으면 null)
      * @param limitRow 정규화 MAC(대문자) → 한계 mm/s 값(없으면 null)
@@ -48,7 +48,7 @@ public interface DspSettings {
                         if (Double.isFinite(v) && 0 < v && v <= 10) return v;
                     }
                 } catch (RuntimeException ignored) {
-                    // 공장 기본값
+                    // 기본값
                 }
                 return Mems.DEFAULT_G_PER_LSB;
             }
@@ -58,7 +58,7 @@ public interface DspSettings {
                 try {
                     if (setting.apply(Mems.SETTING_KEY) instanceof Map<?, ?> saved && !saved.isEmpty()) return Mems.validate(saved);
                 } catch (RuntimeException ignored) {
-                    // 공장 기본값
+                    // 기본값
                 }
                 return Mems.defaults();
             }
@@ -70,7 +70,7 @@ public interface DspSettings {
                         return UltrasonicDb.clean(saved);
                     }
                 } catch (RuntimeException ignored) {
-                    // 공장 기본값
+                    // 기본값
                 }
                 return UltrasonicDb.defaultConfig();
             }
@@ -94,7 +94,7 @@ public interface DspSettings {
 
     /**
      * 활성 진동 통계 기준({@code stat_profile})의 MEMS·PIEZO 값을 공식 보정값으로 쓰는 설정.
-     * 통계 기준에 없거나 형식이 잘못된 항목만 {@code base}(예전 app_setting 값 또는 공장 기본값)를 쓴다.
+     * 통계 기준에 없거나 형식이 잘못된 항목만 {@code base}(예전 app_setting 값 또는 기본값)를 쓴다.
      */
     static DspSettings withStatProfile(Map<String, Object> profile, DspSettings base) {
         if (profile == null || profile.isEmpty()) return base;
@@ -147,7 +147,7 @@ public interface DspSettings {
         };
     }
 
-    /** 공장 기본값만 쓰는 설정 (DB 없음). */
+    /** 기본값만 쓰는 설정 (DB 없음). */
     static DspSettings factory() {
         return new DspSettings() {
             @Override

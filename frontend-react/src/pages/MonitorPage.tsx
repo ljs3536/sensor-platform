@@ -17,7 +17,7 @@ import type { CommandResult, MonitorState, UltraView, VibrationResult } from "..
 import { useAuth } from "../auth/AuthContext";
 import { FloatingWindow } from "../components/FloatingWindow";
 import { AxisBar, GraphCard } from "../components/Graph";
-import { ErrorBox, Modal, useAction, useLoad, usePolling, useToast } from "../components/ui";
+import { ErrorBox, Help, Modal, useAction, useLoad, usePolling, useToast } from "../components/ui";
 import {
   buildOptions,
   optsFromSaved,
@@ -36,7 +36,7 @@ type SensorKind = "ADXL" | "PIEZO" | "ULTRASONIC";
 
 /**
  * 실시간 MQTT 수신 상태와 센서 원격 제어 UI를 통합 제공하는 모니터 페이지 컴포넌트.
- * `/ws/monitor` WebSocket으로 서버가 밀어 주는 스냅샷·그래프·칩·로그를 반영한다(Phase C).
+ * `/ws/monitor` WebSocket으로 서버가 밀어 주는 스냅샷·그래프·칩·로그를 반영한다.
  * 소켓이 끊긴 동안은 1.5초 주기 `/api/monitor/state` 폴링으로 돌아간다. '화면 멈춤' 체크 시 둘 다 반영을 멈춘다.
  */
 export default function MonitorPage() {
@@ -283,7 +283,8 @@ export default function MonitorPage() {
             )}
           </div>
           <p className="hint" style={{ margin: 0 }}>
-            MAC 칩을 클릭하거나 아래 '그래프 장치'에서 고르면 그래프에 표시되고, 체크한 MAC 전체(최대 100대)가 센서 명령 대상입니다.
+            MAC 칩 클릭: 그래프 표시 · 체크: 명령 대상
+            <Help>MAC 칩을 클릭하거나 아래 '그래프 장치'에서 고르면 그래프에 표시됩니다. 체크한 MAC 전체(최대 100대)가 센서 명령 대상입니다.</Help>
           </p>
         </section>
 
@@ -575,7 +576,10 @@ function MonitorViewPanel({ kind, factor }: { kind: VibKind; factor?: string }) 
       {view ? (
         <div className="drawer-page">
           <div className="row center" style={{ justifyContent: "space-between" }}>
-            <span className="hint">바꾸면 내 계정에 저장되고 다음 수신 그래프부터 적용됩니다(다른 사용자 화면에는 영향 없음). 보정값은 저장하지 않고 항상 설정의 공식 기준을 씁니다.</span>
+            <span className="hint">
+              내 계정에만 저장됩니다.
+              <Help>다음 수신 그래프부터 적용되고 다른 사용자 화면에는 영향이 없습니다. 보정값은 저장하지 않고 항상 설정의 공식 기준을 씁니다.</Help>
+            </span>
             <button type="button" className="link small" onClick={reset}>
               기본값
             </button>

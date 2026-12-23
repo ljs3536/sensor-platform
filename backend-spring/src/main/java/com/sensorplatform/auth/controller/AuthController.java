@@ -29,7 +29,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 인증·세션·CSRF 토큰·비밀번호 변경 API 컨트롤러({@code /api/auth}).
- * <p>
+ *
  * 자격 검증(타이밍 공격 방어, 연속 실패 잠금)은 {@link AuthService}가 맡고,
  * 이 컨트롤러는 세션 고정 방지(재발급)와 SecurityContext 저장·정리를 맡는다.
  */

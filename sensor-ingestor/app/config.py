@@ -130,7 +130,7 @@ class Settings:
     # 브로커가 보관했다가 재접속 시 전달한다(재기동 공백 유실 방지). replicas=1 단일 소유 전제.
     mqtt_client_id: str = "sensor-ingestor"
     mqtt_clean_session: bool = False
-    # Phase C: 실시간 모니터 이벤트를 밀어 보낼 Spring 내부 주소(비우면 푸시 안 함)
+    # 실시간 모니터 이벤트를 밀어 보낼 Spring 내부 주소(비우면 푸시 안 함)
     spring_internal_url: str = ""
     # 격리 파일은 오류 기록용이다(패킷 원본은 CSV에도 남는다). 이 일수가 지난 날짜 파일은 자동 삭제(0 = 보관)
     quarantine_retention_days: int = 30

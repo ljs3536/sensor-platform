@@ -76,7 +76,7 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       SESSION_TIMEOUT: ${SESSION_TIMEOUT:-8h}
       JAVA_OPTS: ${SPRING_JAVA_OPTS:--XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0}
-      # Phase B·D: 현장 감시·보관 삭제·통계·AI 자동 추론·DSP 계산은 모두 spring-api(Java)가 담당
+      # 현장 감시·보관 삭제·통계·AI 자동 추론·DSP 계산은 모두 spring-api(Java)가 담당
       SITE_WATCH_ENABLED: ${SITE_WATCH_ENABLED:-true}
       SITE_WATCH_INTERVAL_S: ${SITE_WATCH_INTERVAL_S:-60}
       RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
@@ -124,7 +124,7 @@ services:
     image: sensor-ingestor:${APP_TAG:-latest}
     container_name: sensor-ingestor
     restart: unless-stopped
-    # Phase B: spring-api를 기다리지 않는다. 스키마(Flyway) 적용 전 쓰기는 '테이블 없음(1146)' 일시 장애로
+    # spring-api를 기다리지 않는다. 스키마(Flyway) 적용 전 쓰기는 '테이블 없음(1146)' 일시 장애로
     # 분류돼 스풀에 쌓였다가 적용 후 재적재된다(격리 아님). spring-api가 죽어 있어도 수집은 바로 시작한다.
     depends_on:
       mariadb:
@@ -139,7 +139,7 @@ services:
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
       CSV_DIR: /data/csv
       SPOOL_DIR: /data/spool
-      # Phase C: 실시간 모니터 이벤트를 spring-api(/internal/live/events)로 밀어 보낸다. 실패해도 수집과 무관(버림).
+      # 실시간 모니터 이벤트를 spring-api(/internal/live/events)로 밀어 보낸다. 실패해도 수집과 무관(버림).
       SPRING_INTERNAL_URL: http://spring-api:8083
       DEDUP_BUCKET_MODE: ${DEDUP_BUCKET_MODE:-day}
       SPOOL_REPLAY_INTERVAL_S: ${SPOOL_REPLAY_INTERVAL_S:-2.0}
@@ -175,7 +175,7 @@ services:
     image: sensor-ai:${APP_TAG:-latest}
     container_name: sensor-ai
     restart: unless-stopped
-    # Phase D4: 순수 AI 추론·학습 엔진(DB 미접근). mariadb·spring-api 기동에 의존하지 않는다.
+    # 순수 AI 추론·학습 엔진(DB 미접근). mariadb·spring-api 기동에 의존하지 않는다.
     environment:
       TZ: ${TZ:-Asia/Seoul}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
@@ -204,7 +204,7 @@ services:
     networks:
       - sensor-net
 
-  # 참고: Phase B·D 이후 현장 감시·보관 삭제·통계 집계·AI 자동 추론은 모두 spring-api(Java) 내부
+  # 참고: 현장 감시·보관 삭제·통계 집계·AI 자동 추론은 모두 spring-api(Java) 내부
   # 전용 스레드 풀 및 DB 이름 잠금으로 동작하며, sensor-ai는 DB에 연결하지 않는 순수 추론·학습 엔진이다.
 
 networks:

@@ -29,12 +29,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Phase D3 매시간 진동·초음파 통계 집계 및 비동기 전체 재집계 작업(Python {@code stats_worker.py} 이식).
- * <p>
+ * 매시간 진동·초음파 통계 집계 및 비동기 전체 재집계 작업(Python {@code stats_worker.py} 이식).
+ *
  * - 커서({@code worker_cursor}) + {@code inserted_at} 안정구간 이후 영향받은 {@code (mac, hour)} 버킷의 전체 패킷을
  *   처음부터 재계산해 {@code measurement}·{@code ultra_stat}에 UPSERT한다.
  * - {@code stats_compute}·{@code stats_rebuild} MariaDB 이름 잠금으로 프로세스 내·프로세스 간 경합을 직렬화한다.
- * - Phase F: 버킷 계산은 통계 제외 규칙({@code stat_exclusion})에 걸린 패킷을 빼고 하며, 남는 패킷이 없으면 그 시간 행을 지운다.
+ * - 버킷 계산은 통계 제외 규칙({@code stat_exclusion})에 걸린 패킷을 빼고 하며, 남는 패킷이 없으면 그 시간 행을 지운다.
  *   규칙 등록·삭제로 쌓인 부분 재집계 대기열({@code stat_recompute})은 {@link #drainRecompute()}가 같은 잠금 안에서 처리한다.
  */
 public class StatsJob {
@@ -101,7 +101,7 @@ public class StatsJob {
     }
 
     /**
-     * Phase D3 ②: Python 계산값과 Java 계산값이 한 이력에 섞이지 않도록, 처음 한 번만 현재 활성 기준과 같은 설정으로
+     * Python 계산값과 Java 계산값이 한 이력에 섞이지 않도록, 처음 한 번만 현재 활성 기준과 같은 설정으로
      * 새 통계 기준(메모 {@value #ENGINE_SWITCH_NOTE})을 만들어 활성화하고 전체 재집계를 건다.
      * 이름 잠금 안에서 메모 존재 여부를 다시 보므로 여러 프로세스가 동시에 떠도 한 번만 만든다.
      */

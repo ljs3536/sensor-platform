@@ -12,7 +12,7 @@ import org.springframework.core.serializer.support.SerializingConverter;
 
 /**
  * 로그인 세션({@code SPRING_SESSION_ATTRIBUTES}) 직렬화 설정.
- * <p>
+ *
  * 세션에는 {@code AppUserPrincipal}이 클래스 이름째로 저장된다. 배포로 클래스의 패키지나 구조가 바뀌면 예전 세션을 읽을 수 없는데,
  * 기본 동작은 예외라서 그 브라우저의 모든 요청이 500이 된다. 읽을 수 없는 값은 없는 것으로 보아 다시 로그인하게 한다.
  */

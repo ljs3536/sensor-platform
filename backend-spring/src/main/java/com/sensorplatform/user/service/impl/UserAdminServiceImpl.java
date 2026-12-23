@@ -9,6 +9,8 @@ import com.sensorplatform.user.dto.UserCreateResponse;
 import com.sensorplatform.user.dto.UserSaveRequest;
 import com.sensorplatform.user.event.AccessChangedEvent;
 import com.sensorplatform.user.mapper.UserGroupMapper;
+import com.sensorplatform.user.service.AccessControlService;
+import com.sensorplatform.user.service.AdminScope;
 import com.sensorplatform.user.service.RoleService;
 import com.sensorplatform.user.service.UserAdminService;
 import com.sensorplatform.user.vo.SensorGroupVO;
@@ -33,21 +35,23 @@ public class UserAdminServiceImpl implements UserAdminService {
     private final SessionService sessionService;
     private final RoleService roleService;
     private final AuditService auditService;
+    private final AccessControlService access;
     private final ApplicationEventPublisher events;
 
     public UserAdminServiceImpl(UserGroupMapper userGroupMapper, PasswordEncoder passwordEncoder,
                                 SessionService sessionService, RoleService roleService, AuditService auditService,
-                                ApplicationEventPublisher events) {
+                                AccessControlService access, ApplicationEventPublisher events) {
         this.userGroupMapper = userGroupMapper;
         this.passwordEncoder = passwordEncoder;
         this.sessionService = sessionService;
         this.roleService = roleService;
         this.auditService = auditService;
+        this.access = access;
         this.events = events;
     }
 
     @Override
-    public List<UserVO> listUsers() {
+    public List<UserVO> listUsers(AppUserPrincipal actor) {
         List<UserVO> users = userGroupMapper.selectAllUsers();
         Map<Long, List<SensorGroupVO>> groupsByUser = new LinkedHashMap<>();
         for (SensorGroupVO g : userGroupMapper.selectAllUserGroupLinks()) {
@@ -58,12 +62,16 @@ public class UserAdminServiceImpl implements UserAdminService {
             u.setGroups(groupsByUser.getOrDefault(u.getId(), new ArrayList<>()));
             u.setLocked(u.getLockedUntil() != null && u.getLockedUntil().toInstant().isAfter(now));
         }
+        AdminScope scope = access.adminScope(actor);
+        if (!scope.all()) {
+            users.removeIf(u -> u.getId() != actor.getId() && !manageable(actor, scope, u.getRole(), groupIdsOf(u.getGroups())));
+        }
         return users;
     }
 
     @Override
     @Transactional
-    public UserCreateResponse createUser(UserSaveRequest req) {
+    public UserCreateResponse createUser(AppUserPrincipal actor, UserSaveRequest req) {
         String username = Values.str(req.getUsername());
         String password = req.getPassword() == null ? "" : req.getPassword();
         String displayName = Values.str(req.getDisplayName());
@@ -81,6 +89,11 @@ public class UserAdminServiceImpl implements UserAdminService {
         if (!roleService.roleExists(role)) {
             throw ApiException.badRequest("존재하지 않는 역할입니다: " + role);
         }
+        List<Long> groupIds = groupIds(req.getGroupIds());
+        AdminScope scope = access.adminScope(actor);
+        if (!scope.all()) {
+            requireGrantable(actor, scope, role, groupIds);
+        }
 
         UserVO row = new UserVO();
         row.setUsername(username);
@@ -90,7 +103,6 @@ public class UserAdminServiceImpl implements UserAdminService {
         userGroupMapper.insertUser(row);
         long newId = row.getId();
 
-        List<Long> groupIds = groupIds(req.getGroupIds());
         replaceUserGroups(newId, groupIds);
 
         UserCreateResponse out = new UserCreateResponse();
@@ -117,6 +129,23 @@ public class UserAdminServiceImpl implements UserAdminService {
         boolean newEnabled = req.has("enabled") && req.getEnabled() != null ? req.getEnabled() : oldEnabled;
         if (!roleService.roleExists(newRole)) {
             throw ApiException.badRequest("존재하지 않는 역할입니다: " + newRole);
+        }
+        AdminScope scope = access.adminScope(admin);
+        if (!scope.all()) {
+            List<Long> curGroups = groupIdsOf(userGroupMapper.selectUserGroups(id));
+            List<Long> newGroups = req.has("groupIds") ? groupIds(req.getGroupIds()) : curGroups;
+            if (id == admin.getId()) {
+                // 자기 자신은 표시 이름만 바꾼다(역할·그룹·사용 여부는 다른 관리자가 바꾼다).
+                if (!newRole.equals(oldRole) || newEnabled != oldEnabled
+                        || !new LinkedHashSet<>(newGroups).equals(new LinkedHashSet<>(curGroups))) {
+                    throw ApiException.forbidden("FORBIDDEN_SCOPE", "자신의 역할·소속 그룹·사용 여부는 바꿀 수 없습니다.");
+                }
+            } else {
+                if (!manageable(admin, scope, oldRole, curGroups)) {
+                    throw outOfScope();
+                }
+                requireGrantable(admin, scope, newRole, newGroups);
+            }
         }
         // 마지막 활성 ADMIN 보호: 유일한 ADMIN을 강등·비활성화하면 409 거절
         boolean losesAdmin = "ADMIN".equals(oldRole) && oldEnabled && (!"ADMIN".equals(newRole) || !newEnabled);
@@ -163,9 +192,22 @@ public class UserAdminServiceImpl implements UserAdminService {
     }
 
     @Override
-    public void resetPassword(long id, String newPassword) {
+    public void resetPassword(AppUserPrincipal actor, long id, String newPassword) {
         String pw = newPassword == null ? "" : newPassword;
         Values.checkPassword(pw, "초기화 비밀번호");
+        AdminScope scope = access.adminScope(actor);
+        if (!scope.all()) {
+            UserVO found = userGroupMapper.findUserForUpdate(id);
+            if (found == null) {
+                throw ApiException.notFound("사용자를 찾을 수 없습니다.");
+            }
+            if (id == actor.getId()) {
+                throw ApiException.forbidden("FORBIDDEN_SCOPE", "자신의 비밀번호는 내 계정에서 바꿉니다.");
+            }
+            if (!manageable(actor, scope, found.getRole(), groupIdsOf(userGroupMapper.selectUserGroups(id)))) {
+                throw outOfScope();
+            }
+        }
         int updated = userGroupMapper.resetUserPassword(id, passwordEncoder.encode(pw));
         if (updated == 0) {
             throw ApiException.notFound("사용자를 찾을 수 없습니다.");
@@ -175,6 +217,36 @@ public class UserAdminServiceImpl implements UserAdminService {
         if (username != null && !username.isBlank()) {
             events.publishEvent(AccessChangedEvent.ofUser(username));
         }
+    }
+
+    /**
+     * 관리자가 아닌 요청자가 이 사용자를 관리할 수 있는지:
+     * 소속 그룹이 1개 이상이고 모두 요청자 범위 안이며, 역할이 요청자 범위 안(ADMIN·더 큰 역할 제외).
+     */
+    private boolean manageable(AppUserPrincipal actor, AdminScope scope, String role, List<Long> groups) {
+        return scope.containsAll(groups) && roleService.roleWithin(role, actor);
+    }
+
+    /** 관리자가 아닌 요청자가 주려는 역할·그룹이 범위 안인지 검사한다. */
+    private void requireGrantable(AppUserPrincipal actor, AdminScope scope, String role, List<Long> groups) {
+        if (!roleService.roleWithin(role, actor)) {
+            throw ApiException.forbidden("FORBIDDEN_SCOPE", "자신보다 권한이 큰 역할은 줄 수 없습니다: " + role);
+        }
+        if (!scope.containsAll(groups)) {
+            throw ApiException.forbidden("FORBIDDEN_SCOPE", "자신의 소속 그룹(하위 그룹 포함) 중에서 1개 이상 골라야 합니다.");
+        }
+    }
+
+    private static ApiException outOfScope() {
+        return ApiException.forbidden("FORBIDDEN_SCOPE", "관리 범위 밖의 사용자입니다.");
+    }
+
+    private static List<Long> groupIdsOf(List<SensorGroupVO> groups) {
+        List<Long> out = new ArrayList<>();
+        if (groups != null) {
+            for (SensorGroupVO g : groups) out.add(g.getId());
+        }
+        return out;
     }
 
     /** 사용자의 그룹 배정을 지운 뒤 다시 넣는다. */

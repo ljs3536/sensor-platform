@@ -72,7 +72,7 @@ public class MonitorController {
 
     /**
      * 실시간 수신 모니터의 전체 상태를 조회한다(운영자 이상).
-     * <p>
+     *
      * Ingestor에서 현재 수신 상태를 가져온 뒤 비관리자의 경우 허용 MAC 범위로 장치·로그·설정을 필터링하고,
      * 최신 진동 프레임이 있으면 Java DSP 변환 결과를 인메모리 캐시하여 첨부한다.
      */
@@ -126,7 +126,7 @@ public class MonitorController {
 
     /**
      * 하나 이상의 대상 센서 MAC(최대 100대)에 제어/설정 MQTT 명령을 발행한다(운영자 이상).
-     * <p>
+     *
      * 모든 대상 MAC에 대한 접근 권한을 검증한 뒤 Ingestor로 프록시하고 감사 로그를 기록한다.
      */
     @PostMapping("/command")

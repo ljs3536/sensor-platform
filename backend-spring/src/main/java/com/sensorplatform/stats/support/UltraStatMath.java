@@ -26,7 +26,7 @@ public final class UltraStatMath {
 
     /**
      * 두 Leq 값을 패킷 수 가중 에너지 평균으로 합친다.
-     * <p>
+     *
      * 로그-합-지수(log-sum-exp) 트릭으로 {@code top = max(v1, v2)}를 빼 오버플로/언더플로를 방지한다.
      *
      * @param v1 첫 번째 구간 Leq(dB)

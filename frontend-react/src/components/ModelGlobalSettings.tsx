@@ -9,7 +9,7 @@ import { api } from "../api/client";
 import type { AiModel, ModelStatus, VibAutoInferSettings } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { num } from "../lib/format";
-import { ErrorBox, useAction, useLoad } from "./ui";
+import { ErrorBox, Help, useAction, useLoad } from "./ui";
 
 /** 초음파 공용 기본 모델 임계치 인라인 편집 + 전체 자동 추론 스위치(ADMIN 수정). */
 export function DefaultModelCard({ model, status, onChanged }: { model: AiModel | null; status: ModelStatus | null; onChanged: () => void }) {
@@ -87,12 +87,14 @@ export function VibAutoInferCard({ onChanged }: { onChanged: () => void }) {
   return (
     <section className="card">
       <header className="card-head">
-        <h2>진동 AI 자동 추론 · 이중 알람</h2>
+        <h2>
+          진동 AI 자동 추론 · 이중 알람
+          <Help>
+            <p>모든 진동 센서에 함께 적용됩니다. 센서별 모델은 아래 표에서 지정합니다.</p>
+            <p>ISO SRSS 판정과 별개로, 진동 AI가 연속으로 이상이라고 판정하면 현장 상태가 &lsquo;AI 이상&rsquo;이 됩니다(ISO 위험·경고가 더 우선).</p>
+          </Help>
+        </h2>
       </header>
-      <p className="hint">
-        모든 진동 센서에 함께 적용됩니다. 센서별 모델은 아래 표에서 지정합니다. ISO SRSS 판정과 별개로, 진동 AI가 연속으로 이상이라고 판정하면 현장 상태가
-        &lsquo;AI 이상&rsquo;이 됩니다(ISO 위험·경고가 더 우선).
-      </p>
       <ErrorBox error={cur.error} onRetry={cur.reload} />
       {f && (
         <div className="row">

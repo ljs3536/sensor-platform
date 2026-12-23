@@ -10,11 +10,9 @@ import java.util.Set;
 
 /**
  * 실시간 모니터 스냅샷 조립(REST {@code GET /api/monitor/state}와 WebSocket {@code /ws/monitor} 공용).
- * <ul>
- *   <li>ingestor 메모리 캐시({@code /internal/ingestor/state})를 가져온다. DB 장애 중에도 모니터가 동작한다.</li>
- *   <li>비관리자는 계층형 그룹 허용 MAC만 남긴다(IDOR 차단: 장치 목록·도착 통계·설정·로그·그래프 대상).</li>
- *   <li>진동 최신 프레임은 사용자 보기 옵션으로 그래프를 계산해 {@code latest_vibration_computed}로 붙인다.</li>
- * </ul>
+ * - ingestor 메모리 캐시({@code /internal/ingestor/state})를 가져온다. DB 장애 중에도 모니터가 동작한다.
+ * - 비관리자는 계층형 그룹 허용 MAC만 남긴다(IDOR 차단: 장치 목록·도착 통계·설정·로그·그래프 대상).
+ * - 진동 최신 프레임은 사용자 보기 옵션으로 그래프를 계산해 {@code latest_vibration_computed}로 붙인다.
  */
 public interface MonitorService {
 

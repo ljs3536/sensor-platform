@@ -11,7 +11,7 @@ import java.util.Set;
 
 /**
  * 통계 제외 규칙(통합-DB-DDL-설계서 3.5).
- * <p>
+ *
  * 원본 {@code packet}은 건드리지 않고 {@code stat_exclusion}에 규칙만 둔다. 규칙을 넣거나 지우면 그 규칙이 걸리는
  * {@code (mac, sensor_type, 시)} 버킷을 {@code stat_recompute} 대기열에 넣고(같은 트랜잭션), 커밋 뒤
  * {@link StatsJob#requestRecomputeAsync()}로 그 버킷만 다시 계산한다(진동은 활성 통계 기준). 다른 프로세스가
@@ -35,11 +35,9 @@ public interface StatExclusionService {
 
     /**
      * 규칙 등록(운영자 이상).
-     * <ul>
-     *   <li>{@code range}: {@code mac}, {@code startAt}·{@code endAt} 중 하나 이상(구간 [start, end), 비우면 처음부터/이후 계속)</li>
-     *   <li>{@code packet}: {@code packetId}(MAC은 패킷에서)</li>
-     *   <li>{@code set}: {@code mac}, {@code setKey}(ADXL X·Y·Z 세트)</li>
-     * </ul>
+     * - {@code range}: {@code mac}, {@code startAt}·{@code endAt} 중 하나 이상(구간 [start, end), 비우면 처음부터/이후 계속)
+     * - {@code packet}: {@code packetId}(MAC은 패킷에서)
+     * - {@code set}: {@code mac}, {@code setKey}(ADXL X·Y·Z 세트)
      */
     OkResponse create(AppUserPrincipal user, StatExclusionRequest body, String ip);
 

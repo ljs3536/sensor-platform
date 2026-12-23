@@ -1,4 +1,4 @@
-"""Phase E 검증: 진동 ProtoNet(ADXL 3축 세트 · PIEZO 패킷) — 개발 Compose 스택 대상.
+"""진동 AI 검증: 진동 ProtoNet(ADXL 3축 세트 · PIEZO 패킷) — 개발 Compose 스택 대상.
 
     cd deploy && python verify_phase_e.py          (pip: paho-mqtt, numpy)
 

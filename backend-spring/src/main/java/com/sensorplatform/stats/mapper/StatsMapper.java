@@ -13,7 +13,7 @@ import org.apache.ibatis.annotations.Param;
 /**
  * 진동 통계({@code measurement}, {@code stat_profile}, {@code srss_limit}, {@code stat_meta}) 및
  * 초음파 시간 통계({@code ultra_stat}, {@code ultra_stat_meta}) 조회 MyBatis 매퍼.
- * <p>
+ *
  * {@code measurement}·{@code ultra_stat} 집계 행은 통계 계산과 시계열 JSON에 열 이름 그대로 쓰이므로 Map으로 둔다.
  * SQL 정의는 {@code mapper/stats/StatsMapper.xml}에 위치한다.
  */

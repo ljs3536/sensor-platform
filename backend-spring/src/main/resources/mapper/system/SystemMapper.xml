@@ -48,6 +48,25 @@
             <if test="end != null and end != ''">
                 AND created_at &lt;= #{end}
             </if>
+            <if test="scoped">
+                AND (
+                <choose>
+                    <when test="scopeUserIds != null and scopeUserIds.size() > 0">
+                        user_id IN
+                        <foreach collection="scopeUserIds" item="u" open="(" separator="," close=")">#{u}</foreach>
+                    </when>
+                    <otherwise>1 = 0</otherwise>
+                </choose>
+                OR
+                <choose>
+                    <when test="scopeMacs != null and scopeMacs.size() > 0">
+                        target_mac IN
+                        <foreach collection="scopeMacs" item="m" open="(" separator="," close=")">#{m}</foreach>
+                    </when>
+                    <otherwise>1 = 0</otherwise>
+                </choose>
+                )
+            </if>
         </where>
     </sql>
 

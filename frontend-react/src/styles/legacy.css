@@ -705,7 +705,7 @@ details.fold pre { margin: 6px 0 4px; white-space: pre-wrap; word-break: break-a
 .site-card .card-history ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: 150px; overflow: auto; display: grid; gap: 4px; }
 .site-card .card-history li { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 12px; }
 .card-links .link-btn { padding: 3px 9px; border-radius: 6px; border: 1px solid var(--site-accent); background: transparent; color: var(--site-accent); font-size: 12px; font-weight: 700; box-shadow: none; cursor: pointer; }
-.card-links .link-btn:hover { background: var(--site-plan-bg); }
+.card-links .link-btn:hover { text-decoration: none; background: var(--site-plan-bg); }
 
 /* 장치 표 인라인 일괄 편집 · 통계 기준 묶음 */
 table.data input.cell-input { width: 100%; min-width: 110px; padding: 3px 6px; font-size: 13px; }

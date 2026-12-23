@@ -1,4 +1,4 @@
-"""Phase F 통계 제외 검증 — 개발 Compose 스택 대상.
+"""통계 제외 검증 — 개발 Compose 스택 대상.
 
     cd deploy && python verify_phase_f.py          (pip: paho-mqtt, numpy)
 

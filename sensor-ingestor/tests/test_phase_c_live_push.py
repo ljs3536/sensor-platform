@@ -1,4 +1,4 @@
-"""Phase C: ingestor → Spring 실시간 이벤트 푸시(`app.live_push.LivePusher`) 규칙.
+"""ingestor → Spring 실시간 이벤트 푸시(`app.live_push.LivePusher`) 규칙.
 
 - 비활성(주소 없음)이면 아무 것도 쌓지 않는다.
 - 큐가 차면 가장 오래된 이벤트부터 버린다(수신 스레드는 막히지 않음).

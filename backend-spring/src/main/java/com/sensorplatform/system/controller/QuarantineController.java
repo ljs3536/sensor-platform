@@ -11,8 +11,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 격리(quarantine) 파일 현황 조회 컨트롤러({@code /api/admin/quarantine}, ADMIN 전용, 읽기 전용).
- * <p>
+ * 격리(quarantine) 파일 현황 조회 컨트롤러({@code /api/admin/quarantine}, 데이터 관리 권한 {@code admin.data}, 읽기 전용).
+ *
  * 관리자 › 데이터 관리 화면에서 서버에 접속하지 않고 DB가 거부한 불량 패킷·설정 건수와 최근 오류를 확인하는 용도다.
  */
 @RestController
@@ -31,7 +31,7 @@ public class QuarantineController {
     @GetMapping
     public Map<String, Object> summary(@AuthenticationPrincipal AppUserPrincipal user,
                                        @RequestParam(defaultValue = "20") int limit) {
-        access.requireAdmin(user);
+        access.requirePage(user, "admin.data");
         return quarantineService.summary(limit);
     }
 }

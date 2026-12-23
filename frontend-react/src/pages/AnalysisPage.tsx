@@ -15,7 +15,7 @@ import type { AdxlSet, ExportResult, PacketBrief, SetsResponse, UltrasonicItem, 
 import { useAuth } from "../auth/AuthContext";
 import { AxisBar, GraphCard } from "../components/Graph";
 import { PacketExclusionToggle } from "../components/StatExclusion";
-import { Empty, ErrorBox, Modal, useAction, useLoad, useToast } from "../components/ui";
+import { Empty, ErrorBox, Help, Modal, useAction, useLoad, useToast } from "../components/ui";
 import {
   BASE_OPTS,
   buildOptions,
@@ -703,7 +703,8 @@ function SettingsPane({
   const calibrationNote = (
     <>
       <p className="hint">
-        설정에 저장된 공식 기준에서 시작합니다. 여기서 바꾼 값은 <b>이 화면의 그래프에만</b> 적용되고 저장되지 않습니다.
+        여기서 바꾼 값은 <b>이 화면에만</b> 적용되고 저장되지 않습니다.
+        <Help>설정에 저장된 공식 기준에서 시작합니다. 공식 기준은 아래 링크의 설정 화면에서 바꿉니다.</Help>
       </p>
       {changed && (
         <div className="note warn row center" style={{ justifyContent: "space-between" }}>
@@ -714,25 +715,27 @@ function SettingsPane({
         </div>
       )}
       {isAdmin && (
-        <p className="hint">
-          공식 기준 바꾸기:{" "}
+        <div className="link-row">
+          <span className="hint">공식 기준 바꾸기</span>
           {kind === "ULTRASONIC" ? (
-            <Link to="/settings?tab=ultradb">초음파 dB 보정</Link>
+            <Link className="nav-btn" to="/settings?tab=ultradb">초음파 dB 보정</Link>
           ) : (
             <>
-              <Link to={kind === "PIEZO" ? "/settings?tab=stat" : "/settings?tab=mems"}>{kind === "PIEZO" ? "진동 통계 기준" : "MEMS 보정"}</Link> · SRSS 한계:{" "}
-              <Link to="/settings?tab=devices">장치 관리</Link>
+              <Link className="nav-btn" to={kind === "PIEZO" ? "/settings?tab=stat" : "/settings?tab=mems"}>{kind === "PIEZO" ? "진동 통계 기준" : "MEMS 보정"}</Link>
+              <Link className="nav-btn" to="/settings?tab=devices">SRSS 한계 (장치 관리)</Link>
             </>
           )}
-        </p>
+        </div>
       )}
     </>
   );
   if (kind === "ULTRASONIC") {
     return (
       <div className="drawer-page">
-        <h3>초음파 설정</h3>
-        <p className="hint">초음파 H는 센서가 보낸 320점 스펙트럼(FFT 크기 M)과 추정 dB SPL만 표시합니다. RAW·FFT·PSD 설정은 쓰지 않습니다.</p>
+        <h3>
+          초음파 설정
+          <Help>초음파 H는 센서가 보낸 320점 스펙트럼(FFT 크기 M)과 추정 dB SPL만 표시합니다. RAW·FFT·PSD 설정은 쓰지 않습니다.</Help>
+        </h3>
         {calibrationNote}
         <fieldset>
           <legend>추정 dB 보정</legend>

@@ -5,7 +5,7 @@ import com.sensorplatform.common.dto.PatchRequest;
 
 /**
  * MEMS 보정·g/LSB 스케일 저장 요청.
- * <p>
+ *
  * 스케일은 {@code gPerLsb} 또는 {@code g_per_lsb}로 받는다. {@code gPerLsb} 키가 있으면(값이 null이어도) 그쪽을 쓴다.
  */
 public class MemsCorrectionRequest extends PatchRequest {

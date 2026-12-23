@@ -38,7 +38,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 
 /**
  * 백그라운드 작업 구성(작업별 전용 실행기, 개발자-구현-가이드 1.6).
- * <p>
+ *
  * 작업마다 스레드 1개짜리 전용 스케줄러({@code site_watch}, {@code retention}, {@code stats}, {@code auto_infer},
  * {@code train_sync})를 둔다. 모든 작업은 웹 요청 스레드·커넥션 풀과 분리된 {@link JobDatabase}를 사용한다.
  */
@@ -159,7 +159,7 @@ public class JobsConfig {
                 () -> events.publishEvent(new SiteRecheckRequested("ai.ultrasonic")));
     }
 
-    /** Phase E 진동 자동 추론(PIEZO 패킷 · ADXL 세트). 초음파 자동 추론과 같은 스위치·주기·속도 제한을 쓴다. */
+    /** 진동 자동 추론(PIEZO 패킷 · ADXL 세트). 초음파 자동 추론과 같은 스위치·주기·속도 제한을 쓴다. */
     @Bean
     public VibAutoInferJob vibAutoInferJob(JdbcVibAutoInferStore store, InternalApiClient internal, JobDatabase db,
                                            ObjectMapper mapper, JobProperties props, ApplicationEventPublisher events) {

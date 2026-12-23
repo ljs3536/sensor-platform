@@ -27,7 +27,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
  * 컨트롤러 전역에서 발생하는 예외를 RFC 7807 표준 {@link ProblemDetail} JSON 응답으로 변환하는 예외 핸들러.
- * <p>
+ *
  * 도메인 예외({@link ApiException}), 입력 검증·파싱 오류, DB 무결성/연결 장애, 권한 거부 및 미처리 예외를
  * 일관된 {@code code} 프로퍼티와 한글 메시지로 매핑한다.
  */

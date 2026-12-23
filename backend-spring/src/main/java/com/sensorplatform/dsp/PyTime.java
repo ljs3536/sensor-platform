@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 
 /**
  * 시각 문자열 규칙 (compute와 같은 KST 기준).
- * <p>
+ *
  * - {@link #iso}: Python {@code datetime.isoformat(sep=" ")} (마이크로초가 0이면 생략).
  * - {@link #epochMs}: Python {@code datetime.fromisoformat(s).timestamp() * 1000} (시간대 없는 값은 KST).
  * - {@link #dtMs}: MariaDB DATETIME(3) 문자열 {@code YYYY-MM-DD HH:MM:SS.mmm}.

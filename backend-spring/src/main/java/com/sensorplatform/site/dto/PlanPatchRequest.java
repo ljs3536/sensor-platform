@@ -15,4 +15,7 @@ public class PlanPatchRequest {
 
     /** 표시 순서(NULL = 그대로) */
     private Integer sortOrder;
+
+    /** 관리 그룹(NULL = 그대로, 0 = 전사 평면도로. 전사 평면도는 ADMIN만 지정) */
+    private Long groupId;
 }

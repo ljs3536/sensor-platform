@@ -1,5 +1,7 @@
 /**
- * 관리자 페이지 (`/admin`, ADMIN 전용): 사용자·센서 그룹·동적 역할·감사 로그·데이터 관리·평면도 배치. 탭은 URL(`?tab=`)에 둔다.
+ * 관리자 페이지 (`/admin`): 사용자·센서 그룹·동적 역할·감사 로그·데이터 관리·평면도 배치. 탭은 URL(`?tab=`)에 둔다.
+ * - 탭마다 역할 권한 키(`admin.users` 등)가 있고, 권한이 있는 탭만 보인다. ADMIN은 전부.
+ * - ADMIN이 아니면 서버가 소속 그룹(하위 그룹 포함) 범위의 사용자·그룹만 돌려주고, 범위 밖 변경은 403으로 막는다.
  * - 담당 기능:
  *   1) 사용자 탭: 계정 생성, 이름·역할·활성·소속 그룹 수정, 잠금 해제, 비밀번호 초기화(권한 변경 시 기존 세션 즉시 무효화)
  *   2) 센서 그룹 탭: 계층형 트리 그룹 생성·수정·삭제 및 소속 센서 MAC 일괄 배정(미배정 신규 MAC 포함)
@@ -14,21 +16,27 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, qs } from "../api/client";
 import type { AdminUser, AuditLog, Device, Group, Page, PageCatalogItem, Role, RoleDef } from "../api/types";
-import { useAuth } from "../auth/AuthContext";
+import { ADMIN_PAGES, useAuth } from "../auth/AuthContext";
 import DataManagement from "../components/DataManagement";
 import PlanEditor from "../components/PlanEditor";
 import RoleManager from "../components/RoleManager";
-import { Empty, ErrorBox, Modal, Pager, useAction, useLoad } from "../components/ui";
+import { Empty, ErrorBox, Help, Modal, Pager, useAction, useLoad } from "../components/ui";
 import { fmtTime, ROLE_LABEL } from "../lib/format";
 
 const TABS = [
-  { id: "users", label: "사용자" },
-  { id: "groups", label: "센서 그룹" },
-  { id: "roles", label: "역할 · 페이지 권한" },
-  { id: "audit", label: "감사 로그" },
-  { id: "data", label: "데이터 관리" },
-  { id: "plan", label: "평면도 배치" },
+  { id: "users", label: "사용자", page: "admin.users" },
+  { id: "groups", label: "센서 그룹", page: "admin.groups" },
+  { id: "roles", label: "역할 · 페이지 권한", page: "admin.roles" },
+  { id: "audit", label: "감사 로그", page: "admin.audit" },
+  { id: "data", label: "데이터 관리", page: "admin.data" },
+  { id: "plan", label: "평면도 배치", page: "admin.plan" },
 ] as const;
+
+/** 역할을 이 사용자가 줄 수 있는지(ADMIN 역할이 아니고, 허용 페이지·조작 허용이 자기 범위 안). ADMIN은 전부. */
+function useGrantableRole() {
+  const { isAdmin, canOperate, hasPage } = useAuth();
+  return (r: RoleDef) => isAdmin || (!r.isAdmin && r.allowedPages.every((k) => hasPage(k)) && (!r.canOperate || canOperate));
+}
 
 /**
  * 6개 관리 탭(사용자 · 센서 그룹 · 역할/페이지 권한 · 감사 로그 · 데이터 관리 · 평면도 배치)을 전환하는 최상위 관리 페이지 컴포넌트.
@@ -36,15 +44,30 @@ const TABS = [
  */
 export default function AdminPage() {
   const [params, setParams] = useSearchParams();
-  const tab = TABS.find((x) => x.id === params.get("tab"))?.id ?? "users";
-  const groups = useLoad((signal) => api.get<{ items: Group[] }>("/api/admin/groups", { signal }), []);
-  const roles = useLoad((signal) => api.get<{ items: RoleDef[]; catalog: PageCatalogItem[] }>("/api/admin/roles", { signal }), []);
+  const { hasPage } = useAuth();
+  const tabs = TABS.filter((x) => hasPage(x.page));
+  const tab = tabs.find((x) => x.id === params.get("tab"))?.id ?? tabs[0]?.id;
+  // 그룹·역할 목록은 사용자 탭의 선택지로도 쓴다. 권한이 없으면 부르지 않는다(403 방지).
+  const needGroups = hasPage("admin.users", "admin.groups");
+  const needRoles = hasPage("admin.users", "admin.roles");
+  const groups = useLoad(
+    (signal) => (needGroups ? api.get<{ items: Group[] }>("/api/admin/groups", { signal }) : Promise.resolve({ items: [] as Group[] })),
+    [needGroups],
+  );
+  const roles = useLoad(
+    (signal) =>
+      needRoles
+        ? api.get<{ items: RoleDef[]; catalog: PageCatalogItem[] }>("/api/admin/roles", { signal })
+        : Promise.resolve({ items: [] as RoleDef[], catalog: [] as PageCatalogItem[] }),
+    [needRoles],
+  );
   const roleList = roles.data?.items || [];
+  if (!hasPage(...ADMIN_PAGES) || !tab) return <section className="card"><Empty>관리자 메뉴 권한이 없습니다.</Empty></section>;
   return (
     <div className="page">
       <div className="underline-tabbar">
         <div className="underline-tabs">
-          {TABS.map((x) => (
+          {tabs.map((x) => (
             <button key={x.id} type="button" className={tab === x.id ? "active" : ""} onClick={() => setParams({ tab: x.id })}>
               {x.label}
             </button>
@@ -123,7 +146,7 @@ function GroupChecks({ groups, value, onChange }: { groups: Group[]; value: numb
 // ---------------------------------------------------------------- 사용자
 /** 사용자 계정 목록 표와 생성/편집 모달을 관리하는 탭 컴포넌트. */
 function UsersTab({ groups, roles }: { groups: Group[]; roles: RoleDef[] }) {
-  const { me } = useAuth();
+  const { me, isAdmin } = useAuth();
   const users = useLoad((signal) => api.get<{ items: AdminUser[] }>("/api/admin/users", { signal }), []);
   const [edit, setEdit] = useState<AdminUser | "new" | null>(null);
   const roleNameMap = useMemo(() => new Map(roles.map((r) => [r.code, r.name])), [roles]);
@@ -131,7 +154,12 @@ function UsersTab({ groups, roles }: { groups: Group[]; roles: RoleDef[] }) {
     <section className="card">
       <header className="card-head">
         <h2>사용자</h2>
-        <span className="muted small">ADMIN은 전체 센서, OPERATOR·VIEWER는 소속 그룹(하위 그룹 포함)의 센서만 봅니다.</span>
+        <span className="muted small">
+          ADMIN은 전체 센서, 그 밖의 역할은 소속 그룹(하위 그룹 포함)의 센서만 봅니다.
+          {!isAdmin && (
+            <Help>관리할 수 있는 사용자만 보입니다: 소속 그룹이 모두 내 소속 그룹(하위 그룹 포함) 안에 있고, 역할이 내 권한 범위 안인 사용자.</Help>
+          )}
+        </span>
         <span className="card-actions">
           <button type="button" onClick={() => setEdit("new")}>
             사용자 추가
@@ -198,6 +226,11 @@ function UserModal({ user, groups, roles, onClose, onSaved }: { user: AdminUser 
   });
   const [newPassword, setNewPassword] = useState("");
   const { busy, run } = useAction();
+  const { me, isAdmin } = useAuth();
+  const grantable = useGrantableRole();
+  // ADMIN이 아니면 자기 자신은 표시 이름만 바꾼다(역할·그룹·사용 여부·비밀번호 초기화는 다른 관리자가).
+  const selfLimited = !isAdmin && !!user && user.id === me?.id;
+  const roleOptions = roles.filter((r) => grantable(r) || r.code === form.role);
 
   const save = () =>
     run(
@@ -259,9 +292,9 @@ function UserModal({ user, groups, roles, onClose, onSaved }: { user: AdminUser 
         </label>
         <label className="field">
           <span>역할</span>
-          <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
-            {roles.length ? (
-              roles.map((r) => (
+          <select value={form.role} disabled={selfLimited} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
+            {roleOptions.length ? (
+              roleOptions.map((r) => (
                 <option key={r.code} value={r.code}>
                   {r.name} ({r.code})
                 </option>
@@ -277,16 +310,20 @@ function UserModal({ user, groups, roles, onClose, onSaved }: { user: AdminUser 
         </label>
         {user && (
           <label className="check">
-            <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
+            <input type="checkbox" checked={form.enabled} disabled={selfLimited} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
             사용(로그인 허용)
           </label>
         )}
       </div>
       <div className="field">
         <span>소속 그룹 {form.role === "ADMIN" && "(ADMIN은 그룹과 상관없이 전체)"}</span>
-        <GroupChecks groups={groups} value={form.groupIds} onChange={(ids) => setForm({ ...form, groupIds: ids })} />
+        {selfLimited ? (
+          <span className="muted small">{user?.groups.map((g) => g.name).join(", ") || "없음"} (자신의 소속 그룹은 바꿀 수 없습니다)</span>
+        ) : (
+          <GroupChecks groups={groups} value={form.groupIds} onChange={(ids) => setForm({ ...form, groupIds: ids })} />
+        )}
       </div>
-      {user && (
+      {user && !selfLimited && (
         <section className="card">
           <header className="card-head">
             <h2>계정 조치</h2>
@@ -320,7 +357,10 @@ function UserModal({ user, groups, roles, onClose, onSaved }: { user: AdminUser 
               비밀번호 초기화
             </button>
           </div>
-          <p className="hint">역할을 바꾸거나 사용을 끄면 그 사용자의 기존 로그인은 즉시 끊깁니다. 마지막 활성 ADMIN은 강등·비활성화할 수 없습니다.</p>
+          <p className="hint">
+            역할 변경·사용 끄기는 즉시 로그아웃됩니다.
+            <Help>그 사용자의 기존 로그인이 바로 끊깁니다. 마지막 활성 ADMIN은 강등·비활성화할 수 없습니다.</Help>
+          </p>
         </section>
       )}
     </Modal>
@@ -330,6 +370,9 @@ function UserModal({ user, groups, roles, onClose, onSaved }: { user: AdminUser 
 // ---------------------------------------------------------------- 그룹
 /** 좌측 계층형 그룹 트리와 우측 선택 그룹 소속 센서 배정 패널을 구성하는 탭 컴포넌트. */
 function GroupsTab({ groups, onChanged, error }: { groups: Group[]; onChanged: () => void; error: unknown }) {
+  const { me, isAdmin } = useAuth();
+  // ADMIN이 아니면 자기 소속 그룹 자체는 이름·위치 변경·삭제를 못 하고, 그 아래에만 그룹을 만든다.
+  const ownIds = useMemo(() => new Set((isAdmin ? [] : me?.groups || []).map((g) => g.id)), [isAdmin, me]);
   const [sel, setSel] = useState<number | null>(null);
   const [edit, setEdit] = useState<Group | "new" | null>(null);
   const group = groups.find((g) => g.id === sel) || null;
@@ -343,7 +386,7 @@ function GroupsTab({ groups, onChanged, error }: { groups: Group[]; onChanged: (
         <header className="card-head">
           <h2>그룹 계층</h2>
           <span className="card-actions">
-            <button type="button" className="small" onClick={() => setEdit("new")}>
+            <button type="button" className="small" disabled={!isAdmin && !sel} title={!isAdmin && !sel ? "상위 그룹을 먼저 고르세요" : undefined} onClick={() => setEdit("new")}>
               그룹 추가
             </button>
           </span>
@@ -362,7 +405,7 @@ function GroupsTab({ groups, onChanged, error }: { groups: Group[]; onChanged: (
         </div>
       </section>
       {group ? (
-        <GroupDevices key={group.id} group={group} groups={groups} onEdit={() => setEdit(group)} onChanged={onChanged} />
+        <GroupDevices key={group.id} group={group} groups={groups} onEdit={ownIds.has(group.id) ? undefined : () => setEdit(group)} onChanged={onChanged} />
       ) : (
         <section className="card">
           <Empty>왼쪽에서 그룹을 고르면 소속 센서를 배정할 수 있습니다.</Empty>
@@ -373,6 +416,7 @@ function GroupsTab({ groups, onChanged, error }: { groups: Group[]; onChanged: (
           group={edit === "new" ? null : edit}
           groups={groups}
           defaultParent={edit === "new" ? sel : null}
+          allowTop={isAdmin}
           onClose={() => setEdit(null)}
           onSaved={(id) => {
             onChanged();
@@ -389,12 +433,14 @@ function GroupModal({
   group,
   groups,
   defaultParent,
+  allowTop,
   onClose,
   onSaved,
 }: {
   group: Group | null;
   groups: Group[];
   defaultParent: number | null;
+  allowTop: boolean;
   onClose: () => void;
   onSaved: (id?: number) => void;
 }) {
@@ -469,7 +515,7 @@ function GroupModal({
       <label className="field">
         <span>상위 그룹</span>
         <select value={parentId} onChange={(e) => setParentId(e.target.value ? Number(e.target.value) : "")}>
-          <option value="">(최상위)</option>
+          {allowTop && <option value="">(최상위)</option>}
           {groups
             .filter((g) => !blocked.has(g.id))
             .map((g) => (
@@ -491,8 +537,15 @@ function GroupModal({
  * 선택된 그룹의 소속 센서 MAC 목록을 듀얼 리스트로 편집·일괄 저장(`PUT /api/admin/groups/{id}/devices`)하는 패널.
  * 아직 패킷을 수신하지 않은 신규 센서 MAC도 수동으로 선배정할 수 있다.
  */
-function GroupDevices({ group, groups, onEdit, onChanged }: { group: Group; groups: Group[]; onEdit: () => void; onChanged: () => void }) {
-  const data = useLoad((signal) => api.get<{ assignedMacs: string[]; unassignedMacs: string[] }>(`/api/admin/groups/${group.id}/devices`, { signal }), [group.id]);
+function GroupDevices({ group, groups, onEdit, onChanged }: { group: Group; groups: Group[]; onEdit?: () => void; onChanged: () => void }) {
+  const data = useLoad(
+    (signal) =>
+      api.get<{ assignedMacs: string[]; unassignedMacs: string[]; parentId: number | null; candidateMacs: string[] | null }>(
+        `/api/admin/groups/${group.id}/devices`,
+        { signal },
+      ),
+    [group.id],
+  );
   const devices = useLoad((signal) => api.get<{ items: Device[] }>("/api/devices", { signal }), []);
   const [assigned, setAssigned] = useState<string[]>([]);
   const [pickL, setPickL] = useState<Set<string>>(new Set());
@@ -508,7 +561,17 @@ function GroupDevices({ group, groups, onEdit, onChanged }: { group: Group; grou
 
   const names = new Map((devices.data?.items || []).map((d) => [d.mac, d.displayName]));
   const unassignedSet = new Set(data.data?.unassignedMacs || []);
-  const pool = (onlyUnassigned ? [...unassignedSet] : [...new Set([...(devices.data?.items || []).map((d) => d.mac), ...unassignedSet])])
+  // 하위 그룹: 상위 그룹에 직접 배정된 센서가 후보(체크하면 미배정 센서도). 최상위 그룹: 미배정 센서 또는 전체 센서.
+  const parentId = data.data?.parentId ?? null;
+  const candidates = data.data?.candidateMacs ?? null;
+  const parentName = parentId ? groups.find((g) => g.id === parentId)?.name || "상위 그룹" : "";
+  const pool = (
+    candidates
+      ? [...new Set([...candidates, ...(onlyUnassigned ? [] : [...unassignedSet])])]
+      : onlyUnassigned
+        ? [...unassignedSet]
+        : [...new Set([...(devices.data?.items || []).map((d) => d.mac), ...unassignedSet])]
+  )
     .filter((m) => !assigned.includes(m))
     .filter((m) => !filter || m.includes(filter.toUpperCase()) || (names.get(m) || "").includes(filter))
     .sort();
@@ -521,11 +584,13 @@ function GroupDevices({ group, groups, onEdit, onChanged }: { group: Group; grou
       <header className="card-head">
         <h2>{groupPath(groups, group.id)}</h2>
         <span className="muted small">{group.description}</span>
-        <span className="card-actions">
-          <button type="button" className="small ghost" onClick={onEdit}>
-            그룹 수정
-          </button>
-        </span>
+        {onEdit && (
+          <span className="card-actions">
+            <button type="button" className="small ghost" onClick={onEdit}>
+              그룹 수정
+            </button>
+          </span>
+        )}
       </header>
       <ErrorBox error={data.error} onRetry={data.reload} />
       <div className="dual-list">
@@ -562,11 +627,27 @@ function GroupDevices({ group, groups, onEdit, onChanged }: { group: Group; grou
         <div>
           <div className="row center" style={{ marginBottom: 4 }}>
             <input className="grow" placeholder="검색" value={filter} onChange={(e) => setFilter(e.target.value)} />
-            <label className="check small">
-              <input type="checkbox" checked={onlyUnassigned} onChange={(e) => setOnlyUnassigned(e.target.checked)} />
-              미배정만
-            </label>
+            {candidates ? (
+              <label className="check small">
+                <input type="checkbox" checked={!onlyUnassigned} onChange={(e) => setOnlyUnassigned(!e.target.checked)} />
+                미배정 센서도
+              </label>
+            ) : (
+              <label className="check small">
+                <input type="checkbox" checked={onlyUnassigned} onChange={(e) => setOnlyUnassigned(e.target.checked)} />
+                미배정만
+              </label>
+            )}
           </div>
+          {candidates && (
+            <div className="muted small" style={{ marginBottom: 4 }}>
+              상위 그룹 ‘{parentName}’의 센서
+              <Help>
+                하위 그룹에 넣은 센서는 상위 그룹의 직접 배정에서 빠집니다. 상위 그룹 사용자는 하위 그룹을 통해 계속 봅니다.
+                하위 그룹에서 빼면 상위 그룹으로 돌아갑니다. 다른 그룹의 센서를 옮기려면 그 그룹에서 먼저 빼세요.
+              </Help>
+            </div>
+          )}
           <div className="list">
             {pool.map((m) => (
               <label key={m}>

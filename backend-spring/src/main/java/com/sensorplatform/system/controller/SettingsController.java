@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 전역 시스템 설정(데이터 보관 기간 등) 관리 REST API 컨트롤러({@code /api/settings}, ADMIN 전용).
+ * 전역 시스템 설정(데이터 보관 기간 등) 관리 REST API 컨트롤러({@code /api/settings}, 데이터 관리 권한 {@code admin.data}, 인터셉터에서 검사).
  */
 @RestController
 @RequestMapping("/api/settings")

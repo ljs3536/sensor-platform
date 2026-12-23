@@ -57,7 +57,7 @@ public class AuditServiceImpl implements AuditService {
 
     /**
      * 명시적 사용자 ID·계정명·IP로 감사 로그 1건을 기록한다.
-     * <p>
+     *
      * 감사 로그 기록 실패가 본 비즈니스 요청을 실패시키지 않도록 예외는 경고 로그만 남기고 삼킨다.
      *
      * @param userId    사용자 ID(선택)

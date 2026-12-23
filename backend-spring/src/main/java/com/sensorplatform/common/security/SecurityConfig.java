@@ -31,7 +31,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
  * Spring Security 6 웹 보안 설정 클래스.
- * <p>
+ *
  * - 세션 기반 인증({@link HttpSessionSecurityContextRepository})과 BCrypt 비밀번호 해싱을 사용한다.
  * - SPA 환경에 맞춰 {@code XSRF-TOKEN} 쿠키와 {@code X-XSRF-TOKEN} 헤더 기반 CSRF 보호를 적용한다.
  * - 인증 실패(401) 및 권한·CSRF 거부(403)를 모두 RFC 7807 {@link ProblemDetail} JSON으로 응답한다.
@@ -94,8 +94,8 @@ public class SecurityConfig {
                 // 헬스 프로브·CSRF 토큰 발급·로그인은 비인증 접근 허용
                 .requestMatchers(HttpMethod.GET, "/api/health/live", "/api/health/ready", "/api/auth/csrf").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
-                // 관리자 전용 경로는 ROLE_ADMIN 필수
-                .requestMatchers("/api/admin/**", "/api/settings/**", "/api/import/**").hasRole("ADMIN")
+                // 관리자 메뉴 API(/api/admin, /api/settings, /api/import)는 역할의 admin.* 권한으로
+                // PagePermissionInterceptor와 각 서비스가 검사한다.
                 // 나머지 모든 API는 인증 필수, 정적 SPA 경로는 permitAll
                 .requestMatchers("/api/**").authenticated()
                 .anyRequest().permitAll()

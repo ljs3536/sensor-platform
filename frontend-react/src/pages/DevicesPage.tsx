@@ -12,8 +12,9 @@ import { Link } from "react-router-dom";
 import { api, qs } from "../api/client";
 import type { AiModel, Device } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
+import ScopeGroupSelect, { useScopeGroups } from "../components/ScopeGroupSelect";
 import { RelocateResetButton } from "../components/StatExclusion";
-import { Empty, ErrorBox, Modal, useAction, useLoad, useToast } from "../components/ui";
+import { Empty, ErrorBox, Help, Modal, useAction, useLoad, useToast } from "../components/ui";
 import { ago, fmtTime } from "../lib/format";
 import { isUltra, sensorKind } from "../lib/devices";
 
@@ -47,7 +48,9 @@ const sameKinds = (a: Record<string, boolean>, b: Record<string, boolean>) => KI
  * 장치 목록 표와 필터·일괄 편집·사전 등록·상세 모달을 제공하는 장치 관리 컴포넌트.
  */
 export default function DevicesPage() {
-  const { isAdmin } = useAuth();
+  const { canOperate } = useAuth();
+  // 센서 등록·정보 수정은 조작 기능 허용이 있을 때(이 화면은 장치 관리 권한으로 들어온다). 대상은 소속 그룹 센서.
+  const canEdit = canOperate;
   const toast = useToast();
   // 인라인 일괄 편집 상태(editing), MAC별 편집 초안(edits), 저장 중 플래그, 신규 MAC 등록 패널 표시 여부
   const [editing, setEditing] = useState(false);
@@ -126,7 +129,7 @@ export default function DevicesPage() {
           <input type="checkbox" checked={named} onChange={(e) => setNamed(e.target.checked)} />
           이름 있는 장치만
         </label>
-        {isAdmin && (
+        {canEdit && (
           <label className="check" title="어느 그룹에도 속하지 않은 장치(신규 MAC 배정용)">
             <input type="checkbox" checked={unassigned} onChange={(e) => setUnassigned(e.target.checked)} />
             그룹 미배정만
@@ -134,7 +137,7 @@ export default function DevicesPage() {
         )}
         <span className="spacer" />
         <span className="muted">{items.length}대</span>
-        {isAdmin && (
+        {canEdit && (
           <>
             <button type="button" className="ghost" onClick={() => setShowAdd((v) => !v)}>
               {showAdd ? "등록 닫기" : "새 MAC 등록"}
@@ -155,7 +158,7 @@ export default function DevicesPage() {
         )}
       </div>
       <ErrorBox error={list.error} onRetry={list.reload} />
-      {isAdmin && showAdd && (
+      {canEdit && showAdd && (
         <NewDeviceCard
           exists={(mac) => byMac.has(mac)}
           onAdded={(mac) => {
@@ -264,6 +267,9 @@ export default function DevicesPage() {
 
 /** 아직 패킷이 없는 센서를 미리 등록(레거시 장치 관리 '새 MAC'): 이름·위치·종류별 표시. */
 function NewDeviceCard({ exists, onAdded }: { exists: (mac: string) => boolean; onAdded: (mac: string) => void }) {
+  const { isAdmin } = useAuth();
+  const groups = useScopeGroups();
+  const [groupId, setGroupId] = useState<number | null>(null);
   const [form, setForm] = useState({ mac: "", displayName: "", location: "" });
   const [kinds, setKinds] = useState<Record<string, boolean>>({});
   const { busy, run } = useAction();
@@ -273,18 +279,27 @@ function NewDeviceCard({ exists, onAdded }: { exists: (mac: string) => boolean; 
   const dup = valid && exists(mac);
   const add = () =>
     run(async () => {
-      const res = await api.patch<Device>(`/api/devices/${encodeURIComponent(mac)}`, { displayName: form.displayName.trim(), location: form.location.trim() });
+      const res = await api.patch<Device>(`/api/devices/${encodeURIComponent(mac)}`, {
+        displayName: form.displayName.trim(),
+        location: form.location.trim(),
+        groupId: groupId ?? undefined,
+      });
       if (KINDS.some(([k]) => kinds[k])) await api.patch(`/api/devices/${encodeURIComponent(res.mac || mac)}/kind-view`, { kindView: kinds });
       setForm({ mac: "", displayName: "", location: "" });
       setKinds({});
       onAdded(res.mac || mac);
-    }, "장치를 등록했습니다. 그룹 배정은 관리 > 그룹에서 하세요.");
+    }, groupId ? "장치를 등록하고 그룹에 넣었습니다." : "장치를 등록했습니다.");
   return (
     <section className="card">
       <header className="card-head">
-        <h2>새 MAC 사전 등록</h2>
+        <h2>
+          새 MAC 사전 등록
+          <Help>
+            아직 데이터가 들어오지 않은 센서도 미리 이름·위치를 붙여 두면 수신 즉시 그 이름으로 보입니다. 이미 있는 MAC이면 이름·위치만 바뀝니다.
+            어느 그룹에도 없는 센서는 고른 그룹에 들어갑니다. 다른 그룹에 배정된 센서는 등록할 수 없습니다.
+          </Help>
+        </h2>
       </header>
-      <p className="hint">아직 데이터가 들어오지 않은 센서도 미리 이름·위치를 붙여 두면 수신 즉시 그 이름으로 보입니다. 이미 있는 MAC이면 이름·위치만 바뀝니다.</p>
       <div className="row">
         <label className="field">
           <span>MAC</span>
@@ -298,6 +313,10 @@ function NewDeviceCard({ exists, onAdded }: { exists: (mac: string) => boolean; 
           <span>설치 위치</span>
           <input maxLength={100} value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
         </label>
+        <label className="field">
+          <span>그룹{isAdmin ? " (선택)" : ""}</span>
+          <ScopeGroupSelect groups={groups.data?.items || []} value={groupId} onChange={setGroupId} noneLabel={isAdmin ? "(넣지 않음)" : undefined} />
+        </label>
         <span className="row center" style={{ gap: 8, alignSelf: "flex-end" }}>
           {KINDS.map(([k, label]) => (
             <label key={k} className="check">
@@ -306,7 +325,7 @@ function NewDeviceCard({ exists, onAdded }: { exists: (mac: string) => boolean; 
             </label>
           ))}
         </span>
-        <button type="button" style={{ alignSelf: "flex-end" }} disabled={busy || !valid} onClick={() => void add()}>
+        <button type="button" style={{ alignSelf: "flex-end" }} disabled={busy || !valid || (!isAdmin && !dup && !groupId)} onClick={() => void add()}>
           {dup ? "이름·위치 갱신" : "등록"}
         </button>
       </div>
@@ -320,7 +339,9 @@ function NewDeviceCard({ exists, onAdded }: { exists: (mac: string) => boolean; 
  * 단일 장치의 상세 메타·수신 이력·사진·표시 정보·진동 ISO 평가 구간·초음파 자동 추론 모델을 편집하는 모달.
  */
 function DeviceModal({ mac, onClose, onChanged }: { mac: string; onClose: () => void; onChanged: () => void }) {
-  const { isAdmin, canOperate } = useAuth();
+  const { canOperate } = useAuth();
+  const canEdit = canOperate;
+  const canLimit = canOperate;
   const detail = useLoad((signal) => api.get<Device>(`/api/devices/${encodeURIComponent(mac)}`, { signal }), [mac]);
   const d = detail.data;
   const kind = d ? sensorKind(d) : "";
@@ -394,13 +415,13 @@ function DeviceModal({ mac, onClose, onChanged }: { mac: string; onClose: () => 
                   규칙 {d.exclusionCount ?? 0}건{d.relocatedAt ? ` · 마지막 이동 초기화 ${fmtTime(d.relocatedAt)}` : ""}
                 </span>
                 {canOperate && <RelocateResetButton mac={mac} onDone={done} />}
-                <Link to={`/stats?tab=${ultra ? "ultrasonic" : "vibration"}&mac=${encodeURIComponent(mac)}`}>규칙 보기</Link>
+                <Link className="nav-btn" to={`/stats?tab=${ultra ? "ultrasonic" : "vibration"}&mac=${encodeURIComponent(mac)}`}>규칙 보기</Link>
               </dd>
               <dt>바로가기</dt>
               <dd className="row">
-                <Link to={`/analysis?mac=${encodeURIComponent(mac)}`}>분석</Link>
-                <Link to={`/stats?tab=${ultra ? "ultrasonic" : "vibration"}&mac=${encodeURIComponent(mac)}`}>통계</Link>
-                {ultra && <Link to={`/models?mac=${encodeURIComponent(mac)}`}>진단모델</Link>}
+                <Link className="nav-btn" to={`/analysis?mac=${encodeURIComponent(mac)}`}>분석</Link>
+                <Link className="nav-btn" to={`/stats?tab=${ultra ? "ultrasonic" : "vibration"}&mac=${encodeURIComponent(mac)}`}>통계</Link>
+                {ultra && <Link className="nav-btn" to={`/models?mac=${encodeURIComponent(mac)}`}>진단모델</Link>}
               </dd>
             </dl>
             {d.photoFile ? (
@@ -408,7 +429,7 @@ function DeviceModal({ mac, onClose, onChanged }: { mac: string; onClose: () => 
             ) : (
               <div className="note">등록된 사진이 없습니다.</div>
             )}
-            {isAdmin && (
+            {canEdit && (
               <div className="row">
                 <label className="field">
                   <span>사진 올리기 (15MB 이하)</span>
@@ -428,7 +449,7 @@ function DeviceModal({ mac, onClose, onChanged }: { mac: string; onClose: () => 
             )}
           </div>
           <div className="page">
-            {isAdmin ? (
+            {canEdit ? (
               <section className="card">
                 <header className="card-head">
                   <h2>표시 정보</h2>
@@ -505,9 +526,12 @@ function DeviceModal({ mac, onClose, onChanged }: { mac: string; onClose: () => 
             {!ultra && (
               <section className="card">
                 <header className="card-head">
-                  <h2>진동 평가 구간 (mm/s RMS)</h2>
+                  <h2>
+                    진동 평가 구간 (mm/s RMS)
+                    <Help>양호·주의는 둘 다 쓰거나 둘 다 비우고, 양호 &lt; 주의 &lt; 위험이어야 합니다.</Help>
+                  </h2>
                 </header>
-                <p className="hint">비우면 ISO 20816-3 기본값(위험 4.5)을 씁니다. 양호·주의는 둘 다 쓰거나 둘 다 비우고, 양호 &lt; 주의 &lt; 위험이어야 합니다.</p>
+                <p className="hint">비우면 ISO 20816-3 기본값(위험 4.5)을 씁니다.</p>
                 <div className="form-grid">
                   {(
                     [
@@ -518,11 +542,11 @@ function DeviceModal({ mac, onClose, onChanged }: { mac: string; onClose: () => 
                   ).map(([k, label]) => (
                     <label key={k} className="field">
                       <span>{label}</span>
-                      <input value={limit[k]} disabled={!isAdmin} onChange={(e) => setLimit({ ...limit, [k]: e.target.value })} />
+                      <input value={limit[k]} disabled={!canLimit} onChange={(e) => setLimit({ ...limit, [k]: e.target.value })} />
                     </label>
                   ))}
                 </div>
-                {isAdmin && (
+                {canLimit && (
                   <div className="row" style={{ marginTop: 8 }}>
                     <button type="button" disabled={busy} onClick={() => void saveLimit()}>
                       저장
@@ -562,8 +586,8 @@ function VibModelCard({ device, onSaved }: { device: Device; onSaved: () => void
     <section className="card">
       <header className="card-head">
         <h2>진동 AI 자동 추론</h2>
-        <Link className="small" to={`/models?domain=vib&mac=${encodeURIComponent(device.mac)}`}>
-          진동 진단모델 →
+        <Link className="nav-btn" to={`/models?domain=vib&mac=${encodeURIComponent(device.mac)}`}>
+          진동 진단모델
         </Link>
       </header>
       <ErrorBox error={models.error} onRetry={models.reload} />

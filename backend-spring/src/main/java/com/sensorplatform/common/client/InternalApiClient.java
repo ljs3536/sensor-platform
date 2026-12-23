@@ -18,7 +18,7 @@ import org.springframework.web.client.RestClientResponseException;
 
 /**
  * 내부 마이크로서비스({@code sensor-ingestor}, {@code sensor-ai})와의 동기 HTTP 통신을 담당하는 프록시 클라이언트.
- * <p>
+ *
  * 모든 요청에 내부 인증 헤더({@code X-Internal-Token})를 자동 주입하고,
  * 업스트림의 HTTP 4xx/5xx 및 네트워크 연결 실패를 플랫폼 표준 {@link ApiException}으로 변환한다.
  */
@@ -94,7 +94,7 @@ public class InternalApiClient {
 
     /**
      * 대상 내부 서비스의 {@code /health/ready} 준비 상태를 점검한다.
-     * <p>
+     *
      * 503 응답도 본문을 그대로 유지하여 준비 불가 사유를 화면에 노출하며,
      * 연결 실패 시 예외를 던지지 않고 {@code {ok: false, reachable: false}}를 반환해 헬스 화면이 정상 응답하도록 보장한다.
      *

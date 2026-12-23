@@ -7,7 +7,7 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
 /**
- * 통계 제외 규칙({@code stat_exclusion})과 부분 재집계 대기열({@code stat_recompute}) MyBatis 매퍼(Phase F).
+ * 통계 제외 규칙({@code stat_exclusion})과 부분 재집계 대기열({@code stat_recompute}) MyBatis 매퍼.
  * SQL은 {@code mapper/stats/StatExclusionMapper.xml}.
  */
 @Mapper

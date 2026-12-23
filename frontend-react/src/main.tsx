@@ -12,7 +12,7 @@ import {
   Routes,
   useLocation,
 } from "react-router-dom";
-import { AuthProvider, useAuth } from "./auth/AuthContext";
+import { ADMIN_PAGES, AuthProvider, useAuth } from "./auth/AuthContext";
 import Layout from "./components/Layout";
 import { ToastProvider } from "./components/ui";
 import { ThemeProvider } from "./lib/theme";
@@ -157,7 +157,7 @@ function App() {
         <Route
           path="/admin"
           element={
-            <RequireAuth adminOnly>
+            <RequireAuth pages={ADMIN_PAGES}>
               <AdminPage />
             </RequireAuth>
           }

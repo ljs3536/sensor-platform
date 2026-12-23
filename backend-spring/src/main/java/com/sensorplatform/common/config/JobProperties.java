@@ -7,7 +7,7 @@ import org.springframework.context.annotation.Configuration;
  * 백그라운드 작업({@code app.jobs.*}) 설정.
  * 현장 상태 감시({@code site_watch}), 원본 패킷 보관 삭제({@code retention}),
  * 매시간 통계 집계({@code stats}), AI 자동 추론({@code auto_infer}) 작업을 켜고 끈다.
- * <p>
+ *
  * 다중 인스턴스 기동 시에도 작업 1회 실행마다 MariaDB 이름 잠금을 잡아 중복 실행을 방지한다.
  */
 @Configuration
@@ -30,11 +30,11 @@ public class JobProperties {
     private int retentionBatchSize = 1000;
     /** 작업 전용 DB 커넥션 풀 크기(웹 요청 풀과 분리, 통합-아키텍처-설계안 3장). */
     private int dbPoolSize = 8;
-    /** Phase D3 매시간 통계 집계 작업 실행 여부({@code STATS_ENABLED}). */
+    /** 매시간 통계 집계 작업 실행 여부({@code STATS_ENABLED}). */
     private boolean statsEnabled = true;
     /** 매시간 통계 증분 폴링 주기(초). */
     private double statsPollS = 60.0;
-    /** Phase D3 AI 자동 추론 작업 실행 여부({@code AUTO_INFER_ENABLED}). */
+    /** AI 자동 추론 작업 실행 여부({@code AUTO_INFER_ENABLED}). */
     private boolean autoInferEnabled = true;
     /** AI 자동 추론 폴링 주기(초). */
     private double autoInferPollS = 2.0;

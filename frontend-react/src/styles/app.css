@@ -198,6 +198,10 @@ button.small { height: 24px; padding: 0 8px; font-size: 12px; }
 button.icon { background: transparent; color: var(--muted); font-size: 20px; height: 28px; width: 28px; padding: 0; }
 button.icon:hover:not(:disabled) { background: var(--ghost-hover); }
 button.wide { width: 100%; }
+/* 화면 이동 링크를 작은 테두리 버튼 모양으로 (라우터 Link에 붙인다) */
+a.nav-btn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--ghost-border); background: var(--ghost-bg); color: var(--ghost-text); font-size: 12px; font-weight: 650; text-decoration: none; white-space: nowrap; vertical-align: middle; }
+a.nav-btn:hover { background: var(--ghost-hover); text-decoration: none; }
+.link-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 button.link { background: none; border: 0; color: var(--accent); padding: 0; height: auto; font-weight: 600; }
 button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
 
@@ -275,6 +279,11 @@ label.check { display: inline-flex; align-items: center; gap: 6px; cursor: point
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px 12px; align-items: end; }
 .hint { color: var(--muted); font-size: 12px; }
 .note { padding: 8px 10px; border-radius: 6px; background: var(--chip); color: var(--muted); font-size: 12px; }
+.help-tip { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: none; border-radius: 50%; border: 1px solid var(--card-border); background: var(--chip); color: var(--muted); font-size: 11px; font-weight: 700; line-height: 1; cursor: help; vertical-align: middle; margin-left: 4px; user-select: none; }
+.help-tip:hover, .help-tip:focus-visible { color: var(--accent); border-color: var(--accent); outline: none; }
+.help-pop { position: fixed; z-index: 300; width: max-content; max-width: min(340px, calc(100vw - 16px)); padding: 8px 10px; border-radius: 6px; background: var(--card); color: var(--text); border: 1px solid var(--card-border); box-shadow: var(--shadow); font-size: 12px; font-weight: 400; line-height: 1.55; white-space: normal; text-align: left; pointer-events: none; }
+.help-pop p { margin: 0; }
+.help-pop p + p { margin-top: 6px; }
 .empty { padding: 24px; text-align: center; color: var(--muted); }
 .error-box { padding: 8px 10px; border-radius: 6px; background: var(--danger-soft); color: var(--danger); border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent); display: flex; gap: 10px; align-items: center; justify-content: space-between; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: 12px; }

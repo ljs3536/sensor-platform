@@ -37,7 +37,7 @@ class DspSettingsTest {
     @Test
     void legacySettingIsOnlyUsedWithoutProfile() {
         assertThat(DspSettings.withStatProfile(null, legacy()).gPerLsb()).isEqualTo(0.002);
-        // 통계 기준에 없거나 잘못된 항목만 예전 값·공장 기본값으로 채운다
+        // 통계 기준에 없거나 잘못된 항목만 예전 값·기본값으로 채운다
         DspSettings partial = DspSettings.withStatProfile(Map.of("g_per_lsb", 99, "piezo", Map.of("vmax", "x")), legacy());
         assertThat(partial.gPerLsb()).isEqualTo(0.002);
         assertThat(partial.memsCorrection()).containsEntry("frequency_divisor", 1.5);

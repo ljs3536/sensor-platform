@@ -84,7 +84,7 @@ export interface SiteSensor {
   aiAnomaly: boolean | null;
   aiAt: string | null;
   aiModelName: string | null;
-  /** 진동 AI 판정(Phase E): na · good · watch(연속 미달) · over(연속 이상 → ai_warn) */
+  /** 진동 AI 판정: na · good · watch(연속 미달) · over(연속 이상 → ai_warn) */
   aiState?: string;
   vibAiScore?: number | null;
   vibAiThreshold?: number | null;
@@ -121,6 +121,10 @@ export interface FloorPlan {
   width: number;
   height: number;
   sortOrder: number;
+  /** 관리 그룹 ID(NULL = 전사 평면도, ADMIN만 편집) */
+  groupId?: number | null;
+  /** 평면도 배치 화면 목록에서만: 이 사용자가 이름·이미지·삭제·관리 그룹을 바꿀 수 있는지 */
+  editable?: boolean;
   createdAt: string;
 }
 
@@ -160,7 +164,7 @@ export interface Device {
   autoInferEnabled: boolean;
   activeModelId: number | null;
   activeModelName: string | null;
-  /** 센서 종류별 진동 모델 지정(Phase E). */
+  /** 센서 종류별 진동 모델 지정. */
   vibModels?: Partial<Record<"PIEZO" | "ADXL", { modelId: number; autoInferEnabled: boolean; modelName: string }>>;
   photoFile: string;
   meta: Record<string, unknown> | null;
@@ -170,7 +174,7 @@ export interface Device {
   lastRssi: string;
   lastSsid: string;
   lastAt: string | null;
-  /** Phase F: 통계 제외 규칙 수 · 마지막 센서 이동 초기화 시각. */
+  /** 통계 제외 규칙 수 · 마지막 센서 이동 초기화 시각. */
   exclusionCount?: number;
   relocatedAt?: string | null;
   limitMmS: number | null;
@@ -253,7 +257,7 @@ export interface AiModel {
   isDefault: boolean;
   appliedCount?: number;
   isActive?: boolean;
-  /** Phase E: ultrasonic | vibration */
+  /** ultrasonic | vibration */
   sensorDomain?: "ultrasonic" | "vibration";
   modelArch?: string;
   /** 진동 모델 전처리 스냅샷 요약 */
@@ -288,7 +292,7 @@ export interface VibInferDetail {
 /** 진동 표본(PIEZO 패킷 / ADXL 세트) 행(`GET /api/models/vib-samples`). */
 export interface VibSampleRow {
   sampleKey: string;
-  /** Phase F: 통계 제외 규칙에 걸린 표본(세트는 한 축이라도)이면 1. */
+  /** 통계 제외 규칙에 걸린 표본(세트는 한 축이라도)이면 1. */
   excluded?: number;
   setKey: string | null;
   receivedAt: string;
@@ -363,7 +367,7 @@ export interface PacketRow {
   tThreshold: number | null;
   tAnomaly: boolean | null;
   tAt: string | null;
-  /** Phase F: 통계 제외 규칙에 걸린 패킷이면 1. */
+  /** 통계 제외 규칙에 걸린 패킷이면 1. */
   excluded?: number;
 }
 
@@ -777,11 +781,11 @@ export interface StatsStatus {
   rebuilding: boolean;
   rebuildTarget: string;
   computeAvailable: boolean;
-  /** Phase F: 통계 제외 규칙 변경으로 다시 계산할 시간 버킷 수. */
+  /** 통계 제외 규칙 변경으로 다시 계산할 시간 버킷 수. */
   recomputePending?: number;
 }
 
-/** 통계 제외 규칙(`/api/stats/exclusions`, Phase F). 원본 패킷은 그대로 두고 통계 계산에서만 뺀다. */
+/** 통계 제외 규칙(`/api/stats/exclusions`). 원본 패킷은 그대로 두고 통계 계산에서만 뺀다. */
 export type ExclusionScope = "range" | "packet" | "set";
 export type ExclusionReason = "anomaly" | "maintenance" | "relocated" | "other";
 export interface StatExclusion {

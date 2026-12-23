@@ -1,5 +1,7 @@
 /**
- * 관리자 > 평면도 배치 편집기 컴포넌트 (ADMIN 전용, 기존 settings.html#plan + site.js 편집 모드 이식).
+ * 관리자 > 평면도 배치 편집기 컴포넌트 (평면도 배치 권한 `admin.plan`).
+ * - 평면도마다 관리 그룹이 있다. 전사 평면도(그룹 없음)는 ADMIN만, 그룹 평면도는 그 그룹을 범위에 둔 사용자가 편집한다.
+ *   ADMIN이 아니면 자기 그룹 평면도·전사 평면도·자기 센서가 놓인 평면도가 보이고, 자기 센서만 배치한다.
  * - 담당 기능: 평면도 이미지 등록/교체/이름·정렬순서 수정/삭제, 센서 드래그 앤 드롭 배치, 배치 마커 이동·해제, 일괄 저장.
  * - 주요 연동 API: `GET/POST /api/site/plans`, `PATCH/DELETE /api/site/plans/{id}`,
  *   `PUT /api/site/plans/{id}/image`, `PUT /api/site/placements`, `GET /api/devices?named=true`.
@@ -7,9 +9,11 @@
  */
 import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as RPointerEvent } from "react";
 import { api } from "../api/client";
-import type { Device, FloorPlan, Placement } from "../api/types";
+import type { Device, FloorPlan, Group, Placement } from "../api/types";
+import { useAuth } from "../auth/AuthContext";
+import ScopeGroupSelect, { groupPathName, useScopeGroups } from "./ScopeGroupSelect";
 import { SensorKindSvg } from "./SensorIcons";
-import { Empty, ErrorBox, Modal, useAction, useLoad, useToast } from "./ui";
+import { Empty, ErrorBox, Help, Modal, useAction, useLoad, useToast } from "./ui";
 import { deviceLabel } from "../lib/format";
 import { sensorKind } from "../lib/devices";
 
@@ -18,8 +22,11 @@ import { sensorKind } from "../lib/devices";
  */
 export default function PlanEditor() {
   const toast = useToast();
-  const plans = useLoad((signal) => api.get<{ plans: FloorPlan[]; placements: Placement[] }>("/api/site/plans", { signal }), []);
+  const plans = useLoad((signal) => api.get<{ plans: FloorPlan[]; placements: Placement[] }>("/api/site/plans?edit=true", { signal }), []);
   const devices = useLoad((signal) => api.get<{ items: Device[] }>("/api/devices?named=true", { signal }), []);
+  const groups = useScopeGroups();
+  const groupList = groups.data?.items || [];
+  const { isAdmin } = useAuth();
   // 현재 선택된 평면도 ID, 미저장 배치 초안(draft), 변경 여부(dirty), 활성 모달 상태
   const [selectedId, setSelectedId] = useState<number>(0);
   const [draft, setDraft] = useState<Placement[]>([]);
@@ -50,6 +57,8 @@ export default function PlanEditor() {
   }, [planList, selectedId]);
 
   const current = planList.find((p) => p.id === selectedId) || null;
+  const canEditCurrent = !!current && (isAdmin || !!current.editable);
+  const ownerName = (p: FloorPlan) => (p.groupId ? groupPathName(groupList, p.groupId) || "다른 그룹" : "전사");
   const placedOnCurrent = draft.filter((p) => p.planId === current?.id);
   const placementByMac = useMemo(() => new Map(draft.map((p) => [p.mac, p])), [draft]);
   const planNameById = useMemo(() => new Map(planList.map((p) => [p.id, p.name])), [planList]);
@@ -139,9 +148,15 @@ export default function PlanEditor() {
             + 평면도 추가
           </button>
           {current && (
+            <span className="muted small">
+              관리: {ownerName(current)}
+              <Help>전사 평면도는 관리자만 고칩니다. 그룹 평면도는 그 그룹(하위 포함)을 맡은 사용자가 이름·이미지·삭제를 할 수 있습니다. 센서 배치는 자기가 볼 수 있는 센서만 합니다.</Help>
+            </span>
+          )}
+          {current && canEditCurrent && (
             <>
               <button type="button" className="ghost" onClick={() => setModal("edit")}>
-                이름·순서 변경
+                이름·순서·관리 그룹
               </button>
               <button type="button" className="ghost" onClick={() => setModal("image")}>
                 이미지 교체
@@ -180,6 +195,7 @@ export default function PlanEditor() {
                   key={p.id}
                   type="button"
                   className={`site-tab${current?.id === p.id ? " active" : ""}`}
+                  title={`관리: ${ownerName(p)}`}
                   onClick={() => setSelectedId(p.id)}
                 >
                   <span className="tab-name">{p.name}</span>
@@ -236,7 +252,7 @@ export default function PlanEditor() {
             </div>
           )}
           <p className="hint" style={{ marginTop: 8, marginBottom: 0 }}>
-            오른쪽 목록의 센서를 평면도 위로 끌어다 놓으면 배치됩니다. 배치된 아이콘은 드래그로 위치를 옮기고 ‘배치 저장’을 누르세요.
+            센서를 평면도로 끌어다 놓고 ‘배치 저장’을 누르세요.
           </p>
         </section>
 
@@ -288,6 +304,8 @@ export default function PlanEditor() {
 
       {modal === "new" && (
         <PlanUploadModal
+          groups={groupList}
+          isAdmin={isAdmin}
           onClose={() => setModal(null)}
           onSaved={() => {
             setModal(null);
@@ -299,6 +317,8 @@ export default function PlanEditor() {
       {modal === "edit" && current && (
         <PlanRenameModal
           plan={current}
+          groups={groupList}
+          isAdmin={isAdmin}
           onClose={() => setModal(null)}
           onSaved={() => {
             setModal(null);
@@ -323,8 +343,9 @@ export default function PlanEditor() {
 }
 
 /** 새 평면도 이름·정렬 순서·이미지 파일을 업로드하는 모달(`POST /api/site/plans`). */
-function PlanUploadModal({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+function PlanUploadModal({ groups, isAdmin, onClose, onSaved }: { groups: Group[]; isAdmin: boolean; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState("");
+  const [groupId, setGroupId] = useState<number | null>(null);
   const [sortOrder, setSortOrder] = useState("0");
   const [file, setFile] = useState<File | null>(null);
   const { busy, run } = useAction();
@@ -339,6 +360,7 @@ function PlanUploadModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
       fd.append("width", String(dim.width));
       fd.append("height", String(dim.height));
       fd.append("sortOrder", sortOrder || "0");
+      if (groupId) fd.append("groupId", String(groupId));
       fd.append("file", file);
       await api.post("/api/site/plans", fd);
       onSaved();
@@ -353,7 +375,7 @@ function PlanUploadModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
           <button type="button" className="ghost" onClick={onClose}>
             취소
           </button>
-          <button type="button" disabled={busy || !name.trim() || !file} onClick={() => void submit()}>
+          <button type="button" disabled={busy || !name.trim() || !file || (!isAdmin && !groupId)} onClick={() => void submit()}>
             추가
           </button>
         </>
@@ -362,6 +384,10 @@ function PlanUploadModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
       <label className="field">
         <span>평면도 이름</span>
         <input value={name} maxLength={100} placeholder="예: 1공장 A동" onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label className="field">
+        <span>관리 그룹</span>
+        <ScopeGroupSelect groups={groups} value={groupId} onChange={setGroupId} noneLabel={isAdmin ? "전사 (관리자만 편집)" : undefined} />
       </label>
       <label className="field">
         <span>정렬 순서</span>
@@ -376,14 +402,27 @@ function PlanUploadModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
 }
 
 /** 기존 평면도의 표시 이름과 정렬 순서를 수정하는 모달(`PATCH /api/site/plans/{id}`). */
-function PlanRenameModal({ plan, onClose, onSaved }: { plan: FloorPlan; onClose: () => void; onSaved: () => void }) {
+function PlanRenameModal({
+  plan,
+  groups,
+  isAdmin,
+  onClose,
+  onSaved,
+}: {
+  plan: FloorPlan;
+  groups: Group[];
+  isAdmin: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const [name, setName] = useState(plan.name);
+  const [groupId, setGroupId] = useState<number | null>(plan.groupId ?? null);
   const [sortOrder, setSortOrder] = useState(String(plan.sortOrder));
   const { busy, run } = useAction();
 
   return (
     <Modal
-      title="평면도 이름·순서 변경"
+      title="평면도 이름·순서·관리 그룹"
       onClose={onClose}
       footer={
         <>
@@ -392,9 +431,11 @@ function PlanRenameModal({ plan, onClose, onSaved }: { plan: FloorPlan; onClose:
           </button>
           <button
             type="button"
-            disabled={busy || !name.trim()}
+            disabled={busy || !name.trim() || (!isAdmin && !groupId)}
             onClick={() =>
-              void run(() => api.patch(`/api/site/plans/${plan.id}`, { name: name.trim(), sortOrder: Number(sortOrder) || 0 })).then(
+              void run(() =>
+                api.patch(`/api/site/plans/${plan.id}`, { name: name.trim(), sortOrder: Number(sortOrder) || 0, groupId: groupId ?? 0 }),
+              ).then(
                 (r) => r !== undefined && onSaved(),
               )
             }
@@ -411,6 +452,10 @@ function PlanRenameModal({ plan, onClose, onSaved }: { plan: FloorPlan; onClose:
       <label className="field">
         <span>정렬 순서</span>
         <input type="number" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} />
+      </label>
+      <label className="field">
+        <span>관리 그룹</span>
+        <ScopeGroupSelect groups={groups} value={groupId} onChange={setGroupId} noneLabel={isAdmin ? "전사 (관리자만 편집)" : undefined} />
       </label>
     </Modal>
   );

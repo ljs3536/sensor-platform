@@ -1,5 +1,6 @@
 package com.sensorplatform.system.vo;
 
+import java.util.List;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -30,4 +31,13 @@ public class AuditLogSearchVO {
 
     /** 시작 위치 */
     private Integer offset;
+
+    /** 범위 제한 여부(ADMIN이 아닌 조회자). 참이면 아래 사용자·MAC 중 하나에 걸리는 기록만 */
+    private boolean scoped;
+
+    /** 범위 안 사용자 ID */
+    private List<Long> scopeUserIds;
+
+    /** 범위 안 MAC */
+    private List<String> scopeMacs;
 }

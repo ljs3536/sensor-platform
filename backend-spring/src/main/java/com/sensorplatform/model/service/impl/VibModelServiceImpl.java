@@ -77,7 +77,7 @@ public class VibModelServiceImpl implements VibModelService {
         settings.put(SETTING_KEY, s.toMap());
     }
 
-    /** 활성 통계 기준(id, settings). 없으면 공장 기본 통계 설정. */
+    /** 활성 통계 기준(id, settings). 없으면 기본 통계 설정. */
     @SuppressWarnings("unchecked")
     @Override
     public Map<String, Object> activeStatSettings() {

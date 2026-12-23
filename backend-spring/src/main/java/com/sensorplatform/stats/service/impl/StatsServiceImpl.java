@@ -93,7 +93,7 @@ public class StatsServiceImpl implements StatsService {
     // ---------------- 진동 대시보드 ----------------
     /**
      * 현재 활성화된 진동 통계 프로파일 ID를 반환한다.
-     * <p>
+     *
      * {@code app_setting.stat_profile_active}에 유효한 ID가 있으면 사용하고, 없으면 최신 {@code stat_profile.id}로 폴백한다.
      *
      * @return 활성 프로파일 ID(프로파일이 없으면 0)
@@ -111,7 +111,7 @@ public class StatsServiceImpl implements StatsService {
 
     /**
      * 진동 통계 대시보드 응답 데이터를 조합한다.
-     * <p>
+     *
      * 권한 필터링된 장치별로 {@code kind_view} 표시 설정과 실제 {@code measurement} 집계 종류(ADXL/PIEZO)를 교차 판단하여
      * 장치×센서종류 단위 요약·최신값·시계열 버킷과 활성 프로파일 메타데이터를 반환한다.
      *
@@ -308,7 +308,7 @@ public class StatsServiceImpl implements StatsService {
 
     /**
      * 초음파 통계 대시보드 응답 데이터를 조합한다.
-     * <p>
+     *
      * 권한 필터링된 초음파 장치별로 기준 기간(baseline) 대비 ΔdB, 기간 합산 Leq·L10·L90,
      * 최신 시간 통계, 시간별/일별 롤업 시계열을 계산하고 변화량(Δ피크 dB)이 큰 순으로 정렬한다.
      *

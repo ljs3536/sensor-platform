@@ -7,21 +7,20 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 진동 AI(Phase E, {@code vib_protonet}) 특징 추출: 패킷 → g 환산 Welch PSD → 고정 주파수 격자의 log10 값.
- * <p>
+ * 진동 AI({@code vib_protonet}) 특징 추출: 패킷 → g 환산 Welch PSD → 고정 주파수 격자의 log10 값.
+ *
  * 처리 순서(채널마다, ADXL은 X·Y·Z 각각, PIEZO는 1채널):
- * <ol>
- *   <li>HEX → int16 Count, Fs ({@link Decode#decodeVibrationHex})</li>
- *   <li>DC 제거 → 스펙트럼 필터(HPF/LPF/Notch) → 창함수 → Welch PSD ({@link VibrationEngine#statPsdAxis})</li>
- *   <li>g 환산: ADXL은 {@code g_per_lsb} + MEMS 주파수 보정, PIEZO는 {@code vmax/amax/sensitivity} (통계 화면과 같은 식)</li>
- *   <li>0~{@code fMaxHz}를 {@code bins}개 균등 대역으로 나눠 대역 평균(대역에 원본 점이 없으면 선형 보간)</li>
- *   <li>{@code log10(max(PSD, logFloor))}: 진폭 수십 배 차이를 고르게 보도록 로그 축</li>
- * </ol>
+ * 1. HEX → int16 Count, Fs ({@link Decode#decodeVibrationHex})
+ * 2. DC 제거 → 스펙트럼 필터(HPF/LPF/Notch) → 창함수 → Welch PSD ({@link VibrationEngine#statPsdAxis})
+ * 3. g 환산: ADXL은 {@code g_per_lsb} + MEMS 주파수 보정, PIEZO는 {@code vmax/amax/sensitivity} (통계 화면과 같은 식)
+ * 4. 0~{@code fMaxHz}를 {@code bins}개 균등 대역으로 나눠 대역 평균(대역에 원본 점이 없으면 선형 보간)
+ * 5. {@code log10(max(PSD, logFloor))}: 진폭 수십 배 차이를 고르게 보도록 로그 축
+ *
  * 학습 때 위 설정을 {@link #buildConfig}로 고정해 {@code ai_model.preprocess_config}에 저장하고, 추론은 전역 설정이
  * 바뀌어도 반드시 그 모델의 스냅샷으로 특징을 만든다(설계 5.1 "전처리 동일성"). 원본 LDMS는 Count 파형을 그대로
  * 넣었지만 장치마다 감도·Fs가 달라 같은 진동이 다른 입력이 되므로 g 환산 스펙트럼을 쓴다.
- * <p>
- * HOKO({@code vib_hoko})는 스펙트럼이 아니라 <b>g 환산 원시 파형</b>을 쓴다(모델이 직접 32대역 포락선을 만든다).
+ *
+ * HOKO({@code vib_hoko})는 스펙트럼이 아니라 g 환산 원시 파형을 쓴다(모델이 직접 32대역 포락선을 만든다).
  * DC 제거 + g 환산만 하고 HPF/LPF는 적용하지 않는다 — HOKO는 0~나이퀴스트 전 대역을 균등 분할해 보므로
  * LPF를 걸면 대부분 대역이 0이 된다. MEMS 주파수 보정도 스펙트럼 단계 보정이라 파형에는 적용하지 않는다.
  * 학습 표본의 Fs는 모두 같아야 하고, 추론 표본도 같은 Fs·최소 같은 길이여야 한다(앞쪽 학습 길이만큼 사용).

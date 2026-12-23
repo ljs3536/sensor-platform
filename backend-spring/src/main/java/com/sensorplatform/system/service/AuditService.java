@@ -8,7 +8,7 @@ import java.util.Map;
 
 /**
  * 감사 로그({@code audit_log}) 기록 서비스.
- * <p>
+ *
  * 인증, 사용자·역할·장치 변경, 센서 설정/명령, AI 학습·삭제 등 주요 변경 작업을 DB에 비차단 방식으로 기록하며,
  * 다중 MAC 대상 작업은 {@code target_mac=''} 및 {@code detail.macs[]} 규칙을 따른다.
  */
@@ -29,7 +29,7 @@ public interface AuditService {
 
     /**
      * 명시적 사용자 ID·계정명·IP로 감사 로그 1건을 기록한다.
-     * <p>
+     *
      * 감사 로그 기록 실패가 본 비즈니스 요청을 실패시키지 않도록 예외는 경고 로그만 남기고 삼킨다.
      *
      * @param userId    사용자 ID(선택)

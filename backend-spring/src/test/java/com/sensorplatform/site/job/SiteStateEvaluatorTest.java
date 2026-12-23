@@ -20,10 +20,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Python {@code site_watch_worker.evaluate_sensor_state} → Java {@link SiteStateEvaluator} 이전 검증.
- * <ul>
- *   <li>{@code test_phase2.test_site_watch_vibration_and_ultrasonic_states} 3개 시나리오 재현</li>
- *   <li>Python이 만든 정답 파일 600건(tests/make_site_watch_golden.py)과 kind·state·link·alarm 일치(없앤 상태인 지연·확인 불가는 새 규칙으로 바꿔 비교)</li>
- * </ul>
+ * - {@code test_phase2.test_site_watch_vibration_and_ultrasonic_states} 3개 시나리오 재현
+ * - Python이 만든 정답 파일 600건(tests/make_site_watch_golden.py)과 kind·state·link·alarm 일치(없앤 상태인 지연·확인 불가는 새 규칙으로 바꿔 비교)
  */
 class SiteStateEvaluatorTest {
 
@@ -209,7 +207,7 @@ class SiteStateEvaluatorTest {
                 times);
     }
 
-    // ---- Phase E 진동 이중 알람 (ISO SRSS + AI) ----
+    // ---- 진동 이중 알람 (ISO SRSS + AI) ----
 
     private static SiteRow vibAi(double srss, Integer streak) {
         return new SiteRow("V9", "V9", Values.toLdt("2026-12-15 09:59:30.000"), "ADXL", Map.of("SENSING_PERIOD", "60"),

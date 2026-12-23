@@ -11,7 +11,7 @@ import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Component;
 
 /**
- * {@link JobDatabase} 기반 {@link VibAutoInferStore} 구현체 (Phase E).
+ * {@link JobDatabase} 기반 {@link VibAutoInferStore} 구현체.
  */
 @Component
 public class JdbcVibAutoInferStore implements VibAutoInferStore {

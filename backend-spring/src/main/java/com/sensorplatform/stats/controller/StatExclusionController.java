@@ -23,14 +23,12 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 통계 제외 규칙 API ({@code /api/stats/exclusions}, Phase F).
- * <ul>
- *   <li>GET {@code ?mac=} — 규칙 목록 + 부분 재집계 대기 버킷 수</li>
- *   <li>GET {@code /packet/{id}} — 그 패킷을 통계에서 빼고 있는 규칙</li>
- *   <li>POST — 규칙 등록(기간·단건·ADXL 세트, 센서 이동 초기화는 {@code scope=range, endAt=이동 시각, reason=relocated})</li>
- *   <li>DELETE {@code /{id}} — 규칙 삭제(복원)</li>
- *   <li>POST {@code /api/devices/{mac}/stats-reset} — 센서 이동 초기화 단축 경로({@code {endAt?, memo?}}, endAt 생략 = 지금)</li>
- * </ul>
+ * 통계 제외 규칙 API ({@code /api/stats/exclusions}).
+ * - GET {@code ?mac=} — 규칙 목록 + 부분 재집계 대기 버킷 수
+ * - GET {@code /packet/{id}} — 그 패킷을 통계에서 빼고 있는 규칙
+ * - POST — 규칙 등록(기간·단건·ADXL 세트, 센서 이동 초기화는 {@code scope=range, endAt=이동 시각, reason=relocated})
+ * - DELETE {@code /{id}} — 규칙 삭제(복원)
+ * - POST {@code /api/devices/{mac}/stats-reset} — 센서 이동 초기화 단축 경로({@code {endAt?, memo?}}, endAt 생략 = 지금)
  */
 @RestController
 public class StatExclusionController {

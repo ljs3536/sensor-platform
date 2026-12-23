@@ -1,4 +1,4 @@
-"""Phase E 진동 ProtoNet(`vib_protonet`) 테스트.
+"""진동 ProtoNet(`vib_protonet`) 테스트.
 
 - 실제 torch 학습·추론(torch가 없으면 건너뜀, 컨테이너에서 실행): 정상 스펙트럼으로 학습한 모델이
   정상 표본보다 이상 표본(새 주파수 성분)에 더 큰 배율 점수를 내는지, ADXL 3채널 묶음 저장·로드가 맞는지.

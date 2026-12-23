@@ -1,4 +1,4 @@
-"""Phase D4 순수 AI 엔진(`sensor-ai`, DB 미접근) 단위·HTTP API 테스트."""
+"""순수 AI 엔진(`sensor-ai`, DB 미접근) 단위·HTTP API 테스트."""
 
 from __future__ import annotations
 

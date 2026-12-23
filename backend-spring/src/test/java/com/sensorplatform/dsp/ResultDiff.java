@@ -20,13 +20,12 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * 두 계산 결과(JSON 트리)의 허용오차 비교 (Phase D1 골든 교차 테스트용).
- * <ul>
- *   <li>수치 배열: |a−b| ≤ 1e-9 × max|배열| (+ 6자리 반올림·12유효숫자 서식 1칸)</li>
- *   <li>정수(판정·빈·개수·인덱스)·불리언·키 집합: 정확히 같아야 함</li>
- *   <li>문자열: 같거나, 숫자 아닌 부분이 같고 숫자가 상대 1e-6(또는 출력 자릿수 1칸) 안</li>
- *   <li>CSV(ZIP 내보내기): 열 단위 배열 허용오차, {@code contentBase64} 는 풀어서 파일별 비교</li>
- * </ul>
+ * 두 계산 결과(JSON 트리)의 허용오차 비교 (골든 교차 테스트용).
+ * - 수치 배열: |a−b| ≤ 1e-9 × max|배열| (+ 6자리 반올림·12유효숫자 서식 1칸)
+ * - 정수(판정·빈·개수·인덱스)·불리언·키 집합: 정확히 같아야 함
+ * - 문자열: 같거나, 숫자 아닌 부분이 같고 숫자가 상대 1e-6(또는 출력 자릿수 1칸) 안
+ * - CSV(ZIP 내보내기): 열 단위 배열 허용오차, {@code contentBase64} 는 풀어서 파일별 비교
+ *
  * 차이 메시지의 {@code py}는 기준(compute·골든), {@code java}는 비교 대상이다.
  */
 public final class ResultDiff {
