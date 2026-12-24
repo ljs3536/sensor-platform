@@ -565,7 +565,7 @@ function VibSampleDetail({ mac, type, row, lay }: { mac: string; type: VibType; 
 }
 
 // ---------------------------------------------------------------- 추론 테스트
-/** '추론 테스트' 탭: 준비된 모델로 1건 또는 체크한 표본(최대 50)을 수동 추론하고, 수동 테스트 이력을 조회·삭제한다. */
+/** '추론 테스트' 탭: 준비된 모델로 체크한 표본(최대 50)을 수동 추론하고(목록에서 누른 표본은 그래프만 표시), 수동 테스트 이력을 조회·삭제한다. */
 function VibInferTab({ mac, type, readyModels, initialModel }: { mac: string; type: VibType; readyModels: AiModel[]; initialModel: number }) {
   const { canOperate } = useAuth();
   const toast = useToast();
@@ -636,19 +636,14 @@ function VibInferTab({ mac, type, readyModels, initialModel }: { mac: string; ty
             </select>
           </label>
           {canOperate && (
-            <>
-              <button type="button" className="ghost" disabled={!!progress || !modelId || !focus} onClick={() => focus && void runInfer([focus.sampleKey])} title="목록에서 누른 표본 1개">
-                고른 데이터 1{unit} 추론
-              </button>
-              <button
-                type="button"
-                disabled={!!progress || !modelId || !s.selected.size || s.selected.size > MAX_BATCH_INFER}
-                title={`한 번에 최대 ${MAX_BATCH_INFER}${unit}`}
-                onClick={() => void runInfer([...s.selected])}
-              >
-                {progress ? `추론 중 ${progress.done}/${progress.total}` : `체크한 ${s.selected.size}${unit} 일괄 추론`}
-              </button>
-            </>
+            <button
+              type="button"
+              disabled={!!progress || !modelId || !s.selected.size || s.selected.size > MAX_BATCH_INFER}
+              title={`체크한 표본을 추론합니다(한 번에 최대 ${MAX_BATCH_INFER}${unit})`}
+              onClick={() => void runInfer([...s.selected])}
+            >
+              {progress ? `추론 중 ${progress.done}/${progress.total}` : `추론 (${s.selected.size})`}
+            </button>
           )}
         </div>
         <VibFilterBar f={s.f} onChange={s.setF} />

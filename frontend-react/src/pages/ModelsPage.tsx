@@ -954,7 +954,7 @@ const MAX_BATCH_INFER = 200;
 
 /**
  * '추론 테스트' 탭 컴포넌트.
- * 준비 완료(`ready`) 모델 중 하나를 골라 단건 또는 체크한 최대 200건에 대해 순차 수동 추론을 실행하고,
+ * 준비 완료(`ready`) 모델 중 하나를 골라 체크한 패킷(최대 200건)에 대해 순차 수동 추론을 실행하고(목록에서 누른 패킷은 그래프만 표시),
  * 하단에 수동 추론 테스트 이력 조회 및 개별/일괄 삭제 기능을 제공한다.
  */
 function InferTab({
@@ -1017,19 +1017,19 @@ function InferTab({
       setSelected(new Set(picked));
       if (res.total > picked.length)
         toast.info(
-          `조건에 맞는 ${res.total}건 중 최근 ${picked.length}건만 골랐습니다(일괄 추론 최대 ${MAX_BATCH_INFER}건).`,
+          `조건에 맞는 ${res.total}건 중 최근 ${picked.length}건만 골랐습니다(추론 최대 ${MAX_BATCH_INFER}건).`,
         );
     } catch (err) {
       toast.error(err);
     }
   };
 
-  const runInfer = async (only?: number) => {
-    const ids = only ? [only] : [...selected];
+  const runInfer = async () => {
+    const ids = [...selected];
     if (!modelId || !ids.length) return;
     if (ids.length > MAX_BATCH_INFER) {
       toast.error(
-        new Error(`일괄 추론은 한 번에 최대 ${MAX_BATCH_INFER}건입니다.`),
+        new Error(`추론은 한 번에 최대 ${MAX_BATCH_INFER}건입니다.`),
       );
       return;
     }
@@ -1093,31 +1093,21 @@ function InferTab({
             </select>
           </label>
           {canOperate && (
-            <>
-              <button
-                type="button"
-                className="ghost"
-                disabled={!!progress || !modelId || !packetId}
-                onClick={() => packetId && void runInfer(packetId)}
-                title="목록에서 누른(그래프로 보는) 패킷 1건"
-              >
-                고른 데이터 1건 추론
-              </button>
-              <button
-                type="button"
-                disabled={
-                  !!progress ||
-                  !modelId ||
-                  !selected.size ||
-                  selected.size > MAX_BATCH_INFER
-                }
-                onClick={() => void runInfer()}
-              >
-                {progress
-                  ? `추론 중 ${progress.done}/${progress.total}`
-                  : `체크한 ${selected.size}건 일괄 추론`}
-              </button>
-            </>
+            <button
+              type="button"
+              disabled={
+                !!progress ||
+                !modelId ||
+                !selected.size ||
+                selected.size > MAX_BATCH_INFER
+              }
+              title={`체크한 패킷을 추론합니다(한 번에 최대 ${MAX_BATCH_INFER}건)`}
+              onClick={() => void runInfer()}
+            >
+              {progress
+                ? `추론 중 ${progress.done}/${progress.total}`
+                : `추론 (${selected.size})`}
+            </button>
           )}
         </div>
         <PacketFilterBar f={f} onChange={setF} />

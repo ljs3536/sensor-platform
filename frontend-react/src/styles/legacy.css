@@ -671,7 +671,9 @@ input.w-num { width: 70px; }
  * ============================================================================ */
 .drawer-page .filter-block { display: grid; gap: 4px; padding: 4px 0 6px; border-bottom: 1px dashed var(--card-border); }
 .drawer-page .filter-block:last-child { border-bottom: 0; }
-.drawer-page .filter-block .filter-row { grid-template-columns: 46px auto auto 1fr; }
+.drawer-page .filter-block .filter-row { grid-template-columns: 58px auto auto 1fr; }
+/* 필터 이름 + 계산식 `?`를 한 줄로(Notch처럼 긴 이름도 줄바꿈 없이) */
+.drawer-page .filter-block .filter-row > b { display: inline-flex; align-items: center; white-space: nowrap; }
 input.locked, input[readonly].locked { background: var(--chip); color: var(--muted); }
 .self-end { align-self: end; }
 .window-factor { font-variant-numeric: tabular-nums; }

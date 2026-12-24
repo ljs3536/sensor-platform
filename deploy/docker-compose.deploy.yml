@@ -13,6 +13,16 @@
 #   cp .env.deploy.example .env.deploy   # 최초 1회: 비밀번호·토큰·IP 수정
 #   docker compose -f docker-compose.deploy.yml --env-file .env.deploy up -d --build
 #
+# 이미지만 빌드(컨테이너는 띄우지 않음):
+#   docker compose -f docker-compose.deploy.yml --env-file .env.deploy build
+#   docker compose -f docker-compose.deploy.yml --env-file .env.deploy build spring-api   # 서비스 하나만
+#   (.env.deploy의 필수 비밀번호 항목이 비어 있으면 build도 거절되므로 --env-file은 빼지 않는다)
+#
+# 빌드한 이미지를 파일로 옮기기(인터넷 없는 서버 등):
+#   docker save -o sensor-platform-images.tar sensor-spring-api:deploy sensor-ingestor:deploy sensor-ai:deploy mariadb:11 eclipse-mosquitto:2
+#   docker load -i sensor-platform-images.tar   # 옮긴 서버에서. 그다음 up -d (--build 없이)
+#   (APP_TAG를 바꿨으면 :deploy 대신 그 태그)
+#
 # 중지 / 상태 확인:
 #   docker compose -f docker-compose.deploy.yml --env-file .env.deploy ps
 #   docker compose -f docker-compose.deploy.yml --env-file .env.deploy down

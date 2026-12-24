@@ -38,12 +38,29 @@ export function useModelLayout() {
   return [lay, setLay] as const;
 }
 
+/** 왼쪽 패널 폭 아이콘: 사각형 안 왼쪽 칸 + 화살표(좁히기 ‹, 넓히기 ›). */
+function PanelIcon({ narrow }: { narrow: boolean }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ display: "block" }}>
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+      <line x1="6" y1="2.5" x2="6" y2="13.5" />
+      <polyline points={narrow ? "9.5,6 11.5,8 9.5,10" : "11.5,6 9.5,8 11.5,10"} />
+    </svg>
+  );
+}
+
 /** 오른쪽 그래프 영역 위의 배치 도구 바. `charts`는 켜고 끌 그래프 목록. */
 export function LayoutBar({ lay, setLay, charts }: { lay: ModelLayout; setLay: (l: ModelLayout) => void; charts: readonly { key: ChartKey; label: string }[] }) {
   return (
     <div className="row center layout-bar">
-      <button type="button" className="ghost small" onClick={() => setLay({ ...lay, narrow: !lay.narrow })} title="왼쪽 목록 폭">
-        {lay.narrow ? "목록 넓게" : "목록 좁게"}
+      <button
+        type="button"
+        className="ghost small"
+        onClick={() => setLay({ ...lay, narrow: !lay.narrow })}
+        title={lay.narrow ? "목록 넓게" : "목록 좁게"}
+        aria-label={lay.narrow ? "목록 넓게" : "목록 좁게"}
+      >
+        <PanelIcon narrow={lay.narrow} />
       </button>
       {charts.map((c) => (
         <label className="check" key={c.key}>

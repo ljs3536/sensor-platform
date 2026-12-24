@@ -580,7 +580,7 @@ function MonitorViewPanel({ kind, factor }: { kind: VibKind; factor?: string }) 
               내 계정에만 저장됩니다.
               <Help>다음 수신 그래프부터 적용되고 다른 사용자 화면에는 영향이 없습니다. 보정값은 저장하지 않고 항상 설정의 공식 기준을 씁니다.</Help>
             </span>
-            <button type="button" className="link small" onClick={reset}>
+            <button type="button" className="ghost small" onClick={reset}>
               기본값
             </button>
           </div>

@@ -20,3 +20,5 @@ frontend-react/*.tsbuildinfo
 dist/
 # 운영 compose 데이터 (deploy/docker-compose.prod.yml)
 deploy/data/
+# docker save로 만든 이미지 묶음
+*.tar
