@@ -1027,11 +1027,12 @@ function FloatingSensorCard({
             "-"
           )}
         </dd>
-        <dt>신호(RSSI)</dt>
-        <dd>
-          {sensor.lastRssi || "-"}{" "}
-          {sensor.lastSsid ? `(${sensor.lastSsid})` : ""}
-        </dd>
+        <dt>Rev</dt>
+        <dd>{sensor.lastRev || "-"}</dd>
+        <dt>AP SSID</dt>
+        <dd>{sensor.lastSsid || "-"}</dd>
+        <dt>AP RSSI</dt>
+        <dd>{sensor.lastRssi || "-"}</dd>
         <dt>마지막 수신</dt>
         <dd>{fmtTime(sensor.lastAt)}</dd>
         {ultra ? (

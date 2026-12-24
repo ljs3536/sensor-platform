@@ -67,6 +67,8 @@ export interface SiteSensor {
   lastSensor: string;
   lastRssi: string;
   lastSsid: string;
+  /** 최신 패킷의 센서 펌웨어 리비전(Rev) */
+  lastRev?: string;
   lastAt: string | null;
   configPayload: Record<string, unknown> | null;
   limitMmS: number | null;

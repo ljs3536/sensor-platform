@@ -56,11 +56,14 @@ public class SiteSensorStatusVO {
     /** 마지막 센서 종류 */
     private String lastSensor;
 
-    /** 마지막 RSSI */
+    /** 마지막 접속 AP 신호 세기(apRssi) */
     private String lastRssi;
 
-    /** 마지막 SSID */
+    /** 마지막 접속 AP SSID(apSsid) */
     private String lastSsid;
+
+    /** 최신 패킷의 센서 펌웨어 리비전(Rev) */
+    private String lastRev;
 
     /** 마지막 수신 시각 */
     private Date lastAt;

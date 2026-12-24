@@ -91,6 +91,7 @@
                d.auto_infer_enabled AS autoInferEnabled, d.active_model_id AS activeModelId,
                d.photo_file AS photoFile, d.meta AS metaJson, d.last_gw AS lastGw, d.last_battery AS lastBattery,
                d.last_sensor AS lastSensor, d.last_rssi AS lastRssi, d.last_ssid AS lastSsid, d.last_at AS lastAt,
+               (SELECT p.rev FROM packet p WHERE p.mac = d.mac ORDER BY p.received_at DESC LIMIT 1) AS lastRev,
                sc.payload AS configPayloadJson,
                sl.limit_mm_s AS limitMmS, sl.good_mm_s AS goodMmS, sl.caution_mm_s AS cautionMmS,
                ss.state, ss.link, ss.alarm, ss.ai AS aiState, ss.since,

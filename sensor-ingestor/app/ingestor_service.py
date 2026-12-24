@@ -87,7 +87,7 @@ def _make_mqtt_client(client_id: str, clean_session: bool = False) -> mqtt.Clien
 
 
 def _packet_fields_text(obj: dict[str, Any]) -> str:
-    """초음파 수신 로그에 함께 출력할 부가 메타 필드(`sensorData`·`dvicMacAddr` 제외)를 40자 제한 요약 문자열로 만든다."""
+    """수신 로그(진동·초음파)에 함께 출력할 부가 메타 필드(`sensorData`·`dvicMacAddr` 제외)를 40자 제한 요약 문자열로 만든다."""
     parts: list[str] = []
     for key, value in obj.items():
         if key in LOG_SKIP_KEYS:
@@ -610,10 +610,12 @@ class IngestorService:
                 received_at=received_at,
                 valid=True,
             )
-            temps = "".join(
-                f" {name}={obj.get(name)}" for name in ("piezotempr", "mcutempr") if obj.get(name) not in (None, "")
+            # 센서 데이터를 뺀 나머지 필드(gwMacAddr·Rev·batteryRmin·온도·apSsid·apRssi·seq·acqStatus 등)를 함께 보여 준다.
+            fields = _packet_fields_text(obj)
+            self.log(
+                f"{device_id} {kind} N={len(samples)} fs={fs:g}" + (f" | {fields}" if fields else ""),
+                mac=device_id,
             )
-            self.log(f"{device_id} {kind} N={len(samples)} fs={fs:g}{temps}", mac=device_id)
             return
 
         # 4) 초음파 H 프레임 디코드 + 최신 스펙트럼 캐시 + CSV/DB 저장 + MODE 1 retain 카운트
